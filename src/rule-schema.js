@@ -37,7 +37,10 @@
         DELAY_MIN: 0, DELAY_MAX: 30000, DELAY_MS_MIN: 1, DELAY_MS_MAX: 30000,
         CODE_MAX: 20000,
         PAGE_DOMAINS_MAX: 20, PAYLOAD_PATH_MAX: 200, PAYLOAD_VALUE_MAX: 1000,
-        CALL_FILTER_N_MIN: 1, CALL_FILTER_N_MAX: 1000
+        CALL_FILTER_N_MIN: 1, CALL_FILTER_N_MAX: 1000,
+        // B3-GROUPS / B3-PER-65
+        GROUP_NAME_MAX: 60, GROUP_ID_MAX: 64,
+        HISTORY_PER_RULE: 5, HISTORY_BYTES_MAX: 512000
     }, (common && common.LIMITS) || {});
 
     // PER-52: 1xx statuses are interim ("100 Continue", "103 Early Hints"):
@@ -622,6 +625,52 @@
         }
     }
 
+    // B3-GROUPS: a group id (and a rule's groupId) is 1 to GROUP_ID_MAX
+    // characters of text without control characters. Every message opens
+    // "Group id" so an editor can map it to the group field.
+    const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+    function groupIdProblem(id) {
+        const max = LIMITS.GROUP_ID_MAX;
+        if (typeof id !== 'string') {
+            return `Group id must be text of 1 to ${max} characters`;
+        }
+        if (id.length === 0) return 'Group id cannot be empty';
+        if (id.length > max) return `Group id is too long (max ${max} characters)`;
+        if (CONTROL_CHARS_RE.test(id)) return 'Group id cannot contain control characters';
+        return null;
+    }
+
+    /**
+     * B3-GROUPS: validate a rule group, `{ id, name, enabled }`. Same
+     * `{ valid, errors }` shape as validateRule; unknown fields are ignored.
+     * Every message opens "Group" ("Group id…" for the id).
+     */
+    function validateGroup(group) {
+        if (!isPlainObject(group)) {
+            return { valid: false, errors: ['Group data is required'] };
+        }
+        const errors = [];
+
+        const idProblem = groupIdProblem(group.id);
+        if (idProblem) errors.push(idProblem);
+
+        const nameMax = LIMITS.GROUP_NAME_MAX;
+        if (typeof group.name !== 'string' || group.name.trim().length === 0) {
+            errors.push('Group name is required');
+        } else if (group.name.trim().length > nameMax) {
+            errors.push(`Group name must be ${nameMax} characters or less`);
+        } else if (CONTROL_CHARS_RE.test(group.name)) {
+            errors.push('Group name cannot contain control characters');
+        }
+
+        if (typeof group.enabled !== 'boolean') {
+            errors.push('Group "enabled" must be true or false');
+        }
+
+        return { valid: errors.length === 0, errors };
+    }
+
     /**
      * Validate a complete rule. Returns { valid, errors }, where errors are
      * human-readable sentences suitable for showing to the person saving it.
@@ -649,6 +698,15 @@
         // while the UI, which compares strictly, showed it as off.
         if (rule.enabled !== undefined && typeof rule.enabled !== 'boolean') {
             errors.push('"enabled" must be true or false');
+        }
+
+        // B3-GROUPS: optional on every type. Absent means ungrouped; null is
+        // refused (the editor omits the field to ungroup), and whether the id
+        // names a group that exists is not decided here — an unknown id is
+        // simply treated as ungrouped.
+        if (rule.groupId !== undefined) {
+            const problem = groupIdProblem(rule.groupId);
+            if (problem) errors.push(problem);
         }
 
         const type = rule.type || 'mock';
@@ -872,6 +930,7 @@
 
     const api = {
         validateRule,
+        validateGroup,
         validateUrlPattern,
         validateStatusCode,
         validateHeadersMod,
