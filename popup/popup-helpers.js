@@ -221,7 +221,6 @@
         if (!name) return { error: 'Group name is required', name: '' };
         if (name.length > GROUP_NAME_MAX) return { error: 'Group name must be at most ' + GROUP_NAME_MAX + ' characters', name };
         let id = raw.id;
-        // eslint-disable-next-line no-control-regex
         if (typeof id !== 'string' || !id || id.length > GROUP_ID_MAX || /[\u0000-\u001f\u007f]/.test(id)) {
             if (id !== undefined && id !== null && id !== '') return { error: 'Group id must be 1-' + GROUP_ID_MAX + ' characters without control characters', name };
             id = (mint || mintGroupId)();

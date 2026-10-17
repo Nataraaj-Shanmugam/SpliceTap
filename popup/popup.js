@@ -3369,9 +3369,12 @@ class SpliceTapPopup {
     /**
      * The shared back half of every import: fresh ids on merge, exact
      * duplicates skipped, the background's own validation, and the report.
-     * `conversion` is set when the rules came out of the Requestly converter.
+     * `conversion` is set when the rules came out of a converter.
+     * B3-GROUPS: `groups` are the groups that came with the file (a version 2
+     * export, or Requestly's). Merge mode appends the ones that are new by id
+     * or name and sends the union; replace mode sends them as the whole set.
      */
-    async importRules(incoming, { ta, conversion = null } = {}) {
+    async importRules(incoming, { ta, conversion = null, groups = [] } = {}) {
         const merge = document.getElementById('importMerge');
         const keepExisting = merge ? merge.checked : true;
 
@@ -3380,9 +3383,11 @@ class SpliceTapPopup {
         // open, and "keep existing" promises not to lose those. Replace mode
         // needs the live count too, for its confirmation.
         let existing = [];
+        let existingGroups = this.groups || [];
         try {
             const fresh = await this.sendMessage({ type: 'getRules' });
             existing = (fresh && fresh.success && Array.isArray(fresh.rules)) ? fresh.rules : (this.rules || []);
+            if (fresh && fresh.success && Array.isArray(fresh.groups)) existingGroups = fresh.groups;
         } catch (error) {
             existing = this.rules || [];
         }
@@ -3404,14 +3409,21 @@ class SpliceTapPopup {
             }
         }
 
+        // B3-GROUPS: which groups the import leaves behind, and where an
+        // incoming group is one the user already has (by id or name) its rules
+        // join that group instead of making a twin.
+        const plan = this.helpers.planGroupImport(existingGroups, groups, { merge: keepExisting });
+        for (const item of plan.skipped) skipped.push(item);
+
         // Fresh ids on merge so imported rules can never collide with, and
         // therefore overwrite, a rule already stored under the same id.
         const prepared = [];
-        for (const rule of incoming) {
-            if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+        for (const original of incoming) {
+            if (!original || typeof original !== 'object' || Array.isArray(original)) {
                 skipped.push({ name: '', errors: ['Not a rule object'] });
                 continue;
             }
+            const rule = this.helpers.carryRuleGroup(original, plan.remap, plan.groups);
             const signature = this.ruleSignature(rule);
             if (known.has(signature)) {
                 skipped.push({ name: rule.name, errors: [`Exact duplicate of "${known.get(signature)}"`], duplicate: true });
@@ -3441,15 +3453,23 @@ class SpliceTapPopup {
         }
 
         try {
-            const response = await this.sendMessage({
+            const message = {
                 type: 'setRules',
                 rules: keepExisting ? [...existing, ...prepared] : prepared
-            });
+            };
+            // B3-GROUPS: replace mode replaces the groups too (an import with
+            // none clears them); merge mode sends the union, and only when the
+            // file brought groups, so a background without groups never sees the key.
+            if (!keepExisting) message.groups = plan.groups;
+            else if (groups.length) message.groups = plan.groups;
+            const response = await this.sendMessage(message);
             if (!response || !response.success) {
                 this.showError(`Import failed${response && response.error ? `: ${response.error}` : ''}`);
                 return;
             }
             this.rules = response.rules || [];
+            if (Array.isArray(response.groups)) this.groups = response.groups;
+            else if (message.groups) this.groups = message.groups;
 
             // PER-27: the background names each rule it refused and why.
             const rejected = this.normalizeRejected(response.rejected);
@@ -3463,7 +3483,8 @@ class SpliceTapPopup {
                 replaced: keepExisting ? 0 : existing.length,
                 ta,
                 dnrWarning: response.dnrWarning,
-                conversion
+                conversion,
+                groupsAdded: plan.added
             });
         } catch (error) {
             console.error('Import failed:', error);
@@ -3472,13 +3493,13 @@ class SpliceTapPopup {
     }
 
     /** Summarise an import: toast it, record the details, refresh the views. */
-    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null }) {
+    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0 }) {
         const duplicates = skipped.filter((item) => item.duplicate).length;
         const notConverted = skipped.filter((item) => item.notConverted).length;
         const invalid = skipped.length - duplicates - notConverted;
         const summary = window.SpliceTapPopupHelpers.importSummary({
-            added, replaced, duplicates, notConverted, invalid,
-            ...(conversion ? { total: conversion.total, converted: conversion.converted } : {})
+            added, replaced, duplicates, notConverted, invalid, groupsAdded,
+            ...(conversion ? { total: conversion.total, converted: conversion.converted, tool: conversion.tool } : {})
         });
 
         // B2-F6: a conversion always leaves a report (what became what, and any
@@ -3505,7 +3526,7 @@ class SpliceTapPopup {
         }
 
         if (ta) ta.value = '';
-        this.refreshRequestlyOffer({ announce: false }); // the box is empty now: no offer
+        this.refreshImportOffer({ announce: false }); // the box is empty now: no offer
         this.togglePanel('importPanel', 'importToggleBtn', false);
         this.updateImportMode();
         this.applySearchFilter();
