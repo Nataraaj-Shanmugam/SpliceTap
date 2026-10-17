@@ -3408,17 +3408,18 @@
             facade.state.readyState = ES_OPEN;
             facade.dispatch(new NativeEvent('open'));
             const events = mockEvents(typeof text === 'string' ? text : '');
-            let index = 0;
-            const next = () => {
-                if (index >= events.length) return;
-                const event = events[index++];
-                if (event.lastEventId !== null) facade.state.lastEventId = event.lastEventId;
-                facade.dispatch(new NativeMessageEvent(event.type, {
-                    __proto__: null, data: event.data, origin: facade.origin, lastEventId: facade.state.lastEventId
-                }));
-                facade.later(next, 0);
-            };
-            facade.later(next, 0);
+            // One task after `open`; close() from any handler stops the rest.
+            // (A timer per event is clamped to 4 ms once nested, so a long
+            // mock would trickle in.)
+            facade.later(() => {
+                for (let i = 0; i < events.length && !facade.state.closed; i++) {
+                    const event = events[i];
+                    if (event.lastEventId !== null) facade.state.lastEventId = event.lastEventId;
+                    facade.dispatch(new NativeMessageEvent(event.type, {
+                        __proto__: null, data: event.data, origin: facade.origin, lastEventId: facade.state.lastEventId
+                    }));
+                }
+            }, 0);
         }, delay > 0 ? delay : 0);
     }
 

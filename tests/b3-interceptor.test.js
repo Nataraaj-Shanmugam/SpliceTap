@@ -1,3 +1,4 @@
+/* global MessageEvent */
 /**
  * Batch 3, group G1 "interceptor": EVENTSOURCE (EventSource interception),
  * EARLY (requests made before the first state are held) and PER-42's XHR

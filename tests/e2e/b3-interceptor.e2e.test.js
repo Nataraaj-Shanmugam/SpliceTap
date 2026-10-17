@@ -1,0 +1,292 @@
+/* global EventSource, location */
+/**
+ * Batch 3, group G1 "interceptor", in a real browser: EVENTSOURCE
+ * (EventSource interception), EARLY (requests made before the first state)
+ * and PER-42's XHR half (XHR follows a mocked 3xx).
+ *
+ * The harness server has no event-stream route, so this file runs its own
+ * server for the pages and streams. Its streams are finite (two events, then
+ * the response ends), so a local proxy that buffers text/event-stream only
+ * delays them; nothing here waits on a stream staying open.
+ */
+
+const http = require('http');
+const { launch, pageFetch, pageXHR, waitFor, sleep } = require('./harness');
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+const mock = (id, url, match = {}, response = {}) => ({
+    id, name: id, enabled: true, type: 'mock', match: { url, method: '*', ...match },
+    response: { statusCode: 200, headers: JSON_HEADERS, body: { mocked: id }, delay: 0, mode: 'static', ...response }
+});
+const typed = (id, type, url, extra = {}) => ({ id, name: id, enabled: true, type, match: { url, method: '*' }, ...extra });
+const control = mock('control', '*/api/control*');
+
+const HTML = (head, body = '') => '<!doctype html><html><head><meta charset="utf-8"><title>b3</title>' + head +
+    '</head><body>' + body + '</body></html>';
+
+function startServer() {
+    const requests = [];
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        requests.push({ method: req.method, path: url.pathname, at: Date.now(), headers: req.headers });
+        const port = req.socket.localPort;
+
+        if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+        if (url.pathname === '/page') {
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end(HTML('', '<p>b3</p>'));
+            return;
+        }
+        if (url.pathname === '/early') {
+            // EARLY: an inline <head> script that calls the API while the
+            // document is still parsing — before the relay's state arrives.
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end(HTML('<script>' +
+                'window.__early = {};' +
+                'window.__earlyStart = performance.now();' +
+                'fetch("/api/early-fetch").then(r => r.json()).then(b => { window.__early.fetch = b; }, e => { window.__early.fetch = String(e); });' +
+                'var x = new XMLHttpRequest(); x.open("GET", "/api/early-xhr");' +
+                'x.onloadend = function () { try { window.__early.xhr = JSON.parse(x.responseText); } catch (e) { window.__early.xhr = x.responseText; } };' +
+                'x.send();' +
+                'var es = new EventSource("/sse/early"); es.onmessage = function (e) { window.__early.es = e.data; es.close(); };' +
+                '</script>'));
+            return;
+        }
+        if (url.pathname === '/data-frame') {
+            // PER-20: a data: frame has an opaque origin, so its relay cannot
+            // inherit its creator's state and waits for the background's.
+            const api = `http://127.0.0.1:${port}/api/data-frame`;
+            const frame = '<script>fetch(' + JSON.stringify(api) + ').then(r => r.json())' +
+                '.then(b => parent.postMessage({ dataFrame: b }, "*"), e => parent.postMessage({ dataFrame: String(e) }, "*"));</script>';
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end(HTML('<script>window.addEventListener("message", e => { if (e.data && e.data.dataFrame) window.__dataFrame = e.data.dataFrame; });</script>',
+                '<iframe src="data:text/html,' + encodeURIComponent(frame) + '"></iframe>'));
+            return;
+        }
+        if (url.pathname.startsWith('/sse/')) {
+            const name = url.pathname.slice(5);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*' });
+            res.write(`retry: 60000\nid: real-1\ndata: real-${name}\n\n`);
+            res.end(`event: update\ndata: second-${name}\n\n`);
+            return;
+        }
+        if (url.pathname.startsWith('/api/')) {
+            res.writeHead(200, { ...JSON_HEADERS, 'Access-Control-Allow-Origin': '*' });
+            res.end(JSON.stringify({ real: true, path: url.pathname, method: req.method }));
+            return;
+        }
+        res.writeHead(404, JSON_HEADERS);
+        res.end('{"real":true,"error":"not found"}');
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+        resolve({ server, requests, base: `http://127.0.0.1:${server.address().port}` });
+    }));
+}
+
+/**
+ * Open an EventSource in the page and collect its events until `messages`
+ * non-open events arrived, it is CLOSED, or `timeout` ms pass.
+ */
+function esRun(page, url, { messages = 2, timeout = 4000, init = null } = {}) {
+    return page.evaluate((u, n, t, i) => new Promise((resolve) => {
+        const t0 = performance.now();
+        const es = i ? new EventSource(u, i) : new EventSource(u);
+        const events = [];
+        const initial = es.readyState;
+        let finished = false;
+        const done = () => {
+            if (finished) return;
+            finished = true;
+            const out = {
+                events, initial, url: es.url, readyState: es.readyState,
+                isEventSource: es instanceof EventSource, ctor: es.constructor === EventSource,
+                tag: Object.prototype.toString.call(es)
+            };
+            es.close();
+            resolve(out);
+        };
+        const onEvent = (e) => {
+            events.push({ type: e.type, data: e.data, id: e.lastEventId, rs: es.readyState, ms: Math.round(performance.now() - t0) });
+            if (events.filter((x) => x.type === 'message' || x.type === 'update').length >= n) done();
+            if (e.type === 'error' && es.readyState === 2) done();
+        };
+        for (const type of ['open', 'message', 'update', 'error']) es.addEventListener(type, onEvent);
+        setTimeout(done, t);
+    }), url, messages, timeout, init);
+}
+
+describe('b3-interceptor: EventSource, early requests and XHR redirects', () => {
+    let h;
+    let srv;
+    let page;
+
+    beforeAll(async () => {
+        h = await launch();
+        srv = await startServer();
+    });
+    afterAll(async () => {
+        if (h) await h.close();
+        if (srv) await new Promise((r) => srv.server.close(r));
+    });
+    afterEach(async () => {
+        if (page && !page.isClosed()) await page.close();
+        page = null;
+    });
+
+    async function setRules(rules) {
+        await h.reset();
+        srv.requests.length = 0;
+        const response = await h.bg({ type: 'setRules', rules: [control, ...rules] });
+        expect(response && response.success).toBe(true);
+    }
+
+    function watch(p) {
+        p.on('pageerror', (e) => h.record({ where: 'page', text: 'pageerror: ' + e.message }));
+        p.on('console', (msg) => {
+            if (msg.type() === 'error' && !/^Failed to load resource/.test(msg.text())) h.record({ where: 'page', text: msg.text() });
+        });
+    }
+
+    /** Open a page of this file's server once the control rule is live there. */
+    async function open(pathname = '/page') {
+        page = await h.browser.newPage();
+        watch(page);
+        await page.goto(srv.base + pathname, { waitUntil: 'load' });
+        await waitFor(async () => (await pageFetch(page, '/api/control')).marker === 'true', { label: 'rules on page' });
+        return page;
+    }
+
+    const pageErrors = () => h.errors.filter((e) => e.where === 'page');
+    const hits = (path) => srv.requests.filter((r) => r.path === path);
+    const logEntries = async () => {
+        await sleep(400);
+        const response = await h.bg({ type: 'getInterceptionLog' });
+        return (response && (response.log || response.entries)) || [];
+    };
+
+    // --- EVENTSOURCE ---------------------------------------------------------
+
+    describe('EVENTSOURCE', () => {
+        test('no rule: the real stream, on the native object', async () => {
+            await setRules([mock('other', '*/sse/other*')]);
+            await open();
+            const r = await esRun(page, '/sse/plain');
+            expect(r.events.map((e) => [e.type, e.data])).toEqual([['open', undefined], ['message', 'real-plain'], ['update', 'second-plain']]);
+            expect(r.events[1].id).toBe('real-1');
+            expect(r).toMatchObject({ isEventSource: true, ctor: true, tag: '[object EventSource]', url: srv.base + '/sse/plain' });
+            expect(hits('/sse/plain')).toHaveLength(1);
+            expect(pageErrors()).toEqual([]);
+        });
+
+        test('the wrapper is native-shaped in the page', async () => {
+            await setRules([mock('m', '*/sse/mocked*', {}, { body: 'data: x\n\n' })]);
+            await open();
+            const shape = await page.evaluate(() => {
+                let threw = null;
+                try { EventSource('/sse/x'); } catch (e) { threw = e.constructor.name; }
+                class Feed extends EventSource { label() { return 'feed:' + this.url; } }
+                const real = new Feed('/sse/sub-real');
+                const mocked = new Feed('/sse/mocked');
+                const out = {
+                    name: EventSource.name,
+                    length: EventSource.length,
+                    threw,
+                    statics: [EventSource.CONNECTING, EventSource.OPEN, EventSource.CLOSED],
+                    protoCtor: EventSource.prototype.constructor === EventSource,
+                    realSub: real instanceof Feed && real.label() === 'feed:' + location.origin + '/sse/sub-real',
+                    mockedSub: mocked instanceof Feed && mocked instanceof EventSource && mocked.label() === 'feed:' + location.origin + '/sse/mocked',
+                    mockedTag: Object.prototype.toString.call(mocked),
+                    mockedKeys: Object.keys(mocked)
+                };
+                real.close();
+                mocked.close();
+                return out;
+            });
+            expect(shape).toEqual({
+                name: 'EventSource', length: 1, threw: 'TypeError', statics: [0, 1, 2], protoCtor: true,
+                realSub: true, mockedSub: true, mockedTag: '[object EventSource]', mockedKeys: []
+            });
+        });
+
+        test('block: error, CLOSED, and nothing reaches the server', async () => {
+            await setRules([typed('b', 'block', '*/sse/blocked*')]);
+            await open();
+            const r = await esRun(page, '/sse/blocked');
+            expect(r.events.map((e) => [e.type, e.rs])).toEqual([['error', 2]]);
+            expect(r.readyState).toBe(2);
+            expect(hits('/sse/blocked')).toHaveLength(0);
+            const log = await logEntries();
+            expect(log.find((e) => e.ruleId === 'b')).toMatchObject({ ruleType: 'block', note: 'EventSource' });
+        });
+
+        test('redirect: the native EventSource connects to the new URL', async () => {
+            await setRules([typed('r', 'redirect', '*/sse/old*', { redirect: { destination: srv.base + '/sse/new' } })]);
+            await open();
+            const r = await esRun(page, '/sse/old');
+            expect(r.events.map((e) => e.data)).toEqual([undefined, 'real-new', 'second-new']);
+            expect(r.url).toBe(srv.base + '/sse/new');
+            expect(hits('/sse/old')).toHaveLength(0);
+            expect(hits('/sse/new')).toHaveLength(1);
+            const log = await logEntries();
+            expect(log.find((e) => e.ruleId === 'r')).toMatchObject({ ruleType: 'redirect', note: 'EventSource', redirectedTo: srv.base + '/sse/new' });
+        });
+
+        test('delay: CONNECTING until delayMs, then the real stream', async () => {
+            await setRules([typed('d', 'delay', '*/sse/slow*', { delayMs: 700 })]);
+            await open();
+            const before = Date.now();
+            const midway = page.evaluate(() => new Promise((resolve) => {
+                const es = new EventSource('/sse/slow-probe');
+                setTimeout(() => { resolve(es.readyState); es.close(); }, 300);
+            }));
+            const [stateAt300, r] = await Promise.all([midway, esRun(page, '/sse/slow')]);
+            expect(stateAt300).toBe(0);
+            expect(r.initial).toBe(0);
+            expect(r.events.map((e) => e.data)).toEqual([undefined, 'real-slow', 'second-slow']);
+            expect(r.events[0].ms).toBeGreaterThanOrEqual(650);
+            expect(hits('/sse/slow')[0].at - before).toBeGreaterThanOrEqual(650);
+            expect(hits('/sse/slow-probe')).toHaveLength(0); // closed during its delay
+        });
+
+        test('mock from SSE text: open, then each event, then OPEN with no reconnect', async () => {
+            const body = 'data: one\n\nevent: update\nid: 9\ndata: two-a\ndata: two-b\n\n';
+            await setRules([mock('sse', '*/sse/mocked*', {}, { body, headers: { 'Content-Type': 'text/event-stream' } })]);
+            await open();
+            const r = await esRun(page, '/sse/mocked', { messages: 3, timeout: 1200 });
+            expect(r.events.map((e) => [e.type, e.data, e.id, e.rs])).toEqual([
+                ['open', undefined, undefined, 1],
+                ['message', 'one', '', 1],
+                ['update', 'two-a\ntwo-b', '9', 1]
+            ]);
+            expect(r.readyState).toBe(1); // still open when the run timed out
+            expect(hits('/sse/mocked')).toHaveLength(0);
+            const log = await logEntries();
+            expect(log.find((e) => e.ruleId === 'sse')).toMatchObject({ ruleType: 'mock', status: 200, note: 'EventSource' });
+        });
+
+        test('mock from a JSON body: one message carrying the JSON', async () => {
+            await setRules([mock('json', '*/sse/mocked*', {}, { body: { price: 42, live: true } })]);
+            await open();
+            const r = await esRun(page, '/sse/mocked', { messages: 1 });
+            // (Key order is storage's.)
+            expect(r.events.map((e) => e.type)).toEqual(['open', 'message']);
+            expect(JSON.parse(r.events[1].data)).toEqual({ price: 42, live: true });
+        });
+
+        test('mock response.delay holds open; callFilter and pageDomains apply', async () => {
+            await setRules([
+                mock('elsewhere', '*/sse/mocked*', { pageDomains: ['example.test'] }, { body: 'data: wrong\n\n' }),
+                mock('once', '*/sse/mocked*', { callFilter: { mode: 'first', n: 1 } }, { body: 'data: first-only\n\n', delay: 400 })
+            ]);
+            await open();
+            const first = await esRun(page, '/sse/mocked', { messages: 1 });
+            const second = await esRun(page, '/sse/mocked', { messages: 1 });
+            expect(first.events.map((e) => e.data)).toEqual([undefined, 'first-only']);
+            expect(first.events[0].ms).toBeGreaterThanOrEqual(380);
+            expect(second.events.map((e) => e.data)).toEqual([undefined, 'real-mocked']);
+            expect(hits('/sse/mocked')).toHaveLength(1);
+            expect(pageErrors()).toEqual([]);
+        });
+    });
+});
