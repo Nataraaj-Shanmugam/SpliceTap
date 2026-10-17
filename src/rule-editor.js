@@ -1576,7 +1576,7 @@
             $('tmCallMode').addEventListener('change', () => applyTypeVisibility());
             wireKv(); // PER-64
             // PER-65: the history is read when the disclosure is opened.
-            $('tmVersions').addEventListener('toggle', () => { if ($('tmVersions').open) loadVersions(); });
+            $('tmVersions').addEventListener('toggle', () => { if ($('tmVersions') && $('tmVersions').open) loadVersions(); });
             $('tmHintClose').addEventListener('click', dismissHint);
             // PER-63: answer the offer of a kept draft.
             $('tmDraftRestore').addEventListener('click', () => { if (pendingDraft) restoreDraft(pendingDraft); });
@@ -3191,7 +3191,11 @@
             // Mark problems on their fields exactly as a failed save does
             // (aria-invalid, aria-describedby, focus on the first): a unit test
             // cannot make the trusted click that Save needs.
-            showProblems: (problems, summary) => reportProblems(problems, summary)
+            showProblems: (problems, summary) => reportProblems(problems, summary),
+            // Save without the trusted click the button needs, for the same reason
+            // (a unit test cannot make one). The controller lives in the host's
+            // closure; page script never holds it.
+            save: () => save()
         };
     }
 
