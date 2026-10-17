@@ -17,6 +17,7 @@ const schema = require('../src/rule-schema.js');
 const matcher = require('../src/matcher.js');
 const requestly = require('../src/importers/requestly.js');
 const resourceOverride = require('../src/importers/resource-override.js');
+const modheader = require('../src/importers/modheader.js');
 
 const afterMerge = test.failing; // coordinator flips
 void afterMerge;
@@ -392,6 +393,271 @@ describe('Resource Override importer', () => {
                 { type: 'normalOverride', match: `https://a.test/${'x'.repeat(200)}*`, replace: 'https://b.test/', on: true }
             ] }], { validate: false });
             expect(out.rules[0].name.length).toBeLessThanOrEqual(100);
+        });
+    });
+});
+
+// ===================================================================== ModHeader
+
+describe('ModHeader importer', () => {
+    const importer = modheader;
+    const fixture = () => jsonFixture('modheader', 'export.json');
+    const profile = (extra) => Object.assign({ version: 2, title: 'P', shortTitle: 'P', headers: [], respHeaders: [] }, extra);
+    const hdr = (name, value, extra) => Object.assign({ enabled: true, name, value }, extra);
+
+    describe('detect', () => {
+        test('recognises ModHeader profile lists, v1 and v2, a single profile, and {profiles}', () => {
+            expect(importer.detect(fixture())).toBe(true);
+            expect(importer.detect(JSON.stringify(fixture()))).toBe(true);
+            expect(importer.detect(fixture()[0])).toBe(true);
+            expect(importer.detect({ profiles: fixture() })).toBe(true);
+            expect(importer.detect([{ title: 'Old', headers: [], filters: [] }])).toBe(true);
+        });
+        test('refuses everything else', () => {
+            expect(importer.detect(null)).toBe(false);
+            expect(importer.detect([])).toBe(false);
+            expect(importer.detect('{bad')).toBe(false);
+            expect(importer.detect([{ title: 'No lists' }])).toBe(false);
+            expect(importer.detect([{ headers: [] }])).toBe(false);
+            expect(importer.detect(jsonFixture('requestly', 'groups.json'))).toBe(false);
+            expect(importer.detect(jsonFixture('resource-override', 'export.json'))).toBe(false);
+            expect(requestly.detect(fixture())).toBe(false);
+            expect(resourceOverride.detect(fixture())).toBe(false);
+        });
+    });
+
+    describe('the exported file', () => {
+        const out = importer.convert(fixture());
+        const resourceTypes = ['fetch-xhr', 'document'];
+        const authRequest = [{ op: 'set', name: 'Authorization', value: 'Bearer staging-token-0000' }, { op: 'remove', name: 'X-Strip-Me' }];
+        const staging = [{ op: 'set', name: 'Access-Control-Allow-Origin', value: '*' }, { op: 'append', name: 'Vary', value: 'Origin' }];
+
+        test('every rule passes the schema', () => {
+            expect(out.rules).toHaveLength(6);
+            expectAllValid(out.rules);
+        });
+
+        test('request and response headers, one rule per URL filter, resource types from the resource filter', () => {
+            expect(strip(out.rules).slice(0, 2)).toEqual([
+                {
+                    name: 'Staging Auth #1', type: 'headers', enabled: true,
+                    match: { url: '/.*://.*\\.example\\.com/.*/', method: '*', resourceTypes },
+                    headersMod: { request: authRequest, response: staging }
+                },
+                {
+                    name: 'Staging Auth #2', type: 'headers', enabled: true,
+                    match: { url: '/^https://api\\.partner\\.test/v[0-9]+//', method: '*', resourceTypes },
+                    headersMod: { request: authRequest, response: staging }
+                }
+            ]);
+        });
+
+        test('a switched-off filter is not a filter; a switched-off header becomes its own turned-off rule', () => {
+            expect(out.rules.map((r) => r.match.url)).not.toContain('/never-applies/');
+            expect(strip(out.rules).slice(2, 4)).toEqual([
+                {
+                    name: 'Staging Auth (disabled entries) #1', type: 'headers', enabled: false,
+                    match: { url: '/.*://.*\\.example\\.com/.*/', method: '*', resourceTypes },
+                    headersMod: { request: [{ op: 'set', name: 'X-Debug', value: '1' }] }
+                },
+                {
+                    name: 'Staging Auth (disabled entries) #2', type: 'headers', enabled: false,
+                    match: { url: '/^https://api\\.partner\\.test/v[0-9]+//', method: '*', resourceTypes },
+                    headersMod: { request: [{ op: 'set', name: 'X-Debug', value: '1' }] }
+                }
+            ]);
+            expect(messagesFor(out, 'Staging Auth (disabled entries) #1')).toContain('These header entries are switched off in ModHeader, so the rule is imported turned off.');
+        });
+
+        test('an empty value removes the header, as in ModHeader; blank rows are ignored', () => {
+            expect(out.rules[0].headersMod.request).toContainEqual({ op: 'remove', name: 'X-Strip-Me' });
+            expect(JSON.stringify(out.rules)).not.toContain('"name":""');
+            expect(messagesFor(out, 'Staging Auth #1')).toContain('X-Strip-Me has an empty value, which in ModHeader removes the header; it became a remove operation.');
+            // The note belongs to the rule that has the entry, not to the turned-off one.
+            expect(messagesFor(out, 'Staging Auth (disabled entries) #1').join(' ')).not.toContain('X-Strip-Me');
+        });
+
+        test('a v1 profile with an exclude filter is imported TURNED OFF, never widened, and the warning names the filter', () => {
+            expect(strip(out.rules)[4]).toEqual({
+                name: 'Legacy Profile', type: 'headers', enabled: false,
+                match: { url: '/.*://legacy\\.example\\.com/.*/', method: '*', resourceTypes: ['script'] },
+                headersMod: {
+                    // sendEmptyHeader (profile-wide in v1) keeps the empty value; request "append" modes become set.
+                    request: [{ op: 'set', name: 'X-Legacy', value: 'old' }, { op: 'set', name: 'X-Blank', value: '' }],
+                    response: [{ op: 'append', name: 'X-Legacy-Resp', value: 'old' }]
+                }
+            });
+            expect(messagesFor(out, 'Legacy Profile')).toEqual(expect.arrayContaining([
+                'Imported turned off: the ModHeader profile has an exclude-URL filter, which SpliceTap cannot express. Turned on as it is, this rule would apply to more requests than ModHeader\'s did.',
+                'X-Legacy is appended to the existing value in ModHeader; Chrome cannot append to a request header, so SpliceTap sets it, replacing any existing value.'
+            ]));
+        });
+
+        test('with no URL filter the rule matches every URL, and says it reaches fetch and XHR only', () => {
+            expect(strip(out.rules)[5]).toEqual({
+                name: 'Cookies, CSP and rewrites', type: 'headers', enabled: true,
+                match: { url: '*', method: '*' },
+                headersMod: { request: [{ op: 'set', name: 'X-Only-Me', value: 'yes' }] }
+            });
+            expect(messagesFor(out, 'Cookies, CSP and rewrites')).toEqual([
+                'Dropped header(s): Cookie (Header "Cookie" cannot be modified — it is a security-sensitive header.).',
+                'ModHeader applies this to every resource type; this rule affects fetch and XHR requests only unless you add resource types in the editor.'
+            ]);
+        });
+
+        test('cookie, Set-Cookie, CSP and URL-replacement lists are skipped, each with a reason', () => {
+            expect(out.skipped).toEqual([
+                { name: 'Cookies, CSP and rewrites (Cookie request header changes)', reason: '1 entry not imported. SpliceTap never edits the Cookie header (it is a protected header).' },
+                { name: 'Cookies, CSP and rewrites (Set-Cookie response header changes)', reason: '1 entry not imported. SpliceTap never edits the Set-Cookie header (it is a protected header).' },
+                { name: 'Cookies, CSP and rewrites (Content-Security-Policy changes)', reason: '1 entry not imported. SpliceTap never edits Content-Security-Policy (it is a protected header).' },
+                { name: 'Cookies, CSP and rewrites (URL replacements)', reason: '1 entry not imported. URL replacements rewrite only the matched part of a URL with a regular expression substitution; SpliceTap\'s redirects replace the whole URL, so they are not imported. Recreate them as redirect rules.' }
+            ]);
+        });
+
+        test('two active profiles get the first-match-wins warning', () => {
+            expect(messagesFor(out, 'ModHeader file')).toEqual([
+                'ModHeader applies every active profile to a request; SpliceTap applies only the first matching rule. 2 profiles were imported turned on (Staging Auth, Cookies, CSP and rewrites): where their URL filters overlap, only the first one\'s headers are applied. Merge them into one rule if you need all of them.'
+            ]);
+        });
+
+        test('the regexes match what ModHeader\'s would (searched anywhere in the URL)', () => {
+            const [first, second] = out.rules;
+            expect(matcher.matchUrl('https://api.example.com/v1/x', first.match.url)).toBe(true);
+            expect(matcher.matchUrl('https://api.other.org/v1/x', first.match.url)).toBe(false);
+            expect(matcher.matchUrl('https://api.partner.test/v2/x', second.match.url)).toBe(true);
+            expect(matcher.matchUrl('https://evil.test/?u=https://api.partner.test/v2/x', second.match.url)).toBe(false);
+        });
+    });
+
+    describe('filters SpliceTap cannot express never widen a rule', () => {
+        test.each([
+            ['excludeUrlFilters', [{ enabled: true, urlRegex: '/health' }], 'an exclude-URL filter'],
+            ['excludeRequestDomainFilters', [{ enabled: true, domain: 'a.test' }], 'an exclude-request-domain filter'],
+            ['requestMethodFilters', [{ enabled: true, methods: ['GET'] }], 'a request-method filter'],
+            ['tabFilters', [{ enabled: true, tabId: 1 }], 'a tab filter'],
+            ['tabGroupFilters', [{ enabled: true }], 'a tab-group filter'],
+            ['windowFilters', [{ enabled: true }], 'a window filter'],
+            ['timeFilters', [{ enabled: true }], 'a time filter']
+        ])('%s turns the rule off and is named in the warning', (field, list, label) => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], [field]: list })]);
+            expect(out.rules).toHaveLength(1);
+            expect(out.rules[0].enabled).toBe(false);
+            expect(messagesFor(out, 'P').join(' ')).toContain(`the ModHeader profile has ${label}`);
+        });
+        test('a filter that is itself switched off is not a blocker', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], excludeUrlFilters: [{ enabled: false, urlRegex: '/health' }] })]);
+            expect(out.rules[0].enabled).toBe(true);
+        });
+        test('several blockers are counted, one of a kind is not', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], excludeUrlFilters: [{ enabled: true, urlRegex: 'a' }, { enabled: true, urlRegex: 'b' }], tabFilters: [{ enabled: true }] })]);
+            expect(messagesFor(out, 'P').join(' ')).toContain('an exclude-URL filter (2), a tab filter');
+        });
+        test('a profile switched off (enabled or isSelected false) imports turned off', () => {
+            for (const flag of [{ enabled: false }, { isSelected: false }]) {
+                const out = importer.convert([profile(Object.assign({ headers: [hdr('X-A', '1')] }, flag))]);
+                expect(out.rules[0].enabled).toBe(false);
+                expect(messagesFor(out, 'P')).toContain('The profile is switched off in ModHeader, so the rule is imported turned off.');
+            }
+        });
+    });
+
+    describe('include filters', () => {
+        test('initiator domains become page domains', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], initiatorDomainFilters: [{ enabled: true, initiatorDomain: 'app.example.com' }, { enabled: true, domain: 'https://other.test/' }] })]);
+            expect(out.rules[0].match.pageDomains).toEqual(['app.example.com', 'other.test']);
+            expect(out.rules[0].enabled).toBe(true);
+        });
+        test('an initiator-domain filter that is not a plain host turns the rule off', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], initiatorDomainFilters: [{ enabled: true, weird: 1 }] })]);
+            expect(out.rules[0].enabled).toBe(false);
+        });
+        test('resource types map to SpliceTap\'s; unknown ones are dropped with a note', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], resourceFilters: [{ enabled: true, resourceType: ['script', 'image'] }, { enabled: true, resourceType: ['sub_frame', 'webtransport'] }] })]);
+            expect(out.rules[0].match.resourceTypes).toEqual(['script', 'image', 'subdocument']);
+            expect(messagesFor(out, 'P')).toContain('Ignored resource type(s) SpliceTap does not know: webtransport.');
+        });
+        test('only unknown resource types is a blocker, not "every type"', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], resourceFilters: [{ enabled: true, resourceType: ['webtransport'] }] })]);
+            expect(out.rules[0].enabled).toBe(false);
+        });
+        test('an empty URL regex matches every URL', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], urlFilters: [{ enabled: true, urlRegex: '' }] })]);
+            expect(out.rules[0].match.url).toBe('*');
+        });
+        test.each([
+            ['(unclosed', 'not a regular expression SpliceTap can read'],
+            ['(?=lookahead)a', 'lookahead, lookbehind or backreference'],
+            ['(a)\\1', 'lookahead, lookbehind or backreference']
+        ])('the URL filter %s is skipped with a reason, and does not widen the rest', (urlRegex, reason) => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], urlFilters: [{ enabled: true, urlRegex }, { enabled: true, urlRegex: 'good' }] })]);
+            expect(out.rules.map((r) => r.match.url)).toEqual(['/good/']);
+            expect(out.skipped).toHaveLength(1);
+            expect(out.skipped[0].reason).toContain(reason);
+        });
+        test('when every URL filter is unusable nothing is imported (the rule is not left matching everything)', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1')], urlFilters: [{ enabled: true, urlRegex: '(unclosed' }] })]);
+            expect(out.rules).toEqual([]);
+            expect(out.skipped).toHaveLength(1);
+        });
+    });
+
+    describe('headers', () => {
+        test('response append modes: "append" and "comma" both become the append operation', () => {
+            const out = importer.convert([profile({ respHeaders: [hdr('Vary', 'A', { appendMode: 'append' }), hdr('X-B', 'b', { appendMode: 'comma' })] })]);
+            expect(out.rules[0].headersMod.response.map((o) => o.op)).toEqual(['append', 'append']);
+            expect(messagesFor(out, 'P')).toContain('Vary is appended without a separator in ModHeader; SpliceTap adds it as a separate value.');
+        });
+        test('a header the schema refuses is dropped and named; the rest imports', () => {
+            const out = importer.convert([profile({ headers: [hdr('Cookie', 'a=1'), hdr('X-Ok', '1'), hdr('Bad Name', 'x'), hdr('X-Ok', '2')] })]);
+            expect(out.rules[0].headersMod.request).toEqual([{ op: 'set', name: 'X-Ok', value: '1' }]);
+            const message = messagesFor(out, 'P')[0];
+            expect(message).toContain('Cookie (');
+            expect(message).toContain('Bad Name (');
+            expect(message).toContain('X-Ok (listed twice on the request side; only the first applies)');
+        });
+        test('a profile whose headers are all refused is skipped, saying why', () => {
+            const out = importer.convert([profile({ headers: [hdr('Cookie', 'a=1')] })]);
+            expect(out.rules).toEqual([]);
+            expect(out.skipped).toHaveLength(1);
+            expect(out.skipped[0].reason).toContain('No header could be imported: Cookie (');
+        });
+        test('a profile with only disabled entries is one turned-off rule', () => {
+            const out = importer.convert([profile({ headers: [hdr('X-A', '1', { enabled: false })] })]);
+            expect(out.rules).toHaveLength(1);
+            expect(out.rules[0].enabled).toBe(false);
+            expect(out.rules[0].name).toBe('P (disabled entries)');
+        });
+        test('a hostile header name cannot reach Object.prototype', () => {
+            const out = importer.convert(JSON.parse('[{"title":"H","headers":[{"enabled":true,"name":"__proto__","value":"x"},{"enabled":true,"name":"X-Ok","value":"1"}]}]'));
+            expect(({}).x).toBeUndefined();
+            expect(out.rules[0].headersMod.request).toEqual([{ op: 'set', name: 'X-Ok', value: '1' }]);
+        });
+    });
+
+    describe('bad input', () => {
+        test('not an export', () => {
+            for (const junk of [null, 7, '{bad', {}, { profiles: 3 }]) {
+                expect(importer.convert(junk)).toEqual({
+                    rules: [],
+                    skipped: [{ name: 'ModHeader file', reason: 'This is not a ModHeader export (expected the JSON list of profiles that Export > Export JSON saves).' }],
+                    warnings: []
+                });
+            }
+        });
+        test('a non-profile entry is skipped; the others survive', () => {
+            const out = importer.convert([5, profile({ headers: [hdr('X-A', '1')] })]);
+            expect(out.rules).toHaveLength(1);
+            expect(out.skipped).toEqual([{ name: 'Entry 1', reason: 'It is not a ModHeader profile (no title and lists of headers or filters).' }]);
+        });
+        test('a long title is cut to the name limit', () => {
+            const out = importer.convert([profile({ title: 't'.repeat(150), headers: [hdr('X-A', '1')], urlFilters: [{ enabled: true, urlRegex: 'a' }, { enabled: true, urlRegex: 'b' }] })]);
+            for (const rule of out.rules) expect(rule.name.length).toBeLessThanOrEqual(100);
+            expect(out.rules[0].name.endsWith(' #1')).toBe(true);
+        });
+        test('a credentialed CORS pair without a host-named URL is refused by the schema, not stored', () => {
+            const out = importer.convert([profile({ respHeaders: [hdr('Access-Control-Allow-Origin', 'https://a.test'), hdr('Access-Control-Allow-Credentials', 'true')] })]);
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain('Access-Control-Allow-Credentials');
         });
     });
 });
