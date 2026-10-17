@@ -182,6 +182,9 @@
                 `SpliceTap: failed to reach the background script after ${MAX_STATE_REQUEST_ATTEMPTS} attempts; ` +
                 'giving up for this page load. Mocking stays inactive here unless a later syncState push arrives.'
             );
+            // EARLY: the interceptor holds requests until a first state;
+            // none is coming, so it gets an inactive one.
+            if (!forwardedAny) releaseInterceptor();
             return;
         }
         stateRequestTimeout = setTimeout(requestInitialState, 2000);
@@ -219,7 +222,23 @@
             settings: state.settings || {}
         };
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
+        forwardedAny = true;
         appliedState = { ...detail, version: state.version };
+    }
+
+    // EARLY: whether the interceptor has had any state from this relay.
+    let forwardedAny = false;
+
+    /**
+     * EARLY: the interceptor holds a page's first requests (up to 300 ms
+     * each) until it has a state. A frame that will never get one — this
+     * relay does not run here, or the background cannot be reached — is
+     * told so with an inactive state, and holds nothing.
+     */
+    function releaseInterceptor() {
+        document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, {
+            detail: { active: false, rules: [], settings: {} }
+        }));
     }
 
     // PER-20: the state this frame applied last, readable by the relay in an
@@ -425,6 +444,7 @@
      */
     function initialize() {
         if (!shouldInject()) {
+            releaseInterceptor(); // EARLY
             return;
         }
 

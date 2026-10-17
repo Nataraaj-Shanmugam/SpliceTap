@@ -383,3 +383,231 @@ describe('EVENTSOURCE: rule types', () => {
         expect(es).toBe(native.built[0]);
     });
 });
+
+describe('EARLY: requests made before the first state', () => {
+    /** An interceptor with its channel bootstrapped but no state yet. */
+    function early(options = {}) {
+        const native = createNativeEventSource();
+        const h = createInterceptor({ EventSource: native.EventSource, ...options });
+        const logs = h.collect(h.channels.log);
+        return { h, native, logs };
+    }
+
+    test('a fetch made before the state waits for it and gets the mock, logged with elapsedMs covering the hold', async () => {
+        const { h, logs } = early();
+        const t0 = Date.now();
+        const pending = h.fetch('https://example.test/api/early');
+        await wait(60);
+        expect(h.passthroughCalls).toHaveLength(0);
+        h.syncState({ rules: [mockRule('m')] });
+        const response = await pending;
+        expect(await response.json()).toEqual({ mocked: 'm' });
+        expect(Date.now() - t0).toBeLessThan(250);
+        expect(h.passthroughCalls).toHaveLength(0);
+        expect(logs).toHaveLength(1);
+        expect(logs[0].elapsedMs).toBeGreaterThanOrEqual(55);
+    });
+
+    test('no state ever: the fetch passes through after about 300 ms, no more', async () => {
+        const { h } = early();
+        const t0 = Date.now();
+        const response = await h.fetch('https://example.test/api/early');
+        const added = Date.now() - t0;
+        expect(await response.json()).toEqual({ origin: true });
+        expect(added).toBeGreaterThanOrEqual(280);
+        expect(added).toBeLessThan(400);
+    });
+
+    test('once the state is applied nothing is held: the call reaches the network synchronously', async () => {
+        const { h } = early();
+        h.syncState({ rules: [] });
+        const pending = h.fetch('https://example.test/api/x');
+        expect(h.passthroughCalls).toHaveLength(1); // inside the fetch() call itself
+        await pending;
+
+        h.syncState({ rules: [mockRule('m', { url: '*/other/*' })] });
+        const t0 = Date.now();
+        await h.fetch('https://example.test/api/x');
+        expect(Date.now() - t0).toBeLessThan(50);
+        expect(h.passthroughCalls).toHaveLength(2);
+    });
+
+    test('an inactive state releases the hold too (OFF, or a frame the relay does not serve)', async () => {
+        const { h } = early();
+        const pending = h.fetch('https://example.test/api/x');
+        h.syncState({ active: false, rules: [mockRule('m')] });
+        const t0 = Date.now();
+        expect(await (await pending).json()).toEqual({ origin: true });
+        expect(Date.now() - t0).toBeLessThan(100);
+    });
+
+    test('an AbortSignal aborting during the hold rejects at once', async () => {
+        const { h } = early();
+        const controller = new AbortController();
+        const t0 = Date.now();
+        const pending = h.fetch('https://example.test/api/x', { signal: controller.signal });
+        setTimeout(() => controller.abort(), 20);
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(Date.now() - t0).toBeLessThan(200);
+        expect(h.passthroughCalls).toHaveLength(0);
+    });
+
+    test('an async XHR sent before the state is mocked once it arrives; elapsedMs covers the hold', async () => {
+        const { h, logs } = early();
+        const xhr = h.newXHR();
+        const done = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
+        const events = [];
+        for (const type of ['loadstart', 'load', 'loadend']) xhr.addEventListener(type, () => events.push(type));
+        xhr.open('GET', 'https://example.test/api/early');
+        xhr.send();
+        await wait(50);
+        expect(xhr.readyState).toBe(1);
+        expect(h.xhrCalls).toHaveLength(0);
+        h.syncState({ rules: [mockRule('m')] });
+        await done;
+        expect(JSON.parse(xhr.responseText)).toEqual({ mocked: 'm' });
+        expect(events).toEqual(['loadstart', 'load', 'loadend']);
+        expect(h.xhrCalls).toHaveLength(0);
+        expect(logs[0].elapsedMs).toBeGreaterThanOrEqual(45);
+    });
+
+    test('an async XHR with no state ever goes to the network after about 300 ms', async () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        const t0 = Date.now();
+        const done = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
+        xhr.open('GET', 'https://example.test/api/early');
+        xhr.send();
+        await done;
+        expect(h.xhrCalls).toHaveLength(1);
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(280);
+        expect(Date.now() - t0).toBeLessThan(400);
+    });
+
+    test('a synchronous XHR cannot wait and passes through at once', () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        xhr.open('GET', 'https://example.test/api/sync', false);
+        xhr.send();
+        expect(h.xhrCalls).toHaveLength(1);
+    });
+
+    test('abort() during the hold fires abort and loadend, and nothing is sent', async () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        const events = [];
+        for (const type of ['readystatechange', 'abort', 'loadend', 'load']) xhr.addEventListener(type, () => events.push(`${type}:${xhr.readyState}`));
+        xhr.open('GET', 'https://example.test/api/x');
+        events.length = 0;
+        xhr.send();
+        xhr.abort();
+        expect(events).toEqual(['readystatechange:4', 'abort:4', 'loadend:4']);
+        expect(xhr.readyState).toBe(0);
+        h.syncState({ rules: [] });
+        await wait(20);
+        expect(h.xhrCalls).toHaveLength(0);
+        expect(events).toHaveLength(3);
+    });
+
+    test('xhr.timeout shorter than the hold times out during it', async () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        const events = [];
+        for (const type of ['timeout', 'load', 'loadend']) xhr.addEventListener(type, () => events.push(type));
+        xhr.open('GET', 'https://example.test/api/x');
+        xhr.timeout = 50;
+        xhr.send();
+        await wait(120);
+        expect(events).toEqual(['timeout', 'loadend']);
+        h.syncState({ rules: [] });
+        await wait(20);
+        expect(h.xhrCalls).toHaveLength(0);
+    });
+
+    test('a second send() during the hold throws InvalidStateError, as natively', () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        xhr.open('GET', 'https://example.test/api/x');
+        xhr.send();
+        expect(() => xhr.send()).toThrow(/OPENED/);
+        xhr.abort();
+    });
+
+    test('open() during the hold drops the held request', async () => {
+        const { h } = early();
+        const xhr = h.newXHR();
+        xhr.open('GET', 'https://example.test/api/first');
+        xhr.send();
+        xhr.open('GET', 'https://example.test/api/second');
+        h.syncState({ rules: [] });
+        await wait(20);
+        expect(h.xhrCalls).toHaveLength(0);
+    });
+
+    test('an EventSource built before the state is CONNECTING, then mocked once it arrives', async () => {
+        const { h, native, logs } = early();
+        const es = new h.window.EventSource('/api/feed');
+        const seen = record(es);
+        await wait(40);
+        expect(es.readyState).toBe(0);
+        h.syncState({ rules: [mockRule('m', {}, { body: 'data: hi\n\n' })] });
+        await wait(30);
+        expect(native.built).toHaveLength(0);
+        expect(seen.map((e) => [e.type, e.data])).toEqual([['open', undefined], ['message', 'hi']]);
+        expect(logs[0]).toMatchObject({ note: 'EventSource' });
+        expect(logs[0].elapsedMs).toBeGreaterThanOrEqual(35);
+        es.close();
+    });
+
+    test('an EventSource built before the state, with no rule for it, connects for real', async () => {
+        const { h, native } = early();
+        const es = new h.window.EventSource('/stream');
+        h.syncState({ rules: [mockRule('m')] });
+        await wait(10);
+        expect(native.built).toHaveLength(1);
+        expect(native.built[0].url).toBe('https://example.test/stream');
+        native.built[0].serverOpen();
+        expect(es.readyState).toBe(1);
+        es.close();
+    });
+
+    test('the extension going away releases what is held', async () => {
+        const { h } = early();
+        const pending = h.fetch('https://example.test/api/x');
+        h.document.dispatchEvent(new CustomEvent('__splicetap_deactivate__:' + h.nonce));
+        const t0 = Date.now();
+        expect(await (await pending).json()).toEqual({ origin: true });
+        expect(Date.now() - t0).toBeLessThan(100);
+    });
+});
+
+describe('EARLY: the relay releases a frame it will not serve', () => {
+    const { createRelay } = require('./helpers/relay-harness');
+    const syncEvents = (spy) => spy.mock.calls.map(([event]) => event)
+        .filter((event) => event.type.startsWith('__splicetap_sync_state__:'));
+
+    test('a page the relay does not inject into gets an inactive state at once', () => {
+        const spy = jest.spyOn(EventTarget.prototype, 'dispatchEvent');
+        try {
+            createRelay({ href: 'chrome://settings/' });
+            const syncs = syncEvents(spy);
+            expect(syncs).toHaveLength(1);
+            expect(syncs[0].detail).toEqual({ active: false, rules: [], settings: {} });
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    test('a page it serves gets no such placeholder', async () => {
+        const spy = jest.spyOn(EventTarget.prototype, 'dispatchEvent');
+        try {
+            const relay = createRelay({ onMessage: async () => ({ success: true, rules: [mockRule('m')], active: true, settings: {} }) });
+            await relay.wait(10);
+            const syncs = syncEvents(spy);
+            expect(syncs).toHaveLength(1);
+            expect(syncs[0].detail.active).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+});

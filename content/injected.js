@@ -254,6 +254,60 @@
         _anyRuleUsesPayload: false // B2-F7
     };
 
+    // EARLY: until this realm has applied its first state, an async fetch,
+    // an async XHR send() and an EventSource construction wait for it — or
+    // for EARLY_HOLD_MS, whichever comes first — and are then matched
+    // against whatever state is present (none: they pass through). A page's
+    // inline <head> script runs before the relay's getRules round trip
+    // returns, so its first calls used to pass through unmocked. Once the
+    // first state is applied nothing is ever held again.
+    const EARLY_HOLD_MS = 300;
+    let stateApplied = false;
+    let stateWaiters = [];
+
+    function markStateApplied() {
+        if (stateApplied) return;
+        stateApplied = true;
+        const waiters = stateWaiters;
+        stateWaiters = [];
+        for (let i = 0; i < waiters.length; i++) waiters[i]();
+    }
+
+    /**
+     * EARLY: resolves when the first state is applied or EARLY_HOLD_MS pass;
+     * rejects with an AbortError if `signal` aborts first.
+     */
+    function holdForState(signal) {
+        return new Promise((resolve, reject) => {
+            if (stateApplied) {
+                resolve();
+                return;
+            }
+            if (signal && signal.aborted) {
+                reject(abortError());
+                return;
+            }
+            let settled = false;
+            let timer = null;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(abortError());
+            };
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve();
+            };
+            timer = setTimeout(finish, EARLY_HOLD_MS);
+            stateWaiters[stateWaiters.length] = finish;
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
+    }
+
     // PER-66: how many matching calls each rule with a call filter has seen,
     // keyed by rule id, for this page's lifetime. Reset whenever the rule
     // set changes (onSyncState). In this closure only: never on the page.
@@ -1662,16 +1716,30 @@
         // rule dependency, so it must still gate this bail (correctness).
         // PER-7: named and sized like the native fetch (name 'fetch', length 1).
         spliceTapFetch = function fetch(...args) {
+            if (!stateApplied) return heldFetch(this, args); // EARLY
             if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
                 return originalFetch.apply(this, args);
             }
-            return handleInterceptedFetch.apply(this, args);
+            return reflectApply(handleInterceptedFetch, this, [Date.now(), args, false]);
         };
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
         window.fetch = spliceTapFetch;
 
-        async function handleInterceptedFetch(...args) {
+        /** EARLY: a fetch made before the first state, held for it. */
+        async function heldFetch(thisArg, args) {
             const startedAt = Date.now();
+            const init = args[1];
+            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? args[0].signal : null);
+            await holdForState(signal);
+            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
+                return reflectApply(originalFetch, thisArg, args);
+            }
+            return reflectApply(handleInterceptedFetch, thisArg, [startedAt, args, true]);
+        }
+
+        // `held` (EARLY): the call waited for the first state since
+        // `startedAt`, so every log entry carries elapsedMs.
+        async function handleInterceptedFetch(startedAt, args, held) {
             let [resource, config] = args;
             let isRequestObj = resource instanceof NativeRequest;
             const isURLObj = resource instanceof NativeURL;
@@ -1744,7 +1812,7 @@
                 }
             }
 
-            const context = { __proto__: null, startedAt, resource, config, isRequestObj, rawUrl, url, method, signal, headers, bodyText };
+            const context = { __proto__: null, startedAt, resource, config, isRequestObj, rawUrl, url, method, signal, headers, bodyText, held };
             const outcome = reflectApply(fetchMainPass, this, [args, context]);
             // Logged once the page has its answer, like a delay (PER-56).
             return bodyRule ? logWhenSettled(outcome, bodyRule, url, method, { startedAt, note: bodyNote }) : outcome;
@@ -1754,6 +1822,10 @@
         // request as the F3 pass left it.
         async function fetchMainPass(args, context) {
             const { startedAt, resource, config, isRequestObj, rawUrl, url, method, signal, headers, bodyText } = context;
+            // EARLY: entries that otherwise carry no timing get elapsedMs
+            // when the call was held for the first state.
+            const heldAt = context.held ? startedAt : undefined;
+            const timing = (fields) => objectAssign(objectCreate(null), fields || EMPTY_RECORD, { startedAt: heldAt });
 
             // 4. Find matching rule (the counted scan, PER-66)
             const rule = findRule({ url, method, headers, bodyText }, rawUrl, null, true);
@@ -1773,7 +1845,7 @@
             // 5. Branch on rule.type
             if (effectiveType === 'block') {
                 log(`Blocked ${method} ${url} (Rule: ${rule.name})`);
-                logInterception(rule, url, method, 0);
+                logInterception(rule, url, method, 0, timing());
                 return Promise.reject(new TypeError('Failed to fetch'));
             }
 
@@ -1827,7 +1899,7 @@
                 // straight through, unread.
                 const skippedUnread = patchSkipBeforeReading(real, method);
                 if (skippedUnread) {
-                    logInterception(rule, url, method, served.status, { note: skippedUnread });
+                    logInterception(rule, url, method, served.status, timing({ note: skippedUnread }));
                     return withServedStatus(real, cfg, served);
                 }
 
@@ -1836,7 +1908,7 @@
                     data = await real.clone().json();
                 } catch (e) {
                     log('Patch mode: real response is not valid JSON, returning it unmodified', e);
-                    logInterception(rule, url, method, served.status, { note: PATCH_NOT_JSON_NOTE });
+                    logInterception(rule, url, method, served.status, timing({ note: PATCH_NOT_JSON_NOTE }));
                     return withServedStatus(real, cfg, served);
                 }
 
@@ -1845,7 +1917,7 @@
                 // the real one untouched (no markers) and says why in the log.
                 const skipped = patchSkipReason(data, patchPayload);
                 if (skipped) {
-                    logInterception(rule, url, method, served.status, { note: skipped });
+                    logInterception(rule, url, method, served.status, timing({ note: skipped }));
                     return withServedStatus(real, cfg, served);
                 }
                 const merged = jsonMergePatch(data, patchPayload);
@@ -1862,7 +1934,7 @@
                 mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
 
                 log(`Patched ${method} ${url} (Rule: ${rule.name})`);
-                logInterception(rule, url, method, served.status);
+                logInterception(rule, url, method, served.status, timing());
 
                 // Q-28: a freshly constructed Response can't carry url,
                 // redirected or type, but patch mode is "the real response,
@@ -1909,11 +1981,11 @@
             if (contains(REDIRECT_STATUSES, status)) {
                 const mode = (config && config.redirect) || (isRequestObj ? resource.redirect : 'follow');
                 if (mode === 'error') {
-                    logInterception(rule, url, method, status, { note: "Redirect refused — the request's redirect mode is 'error'" });
+                    logInterception(rule, url, method, status, timing({ note: "Redirect refused — the request's redirect mode is 'error'" }));
                     return Promise.reject(new TypeError('Failed to fetch'));
                 }
                 if (mode === 'manual') {
-                    logInterception(rule, url, method, status);
+                    logInterception(rule, url, method, status, timing());
                     return opaqueRedirect(url);
                 }
                 const location = headerValue(headerObj, 'location');
@@ -1931,7 +2003,7 @@
             headerObj['x-splicetap'] = 'true';
             headerObj['x-splicetap-rule'] = ruleMarker(rule.name);
 
-            logInterception(rule, url, method, status);
+            logInterception(rule, url, method, status, timing());
 
             // A constructed Response has an empty `url` and type 'default'.
             // Real ones report the URL that was fetched and 'basic' (same
@@ -1961,7 +2033,9 @@
             // P-1/P-10: a pristine native XHR (zero own-property overrides)
             // when there's nothing this instance could ever need to do. Chaos
             // mode has no rule dependency, so it must still gate this bail.
-            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
+            // EARLY: before the first state every instance is taken over, so
+            // its send() can wait for it.
+            if (stateApplied && (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed()))) {
                 return xhr;
             }
             interceptXHR(xhr);
@@ -2037,6 +2111,16 @@
         // F3: the URL as open() was given it, before a redirect rewrote it.
         let sourceUrl = '';
         let sourceAbsUrl = '';
+        // EARLY: send() is waiting for the first state (holding), since
+        // heldSince; `held` marks the request it then sent.
+        let holding = false;
+        let heldSince = 0;
+        let held = false;
+
+        /** EARLY: a log outcome with elapsedMs from send() when the request was held. */
+        function xhrTiming(fields) {
+            return objectAssign(objectCreate(null), fields || EMPTY_RECORD, { startedAt: held ? sendStart : undefined });
+        }
 
         // Store original methods
         const originalOpen = xhr.open;
@@ -2481,7 +2565,7 @@
                 // stream, NDJSON) is delivered as it arrives, unchanged.
                 const skippedUnread = patchSkipBeforeReading(real, requestMethod);
                 if (skippedUnread) {
-                    logInterception(rule, requestAbsUrl, requestMethod, served.status, { note: skippedUnread });
+                    logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: skippedUnread }));
                     await deliverStreaming(real, realHeaders, stale, served);
                     return;
                 }
@@ -2506,7 +2590,7 @@
                     // delivers the real one, and the log says why.
                     const skipped = patchSkipReason(data, patchPayload);
                     if (skipped) {
-                        logInterception(rule, requestAbsUrl, requestMethod, served.status, { note: skipped });
+                        logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: skipped }));
                         finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                         return;
                     }
@@ -2515,7 +2599,7 @@
                     // Not JSON (or nothing to merge into): deliver the real
                     // response unchanged, as fetch does.
                     log('XHR patch mode: real response is not valid JSON, delivering it unmodified', error);
-                    logInterception(rule, requestAbsUrl, requestMethod, served.status, { note: PATCH_NOT_JSON_NOTE });
+                    logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: PATCH_NOT_JSON_NOTE }));
                     finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                     return;
                 }
@@ -2526,7 +2610,7 @@
                 mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
 
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
-                logInterception(rule, requestAbsUrl, requestMethod, served.status);
+                logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
 
                 finishMock(mergedText, served.status, cfg.patchStatus !== null ? served.statusText : (real.statusText || 'OK'),
                     mergedHeaders, undefined, real.url);
@@ -2560,7 +2644,7 @@
                 }
 
                 log(`Intercepted XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
-                logInterception(rule, requestUrl, requestMethod, produced.status);
+                logInterception(rule, requestUrl, requestMethod, produced.status, xhrTiming());
                 const text = hasNoBody(produced.status, requestMethod) ? '' : produced.text;
                 scheduleMockDelivery(text, produced.status, produced.statusText, produced.headers, cfg.delay);
             })();
@@ -2639,6 +2723,9 @@
             uploadPending = false;
             pendingRedirect = null;
             logEpoch++;
+            holding = false; // EARLY: a held send() of the last request stands down (generation)
+            heldSince = 0;
+            held = false;
 
             requestMethod = String(method).toUpperCase();
             requestUrl = url instanceof NativeURL ? url.href : String(url);
@@ -2700,6 +2787,19 @@
 
         // Override abort
         defineOwn(xhr, 'abort', function abort() {
+            if (holding) {
+                // EARLY: the native request was never sent, so the native
+                // abort() would fire nothing. Run the request error steps
+                // as a sent request's abort does.
+                holding = false;
+                heldSince = 0;
+                generation++;
+                isMocked = true;
+                isAborted = true;
+                failRequest('abort');
+                setState('readyState', 0);
+                return undefined;
+            }
             if (!isMocked) return reflectApply(originalAbort, this, arguments);
 
             generation++;
@@ -2750,14 +2850,61 @@
             return reflectApply(originalGetAllResponseHeaders, this, arguments);
         });
 
+        /**
+         * EARLY: hold an async send() made before the first state. The
+         * request leaves (or is answered) once the state arrives or
+         * EARLY_HOLD_MS pass; xhr.timeout counts from this call.
+         */
+        function holdSend(args) {
+            const gen = generation;
+            holding = true;
+            heldSince = Date.now();
+            let limit = 0;
+            try { limit = xhr.timeout; } catch (e) { /* no timeout */ }
+            if (limit > 0) {
+                timeoutTimer = later(() => {
+                    timeoutTimer = null;
+                    if (!holding) return;
+                    holding = false;
+                    heldSince = 0;
+                    isMocked = true;
+                    failRequest('timeout');
+                }, limit);
+            }
+            holdForState().then(() => {
+                if (gen !== generation || !holding) return;
+                holding = false;
+                if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+                // The native request, if it is the one that leaves, gets
+                // only the time its timeout has left (as a delay rule's does).
+                let current = 0;
+                try { current = xhr.timeout; } catch (e) { /* no timeout */ }
+                passTimeoutBudget(current, Date.now() - heldSince);
+                reflectApply(sendOverride, xhr, args);
+            });
+        }
+
         // Override send — this is where matching now happens (headers + body are only known here)
-        defineOwn(xhr, 'send', function send(body) {
+        const sendOverride = function send(body) {
             if (isAborted) return undefined;
+            if (holding) {
+                // As natively: send() again while the first is in flight.
+                throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.",
+                    'InvalidStateError');
+            }
+            // EARLY: synchronous XHR cannot wait, and passes through.
+            if (!stateApplied && requestIsAsync && heldSince === 0) {
+                holdSend(arguments.length > 0 ? [body] : []);
+                return undefined;
+            }
+            const resumedFrom = heldSince;
+            heldSince = 0;
+            held = resumedFrom > 0;
 
             if (!tmState.active) {
                 return reflectApply(originalSend, this, arguments);
             }
-            sendStart = Date.now();
+            sendStart = held ? resumedFrom : Date.now();
 
             // Chaos Mode check (moved from open()) — network requests only (PER-48).
             if (tmState.settings?.chaosMode?.enabled && isNetworkUrl(requestAbsUrl) &&
@@ -2893,7 +3040,7 @@
             if (!requestIsAsync) {
                 if (effectiveType === 'block') {
                     takeOver(body);
-                    logInterception(rule, requestUrl, requestMethod, 0);
+                    logInterception(rule, requestUrl, requestMethod, 0, xhrTiming());
                     failRequest('error');
                     return undefined;
                 }
@@ -2905,7 +3052,7 @@
                         responseText = renderBody(cfg.body, { url: requestAbsUrl, method: requestMethod });
                     }
                     takeOver(body);
-                    logInterception(rule, requestUrl, requestMethod, cfg.statusCode);
+                    logInterception(rule, requestUrl, requestMethod, cfg.statusCode, xhrTiming());
                     finishMock(responseText, cfg.statusCode, cfg.statusText, buildMockHeaders(cfg.headers, rule));
                     return undefined;
                 }
@@ -2919,7 +3066,7 @@
             if (effectiveType === 'block') {
                 log(`Blocked XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 takeOver(body);
-                logInterception(rule, requestUrl, requestMethod, 0);
+                logInterception(rule, requestUrl, requestMethod, 0, xhrTiming());
                 mockTimeout = later(() => { mockTimeout = null; failRequest('error'); }, 10);
                 return undefined;
             }
@@ -2980,14 +3127,15 @@
                 // mode === 'static'
                 log(`Intercepted XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 takeOver(body);
-                logInterception(rule, requestUrl, requestMethod, cfg.statusCode);
+                logInterception(rule, requestUrl, requestMethod, cfg.statusCode, xhrTiming());
                 runStaticMockFlow(rule);
                 return undefined;
             }
 
             // Anything else — passthrough.
             return reflectApply(originalSend, this, sendArgs);
-        });
+        };
+        defineOwn(xhr, 'send', sendOverride);
 
         // Override setRequestHeader — record it AND always call through so
         // headers still reach the network for the passthrough case.
@@ -3043,7 +3191,7 @@
                     'this DOM object constructor cannot be called as a function.');
             }
             const args = arguments;
-            if (!tmState.active || tmState.rules.length === 0) {
+            if (stateApplied && (!tmState.active || tmState.rules.length === 0)) {
                 return reflectConstruct(NativeEventSource, args, new.target);
             }
             return openEventSource(args, new.target);
@@ -3096,6 +3244,20 @@
             absUrl = new NativeURL(rawUrl, baseUrl()).href;
         } catch (e) {
             return reflectConstruct(NativeEventSource, args, newTarget);
+        }
+
+        if (!stateApplied) {
+            // EARLY: CONNECTING on a stand-in until the first state (or
+            // EARLY_HOLD_MS); then the rule now present, or the real stream.
+            const heldSince = Date.now();
+            const pending = createEventSourceFacade(newTarget, absUrl, args);
+            holdForState().then(() => {
+                if (pending.state.closed) return;
+                const found = eventSourceRule(absUrl, rawUrl);
+                if (found) applyEventSourceRule(pending, found, absUrl, rawUrl, heldSince);
+                else pending.connect(absUrl);
+            });
+            return pending.target;
         }
 
         const rule = eventSourceRule(absUrl, rawUrl);
@@ -3474,6 +3636,7 @@
         tmState._hasRedirectRules = hasRedirect;
         tmState._hasRequestBodyRules = hasRequestBody && typeof findMatchingRequestBodyRule === 'function';
         tmState._anyRuleUsesPayload = usesPayload;
+        markStateApplied(); // EARLY: release what was held, and hold nothing again
 
         if (tmState.settings.debugMode) {
             log('State synced:', {
@@ -3555,6 +3718,7 @@
         tmState._anyRuleUsesPayload = false;
         callCounts = objectCreate(null);
         document.removeEventListener(SYNC_STATE_EVENT, onSyncState, true);
+        markStateApplied(); // EARLY: no state is coming; let held requests go
         log('Extension context gone; interception stopped for this page');
     }
 
