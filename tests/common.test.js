@@ -67,7 +67,12 @@ describe('LIMITS', () => {
             PAYLOAD_PATH_MAX: 200,
             PAYLOAD_VALUE_MAX: 1000,
             CALL_FILTER_N_MIN: 1,
-            CALL_FILTER_N_MAX: 1000
+            CALL_FILTER_N_MAX: 1000,
+            // B3: rule groups and edit history
+            GROUP_NAME_MAX: 60,
+            GROUP_ID_MAX: 64,
+            HISTORY_PER_RULE: 5,
+            HISTORY_BYTES_MAX: 512000
         });
     });
 

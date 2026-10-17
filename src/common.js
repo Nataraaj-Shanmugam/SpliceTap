@@ -71,7 +71,13 @@
         PAYLOAD_VALUE_MAX: 1000, // characters of match.payload.value
         // B2-PER-66: match.callFilter.n
         CALL_FILTER_N_MIN: 1,
-        CALL_FILTER_N_MAX: 1000
+        CALL_FILTER_N_MAX: 1000,
+        // B3-GROUPS: rule groups.
+        GROUP_NAME_MAX: 60,      // characters of a group's name
+        GROUP_ID_MAX: 64,        // characters of a group id / a rule's groupId
+        // B3-PER-65: edit history, kept in chrome.storage.local.
+        HISTORY_PER_RULE: 5,         // versions kept per rule, newest first
+        HISTORY_BYTES_MAX: 512000    // about 500 KB across all rules; oldest trimmed first
     };
 
     const api = { escapeHtml, generateId, LIMITS };
