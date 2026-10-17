@@ -18,6 +18,7 @@ const matcher = require('../src/matcher.js');
 const requestly = require('../src/importers/requestly.js');
 const resourceOverride = require('../src/importers/resource-override.js');
 const modheader = require('../src/importers/modheader.js');
+const charles = require('../src/importers/charles.js');
 
 const afterMerge = test.failing; // coordinator flips
 void afterMerge;
@@ -658,6 +659,362 @@ describe('ModHeader importer', () => {
             const out = importer.convert([profile({ respHeaders: [hdr('Access-Control-Allow-Origin', 'https://a.test'), hdr('Access-Control-Allow-Credentials', 'true')] })]);
             expect(out.rules).toEqual([]);
             expect(out.skipped[0].reason).toContain('Access-Control-Allow-Credentials');
+        });
+    });
+});
+
+// ===================================================================== Charles
+
+describe('Charles importer', () => {
+    const importer = charles;
+    const xmlFixture = (name) => fs.readFileSync(fixturePath('charles', name), 'utf8');
+    const REACH = 'Charles applies this to every kind of request; this rule affects fetch and XHR requests only unless you add resource types in the editor.';
+    const TAIL = '(?:\\/[^?#]*)?(?:\\?[^#]*)?(?:#.*)?$/';
+
+    // Wraps rewrite rules in a minimal set, for the unit cases.
+    const rewriteRule = (fields) => {
+        const f = Object.assign({ active: 'true', ruleType: '1', matchHeader: '', matchValue: '', matchRequest: 'true', matchResponse: 'false', newHeader: '', newValue: '' }, fields);
+        const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+        return `<rewriteRule>${Object.keys(f).map((k) => `<${k}>${esc(f[k])}</${k}>`).join('')}</rewriteRule>`;
+    };
+    const rewriteSet = (rules, extra) => `<?xml version='1.0' encoding='UTF-8' ?><?charles serialisation-version='2.0' ?><rewriteSet-array><rewriteSet><active>true</active><name>S</name>${extra || ''}<rules>${rules.join('')}</rules></rewriteSet></rewriteSet-array>`;
+    const location = (loc) => `<hosts><locationPatterns><locationMatch><location>${Object.keys(loc).map((k) => `<${k}>${loc[k]}</${k}>`).join('')}</location><enabled>true</enabled></locationMatch></locationPatterns></hosts>`;
+
+    describe('detect', () => {
+        test('recognises each tool export and the whole-settings wrapper', () => {
+            for (const name of ['rewrite.xml', 'map-remote.xml', 'settings.xml']) expect(importer.detect(xmlFixture(name))).toBe(true);
+        });
+        test('refuses everything else', () => {
+            for (const junk of [null, 7, '', '{"a":1}', '<html></html>', '<a><b/></a>', [], {}]) expect(importer.detect(junk)).toBe(false);
+            expect(importer.detect(JSON.stringify(jsonFixture('modheader', 'export.json')))).toBe(false);
+            expect(modheader.detect(xmlFixture('rewrite.xml'))).toBe(false);
+            expect(requestly.detect(xmlFixture('rewrite.xml'))).toBe(false);
+        });
+    });
+
+    describe('Rewrite export', () => {
+        const out = importer.convert(xmlFixture('rewrite.xml'));
+        const localhost = '/^https?:\\/\\/localhost:8080' + TAIL;
+        const api = '/^https:\\/\\/api\\.example\\.com(?::443)?\\/v1\\/[^?#]*(?:\\?[^#]*)?(?:#.*)?$/';
+        const headersMod = {
+            request: [{ op: 'set', name: 'My-Username-Header', value: 'admin' }, { op: 'remove', name: 'Accept-Language' }],
+            response: [{ op: 'append', name: 'Access-Control-Allow-Origin', value: '*' }]
+        };
+        const queryParams = { add: [{ key: 'debug', value: '1' }], remove: ['utm_source'] };
+
+        test('every rule passes the schema', () => {
+            expect(out.rules).toHaveLength(7);
+            expectAllValid(out.rules);
+        });
+
+        test('header rules of a set merge into one headers rule per location; disabled locations are ignored', () => {
+            const rules = strip(out.rules);
+            expect(rules[0]).toEqual({ name: 'Charles: Add admin auth headers #1', type: 'headers', enabled: true, match: { url: localhost, method: '*' }, headersMod });
+            expect(rules[2]).toEqual({ name: 'Charles: Add admin auth headers #2', type: 'headers', enabled: true, match: { url: api, method: '*' }, headersMod });
+            expect(JSON.stringify(out.rules)).not.toContain('ignored.example.com');
+        });
+
+        test('query-parameter rules become one queryparams rule per location', () => {
+            const rules = strip(out.rules);
+            expect(rules[1]).toEqual({ name: 'Charles: Add admin auth headers (query) #1', type: 'queryparams', enabled: true, match: { url: localhost, method: '*' }, queryParams });
+            expect(rules[3]).toEqual({ name: 'Charles: Add admin auth headers (query) #2', type: 'queryparams', enabled: true, match: { url: api, method: '*' }, queryParams });
+        });
+
+        test('an inactive rewrite rule becomes its own turned-off rule', () => {
+            const rules = strip(out.rules);
+            expect(rules[4]).toEqual({
+                name: 'Charles: Add admin auth headers (turned-off rules) #1', type: 'headers', enabled: false,
+                match: { url: localhost, method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-Disabled', value: '1' }] }
+            });
+            expect(rules[5].enabled).toBe(false);
+            expect(messagesFor(out, rules[4].name)).toContain('These rules are switched off in Charles, so they are imported turned off.');
+        });
+
+        test('a rule set with no locations and a URL rewrite: a redirect for every request, off because the set is off', () => {
+            expect(strip(out.rules)[6]).toEqual({
+                name: 'Charles: Old API to new (URL 1)', type: 'redirect', enabled: false, appliesTo: 'all',
+                match: { url: '/^https:\\/\\/old\\.example\\.com\\/api(.*)$/', method: '*' },
+                redirect: { destination: 'https://new.example.com/api/v2$1' }
+            });
+            expect(messagesFor(out, 'Charles: Old API to new (URL 1)')).toEqual([
+                'The rule set is switched off in Charles, so its rules are imported turned off.',
+                'The rule set has no locations, so it applies to every URL.',
+                'Charles replaces the matched text; SpliceTap sends the URL to the new address followed by whatever came after the matched text.'
+            ]);
+        });
+
+        test('the location patterns match the URLs Charles\'s would', () => {
+            const [local, , apiRule] = out.rules;
+            expect(matcher.matchUrl('http://localhost:8080/x?y=1', local.match.url)).toBe(true);
+            expect(matcher.matchUrl('http://localhost:9090/x', local.match.url)).toBe(false);
+            expect(matcher.matchUrl('https://api.example.com/v1/users?x=1', apiRule.match.url)).toBe(true);
+            expect(matcher.matchUrl('https://api.example.com:443/v1/users', apiRule.match.url)).toBe(true);
+            expect(matcher.matchUrl('http://api.example.com/v1/users', apiRule.match.url)).toBe(false);
+            expect(matcher.matchUrl('https://api.example.com/v2/users', apiRule.match.url)).toBe(false);
+            expect(matcher.matchUrl('https://evil.test/?u=https://api.example.com/v1/x', apiRule.match.url)).toBe(false);
+        });
+
+        test('body and regex rules are skipped, each with its reason and rule number', () => {
+            expect(out.skipped).toEqual([
+                { name: 'Charles: Add admin auth headers (rule 7)', reason: 'A Body rewrite searches and replaces text inside the request or response body; SpliceTap can replace a body or patch JSON fields, not search and replace text.' },
+                { name: 'Charles: Add admin auth headers (rule 8)', reason: 'The rule uses a regular expression, which has no equivalent in a SpliceTap header or query-parameter rule.' }
+            ]);
+        });
+
+        test('warnings are attached to the rule they are about', () => {
+            expect(messagesFor(out, 'Charles: Add admin auth headers #1')).toEqual([
+                'Add Header adds another header line in Charles; SpliceTap sets the request header, replacing any existing value.',
+                REACH
+            ]);
+            expect(messagesFor(out, 'Charles: Add admin auth headers (query) #1')).toEqual([REACH]);
+        });
+    });
+
+    describe('Map Remote export', () => {
+        const out = importer.convert(xmlFixture('map-remote.xml'));
+
+        test('every rule passes the schema', () => {
+            expect(out.rules).toHaveLength(2);
+            expectAllValid(out.rules);
+        });
+
+        test('a host-only mapping carries the rest of the URL over to the destination, for all requests', () => {
+            const rule = strip(out.rules)[0];
+            expect(rule).toEqual({
+                name: 'Charles: Map Remote 1 www.example.com', type: 'redirect', enabled: true, appliesTo: 'all',
+                match: { url: '/^https:\\/\\/www\\.example\\.com(?::443)?\\/(.*)$/', method: '*' },
+                redirect: { destination: 'http://localhost:3000/$1' }
+            });
+            expect(redirectedTo(out.rules[0], 'https://www.example.com/a/b.js?x=1')).toBe('http://localhost:3000/a/b.js?x=1');
+            expect(redirectedTo(out.rules[0], 'https://www.example.com:443/')).toBe('http://localhost:3000/');
+            expect(redirectedTo(out.rules[0], 'https://sub.www.example.com/a')).toBeNull();
+            expect(redirectedTo(out.rules[0], 'http://www.example.com/a')).toBeNull();
+        });
+
+        test('a mapping with a destination path replaces the path; a switched-off mapping imports turned off', () => {
+            expect(strip(out.rules)[1]).toEqual({
+                name: 'Charles: Map Remote 2 api.example.com', type: 'redirect', enabled: false, appliesTo: 'all',
+                match: { url: '/^https?:\\/\\/api\\.example\\.com(?::\\d+)?\\/v1\\/users(?:\\?[^#]*)?(?:#.*)?$/', method: '*' },
+                redirect: { destination: 'https://staging.example.com/v2/people' }
+            });
+            expect(messagesFor(out, 'Charles: Map Remote 2 api.example.com')).toEqual([
+                'The mapping is switched off in Charles, so it is imported turned off.',
+                'Charles replaces the path with the destination path; check that the destination is the address you expect.',
+                '"Preserve host header" is on in Charles; SpliceTap sends the destination\'s own Host header.'
+            ]);
+        });
+
+        test('a wildcard path is skipped with a reason', () => {
+            expect(out.skipped).toEqual([
+                { name: 'Charles: Map Remote 3 cdn.example.com', reason: 'A wildcard in a Map Remote path or query is not imported: how Charles carries it into the destination is not something SpliceTap can reproduce faithfully.' }
+            ]);
+        });
+    });
+
+    describe('Block List and the whole-settings export', () => {
+        const out = importer.convert(xmlFixture('settings.xml'));
+
+        test('every rule passes the schema', () => {
+            expect(out.rules).toHaveLength(4);
+            expectAllValid(out.rules);
+        });
+
+        test('Block List locations become block rules for all requests; a disabled location is ignored', () => {
+            const block = strip(out.rules).filter((r) => r.type === 'block');
+            expect(block).toEqual([
+                {
+                    name: 'Charles: Block List *.tracker.example.net', type: 'block', enabled: true, appliesTo: 'all',
+                    match: { url: '/^https:\\/\\/[^\\/?#]*\\.tracker\\.example\\.net' + '(?::\\d+)?' + TAIL, method: '*' }
+                },
+                {
+                    name: 'Charles: Block List ads.example.com', type: 'block', enabled: true, appliesTo: 'all',
+                    match: { url: '/^https?:\\/\\/ads\\.example\\.com(?::\\d+)?\\/pixel\\/[^?#]*(?:\\?[^#]*)?(?:#.*)?$/', method: '*' }
+                }
+            ]);
+            expect(JSON.stringify(out.rules)).not.toContain('off.example.com');
+            const [tracker, ads] = out.rules.filter((r) => r.type === 'block');
+            expect(matcher.matchUrl('https://a.tracker.example.net/x.js', tracker.match.url)).toBe(true);
+            expect(matcher.matchUrl('http://a.tracker.example.net/x.js', tracker.match.url)).toBe(false);
+            expect(matcher.matchUrl('https://ads.example.com/pixel/1.gif?x=1', ads.match.url)).toBe(true);
+            expect(matcher.matchUrl('https://ads.example.com/page', ads.match.url)).toBe(false);
+        });
+
+        test('a Map Remote with only a host, inside the wrapper, imports', () => {
+            expect(strip(out.rules).find((r) => r.name === 'Charles: Map Remote 1 www.example.com')).toEqual({
+                name: 'Charles: Map Remote 1 www.example.com', type: 'redirect', enabled: true, appliesTo: 'all',
+                match: { url: '/^https:\\/\\/www\\.example\\.com(?::\\d+)?\\/(.*)$/', method: '*' },
+                redirect: { destination: 'https://staging.example.com/$1' }
+            });
+        });
+
+        test('a tool that is switched off in the export imports its rules turned off', () => {
+            const off = out.rules.find((r) => r.name === 'Charles: Tool is off');
+            expect(off.enabled).toBe(false);
+            expect(messagesFor(out, off.name)).toContain('The Charles tool is switched off in this export, so the rule is imported turned off.');
+        });
+
+        test('the Allow List is skipped with a reason', () => {
+            expect(out.skipped).toEqual([
+                { name: 'Charles Allow List', reason: 'An Allow List blocks everything except its locations; SpliceTap has no "all except" block rule.' }
+            ]);
+        });
+    });
+
+    describe('rewrite rules', () => {
+        const only = (rule, extra) => importer.convert(rewriteSet([rewriteRule(rule)], extra));
+
+        test('Add Header on a response appends; on both sides it does both', () => {
+            const out = only({ ruleType: '1', matchRequest: 'true', matchResponse: 'true', newHeader: 'X-A', newValue: 'v' });
+            expect(out.rules[0].headersMod).toEqual({ request: [{ op: 'set', name: 'X-A', value: 'v' }], response: [{ op: 'append', name: 'X-A', value: 'v' }] });
+        });
+        test('Modify Header that just sets a value becomes set, with a note that it also adds', () => {
+            const out = only({ ruleType: '2', matchHeader: 'X-A', newHeader: 'x-a', newValue: 'v' });
+            expect(out.rules[0].headersMod).toEqual({ request: [{ op: 'set', name: 'x-a', value: 'v' }] });
+            expect(messagesFor(out, out.rules[0].name)).toContain('Charles changes the header only when the message has it; SpliceTap sets it on every matching request or response.');
+        });
+        test.each([
+            ['Modify Header that matches a value', { ruleType: '2', matchHeader: 'X-A', matchValue: 'old', newHeader: 'X-A', newValue: 'v' }, 'matches a value or renames'],
+            ['Modify Header that renames', { ruleType: '2', matchHeader: 'X-A', newHeader: 'X-B', newValue: 'v' }, 'matches a value or renames'],
+            ['Remove Header with a value condition', { ruleType: '3', matchHeader: 'X-A', matchValue: 'old' }, 'only when it has a given value'],
+            ['Remove Header with no name', { ruleType: '3' }, 'header name to remove is empty'],
+            ['a regex header match', { ruleType: '3', matchHeader: 'X-.*', matchHeaderRegex: 'true' }, 'regular expression'],
+            ['a rule for neither side', { ruleType: '1', matchRequest: 'false', matchResponse: 'false', newHeader: 'X-A', newValue: 'v' }, 'neither requests nor responses'],
+            ['Host', { ruleType: '4', matchValue: 'a.com', newValue: 'b.com' }, 'Host rewrite'],
+            ['Path', { ruleType: '5', matchValue: '/a', newValue: '/b' }, 'Path rewrite'],
+            ['Response Status', { ruleType: '11', matchValue: '200', newValue: '404', matchRequest: 'false', matchResponse: 'true' }, 'Response Status'],
+            ['an unknown type', { ruleType: '99' }, 'Unknown Charles rewrite rule type 99'],
+            ['Remove Query Param with a value condition', { ruleType: '10', matchHeader: 'q', matchValue: '1' }, 'only when it has a given value'],
+            ['Modify Query Param that renames', { ruleType: '9', matchHeader: 'q', newHeader: 'r', newValue: '1' }, 'renames the parameter']
+        ])('%s is skipped with a reason', (title, rule, reason) => {
+            const out = only(rule);
+            expect(out.rules).toEqual([]);
+            expect(out.skipped).toHaveLength(1);
+            expect(out.skipped[0].reason).toContain(reason);
+        });
+        test('Modify Query Param that sets a value becomes an added parameter', () => {
+            const out = only({ ruleType: '9', matchHeader: 'q', newHeader: 'q', newValue: '2' });
+            expect(out.rules[0].type).toBe('queryparams');
+            expect(out.rules[0].queryParams).toEqual({ add: [{ key: 'q', value: '2' }], remove: [] });
+        });
+        test('a header changed twice by one set keeps the first, and says so', () => {
+            const out = importer.convert(rewriteSet([
+                rewriteRule({ newHeader: 'X-A', newValue: '1' }),
+                rewriteRule({ newHeader: 'x-a', newValue: '2' })
+            ]));
+            expect(out.rules[0].headersMod.request).toEqual([{ op: 'set', name: 'X-A', value: '1' }]);
+            expect(out.skipped[0].reason).toContain('already changed by an earlier rule');
+        });
+        test('a forbidden header is refused by the schema, not stored', () => {
+            const out = only({ newHeader: 'Content-Security-Policy', newValue: "default-src 'none'" });
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain('security-sensitive');
+        });
+        test('a URL rewrite inside a set limited to a location is skipped (one URL pattern per rule)', () => {
+            const out = only({ ruleType: '6', matchValue: 'https://a.test/x', newValue: 'https://b.test/x' }, location({ host: 'a.test' }));
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain('limited to some locations');
+        });
+        test('a whole-value URL rewrite is an exact redirect', () => {
+            const out = only({ ruleType: '6', matchValue: 'https://a.test/x', newValue: 'https://b.test/y', matchWholeValue: 'true' });
+            expect(strip(out.rules)[0]).toEqual({
+                name: 'Charles: S (URL 1)', type: 'redirect', enabled: true, appliesTo: 'all',
+                match: { url: '/^https:\\/\\/a\\.test\\/x$/', method: '*' }, redirect: { destination: 'https://b.test/y' }
+            });
+        });
+        test.each([
+            ['not http(s)', { ruleType: '6', matchValue: 'a.test', newValue: 'b.test' }, 'from one http(s) URL to another'],
+            ['regex', { ruleType: '6', matchValue: 'https://a.test/.*', newValue: 'https://b.test/', matchValueRegex: 'true' }, 'regular expression'],
+            ['$n in the new URL', { ruleType: '6', matchValue: 'https://a.test/', newValue: 'https://b.test/$1' }, 'capture reference']
+        ])('a URL rewrite that is %s is skipped', (title, rule, reason) => {
+            const out = only(rule);
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain(reason);
+        });
+        test('a set that is switched off turns every rule off', () => {
+            const xml = rewriteSet([rewriteRule({ newHeader: 'X-A', newValue: '1' })]).replace('<active>true</active><name>S', '<active>false</active><name>S');
+            const out = importer.convert(xml);
+            expect(out.rules[0].enabled).toBe(false);
+        });
+        test('a set with no rules says so', () => {
+            const out = importer.convert(rewriteSet([]));
+            expect(out.skipped).toEqual([{ name: 'Charles: S', reason: 'The rule set has no rules.' }]);
+        });
+    });
+
+    describe('locations', () => {
+        const patternOf = (loc) => importer.convert(rewriteSet([rewriteRule({ newHeader: 'X-A', newValue: '1' })], location(loc))).rules[0].match.url;
+        test('wildcards, ports and paths', () => {
+            expect(patternOf({ host: '*.example.com' })).toBe('/^https?:\\/\\/[^\\/?#]*\\.example\\.com(?::\\d+)?' + TAIL);
+            expect(patternOf({ protocol: 'http', host: 'a.test', port: '8080', path: '/x/*', query: 'a=*' }))
+                .toBe('/^http:\\/\\/a\\.test:8080\\/x\\/[^?#]*\\?a=[^#]*(?:#.*)?$/');
+            expect(patternOf({ host: 'a.test', path: 'no/leading/slash' })).toBe('/^https?:\\/\\/a\\.test(?::\\d+)?\\/no\\/leading\\/slash(?:\\?[^#]*)?(?:#.*)?$/');
+        });
+        test('a regex-looking host is skipped, not guessed at', () => {
+            const out = importer.convert(rewriteSet([rewriteRule({ newHeader: 'X-A', newValue: '1' })], location({ host: '(a|b).test' })));
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain('uses characters SpliceTap cannot match');
+        });
+        test('a location with no fields applies to every URL, with a note', () => {
+            const out = importer.convert(rewriteSet([rewriteRule({ newHeader: 'X-A', newValue: '1' })], location({})));
+            expect(out.rules[0].match.url).toBe('*');
+            expect(messagesFor(out, out.rules[0].name)).toContain('A location with no fields applies to every URL.');
+        });
+    });
+
+    describe('Map Remote and Block List details', () => {
+        const mapping = (src, dst, extra) => `<?xml version='1.0'?><map><toolEnabled>true</toolEnabled><mappings><mapMapping><sourceLocation>${src}</sourceLocation><destLocation>${dst}</destLocation>${extra || ''}<enabled>true</enabled></mapMapping></mappings></map>`;
+        test.each([
+            ['no destination host', '<host>a.test</host>', '<protocol>https</protocol>', 'no destination host'],
+            ['no protocol anywhere', '<host>a.test</host>', '<host>b.test</host>', 'destination protocol is not http or https'],
+            ['an empty source', '', '<protocol>https</protocol><host>b.test</host>', 'no source location'],
+            ['a source narrowed by path with the path kept', '<host>a.test</host><path>/x</path>', '<protocol>https</protocol><host>b.test</host>', 'keeps the path in the destination'],
+            ['a bad destination host', '<host>a.test</host>', '<protocol>https</protocol><host>b.test:99/x</host>', 'not a plain host name']
+        ])('%s is skipped', (title, src, dst, reason) => {
+            const out = importer.convert(mapping(src, dst));
+            expect(out.rules).toEqual([]);
+            expect(out.skipped[0].reason).toContain(reason);
+        });
+        test('the protocol of a source that names one is kept when the destination leaves it blank', () => {
+            const out = importer.convert(mapping('<protocol>https</protocol><host>a.test</host>', '<host>b.test</host><port>8443</port>'));
+            expect(out.rules[0].redirect.destination).toBe('https://b.test:8443/$1');
+        });
+        test('an empty Block List and an empty location are skipped, never turned into "block everything"', () => {
+            const empty = importer.convert('<?xml version=\'1.0\'?><blacklist><locations><locationPatterns/></locations><toolEnabled>true</toolEnabled><action>0</action></blacklist>');
+            expect(empty.rules).toEqual([]);
+            expect(empty.skipped[0].reason).toBe('The Block List has no locations.');
+            const blank = importer.convert('<?xml version=\'1.0\'?><blacklist><locations><locationPatterns><locationMatch><location></location><enabled>true</enabled></locationMatch></locationPatterns></locations><toolEnabled>true</toolEnabled></blacklist>');
+            expect(blank.rules).toEqual([]);
+            expect(blank.skipped[0].reason).toContain('would block every request');
+        });
+        test('a Block List whose tool is off imports its rules turned off', () => {
+            const out = importer.convert('<?xml version=\'1.0\'?><blacklist><locations><locationPatterns><locationMatch><location><host>a.test</host></location><enabled>true</enabled></locationMatch></locationPatterns></locations><toolEnabled>false</toolEnabled><action>1</action></blacklist>');
+            expect(out.rules[0].enabled).toBe(false);
+            expect(messagesFor(out, out.rules[0].name)).toEqual([
+                'The Charles tool is switched off in this export, so the rule is imported turned off.',
+                'Charles answers a blocked request with an error response; SpliceTap drops the request.'
+            ]);
+        });
+    });
+
+    describe('bad input', () => {
+        test.each([[null], [7], [''], ['not xml'], ['<rewriteSet-array><unclosed>'], [{}]])('%j converts nothing and says why', (junk) => {
+            expect(importer.convert(junk)).toEqual({
+                rules: [], warnings: [],
+                skipped: [{ name: 'Charles file', reason: 'This is not a Charles export (expected the XML file from a Charles tool\'s Export button, or from Import/Export Settings).' }]
+            });
+        });
+        test('valid XML with nothing to import says so', () => {
+            const out = importer.convert('<?xml version=\'1.0\'?><charles-export><toolConfiguration/></charles-export>');
+            expect(out.skipped).toEqual([{ name: 'Charles file', reason: 'The file has no Rewrite sets, Map Remote mappings or Block List entries.' }]);
+        });
+        test('external entities are not expanded', () => {
+            const xml = '<?xml version=\'1.0\'?><!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><rewriteSet-array><rewriteSet><active>true</active><name>&x;</name><rules>' + rewriteRule({ newHeader: 'X-A', newValue: '&x;' }) + '</rules></rewriteSet></rewriteSet-array>';
+            const out = importer.convert(xml);
+            expect(JSON.stringify(out)).not.toContain('root:');
+        });
+        test('a long set name is cut to the name limit', () => {
+            const out = importer.convert(rewriteSet([rewriteRule({ newHeader: 'X-A', newValue: '1' })]).replace('<name>S', '<name>' + 's'.repeat(200)));
+            expect(out.rules[0].name.length).toBeLessThanOrEqual(100);
         });
     });
 });
