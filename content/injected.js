@@ -2998,6 +2998,430 @@
         });
     }
 
+    // --- INTERCEPTOR: EVENTSOURCE ---
+    //
+    // EVENTSOURCE: `new EventSource(url)` is matched like a fetch — method
+    // GET, resource type fetch-xhr, the absolute URL and this frame's host —
+    // and the first matching interceptor rule applies:
+    //   block    — an `error` event, and readyState CLOSED;
+    //   redirect — the native EventSource is constructed with the new URL;
+    //   delay    — the real connection opens after delayMs, CONNECTING meanwhile;
+    //   mock     — `open`, then the body as events (SSE text, or the whole
+    //              body as one message), then OPEN with no reconnect until
+    //              close().
+    // With no rule the page gets the native object itself. A rule that defers
+    // or replaces the connection gets a stand-in: a real EventTarget whose
+    // prototype is EventSource.prototype, with the EventSource members as own
+    // properties (as the XHR overrides are, PER-43).
+    const NativeEventSource = typeof window.EventSource === 'function' ? window.EventSource : null;
+    // Read off globalThis (the page's window here): eslint's browser globals list neither.
+    const NativeEventTarget = typeof globalThis.EventTarget === 'function' ? globalThis.EventTarget : null;
+    const NativeEvent = typeof Event === 'function' ? Event : null;
+    const NativeMessageEvent = typeof globalThis.MessageEvent === 'function' ? globalThis.MessageEvent : null;
+    const eventTargetAdd = NativeEventTarget ? NativeEventTarget.prototype.addEventListener : null;
+    const eventTargetDispatch = NativeEventTarget ? NativeEventTarget.prototype.dispatchEvent : null;
+    const nativeEventSourceState = NativeEventSource
+        ? (Object.getOwnPropertyDescriptor(NativeEventSource.prototype, 'readyState') || EMPTY_RECORD).get
+        : null;
+    const nativeEventSourceClose = NativeEventSource ? NativeEventSource.prototype.close : null;
+    const messageEventData = NativeMessageEvent
+        ? (Object.getOwnPropertyDescriptor(NativeMessageEvent.prototype, 'data') || EMPTY_RECORD).get
+        : null;
+    const ES_NOTE = 'EventSource';
+    const ES_CONNECTING = 0;
+    const ES_OPEN = 1;
+    const ES_CLOSED = 2;
+    const SSE_DATA_LINE = /(^|[\r\n])data(:|[\r\n]|$)/;
+
+    if (spliceTapGlobalsReady && NativeEventSource && NativeEventTarget && NativeEvent && NativeMessageEvent) {
+        // PER-7 / PER-14 shape: named EventSource, length 1, a TypeError
+        // without `new`, and Reflect.construct with new.target so a subclass
+        // gets its own prototype.
+        const EventSourceWrapper = function EventSource(url) {
+            if (new.target === undefined) {
+                throw new TypeError("Failed to construct 'EventSource': Please use the 'new' operator, " +
+                    'this DOM object constructor cannot be called as a function.');
+            }
+            const args = arguments;
+            if (!tmState.active || tmState.rules.length === 0) {
+                return reflectConstruct(NativeEventSource, args, new.target);
+            }
+            return openEventSource(args, new.target);
+        };
+        installEventSourceWrapper(EventSourceWrapper);
+    }
+
+    function installEventSourceWrapper(Wrapper) {
+        const nativePrototype = NativeEventSource.prototype;
+        defineProperty(Wrapper, 'prototype', { __proto__: null, value: nativePrototype, writable: false });
+        try {
+            defineProperty(nativePrototype, 'constructor', {
+                __proto__: null, value: Wrapper, writable: true, enumerable: false, configurable: true
+            });
+        } catch (e) {
+            // A prototype frozen before this ran: leave its constructor.
+        }
+        try { setPrototypeOf(Wrapper, getPrototypeOf(NativeEventSource)); } catch (e) { /* keep Function.prototype */ }
+        const statics = ['CONNECTING', 'OPEN', 'CLOSED'];
+        for (let i = 0; i < statics.length; i++) {
+            defineProperty(Wrapper, statics[i], {
+                __proto__: null, value: NativeEventSource[statics[i]], writable: false, enumerable: true, configurable: false
+            });
+        }
+        window.EventSource = Wrapper;
+    }
+
+    /** The first interceptor rule for an EventSource URL (the counted scan, PER-66), or null. */
+    function eventSourceRule(absUrl, rawUrl) {
+        if (!tmState.active || tmState.rules.length === 0) return null;
+        const rule = findRule({ url: absUrl, method: 'GET', headers: EMPTY_HEADERS, bodyText: null }, rawUrl, null, true);
+        return rule && relayAlive() ? rule : null;
+    }
+
+    /** The constructor arguments with the URL replaced. */
+    function eventSourceArgs(args, url) {
+        return args.length > 1 ? [url, args[1]] : [url];
+    }
+
+    /**
+     * EVENTSOURCE: decide what `new EventSource(...)` gets. Anything the
+     * native constructor would refuse (no URL, an unparseable one) goes to it
+     * so the page sees its own error.
+     */
+    function openEventSource(args, newTarget) {
+        if (args.length === 0) return reflectConstruct(NativeEventSource, args, newTarget);
+        const rawUrl = `${args[0]}`;
+        let absUrl;
+        try {
+            absUrl = new NativeURL(rawUrl, baseUrl()).href;
+        } catch (e) {
+            return reflectConstruct(NativeEventSource, args, newTarget);
+        }
+
+        const rule = eventSourceRule(absUrl, rawUrl);
+        if (!rule) return reflectConstruct(NativeEventSource, args, newTarget);
+        const type = rule.type || 'mock';
+        if (type === 'redirect') {
+            const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
+            log(`Redirecting EventSource ${absUrl} -> ${newUrl} (Rule: ${rule.name})`);
+            logInterception(rule, absUrl, 'GET', null, { __proto__: null, redirectedTo: newUrl, note: ES_NOTE });
+            return reflectConstruct(NativeEventSource, eventSourceArgs(args, newUrl), newTarget);
+        }
+        const facade = createEventSourceFacade(newTarget, absUrl, args);
+        applyEventSourceRule(facade, rule, absUrl, rawUrl, null);
+        return facade.target;
+    }
+
+    /**
+     * The stand-in an EventSource rule controls. `connect(url)` hands it to
+     * a native EventSource whose events it re-dispatches; until then (or for
+     * a mock, ever) it reports its own readyState and dispatches its own
+     * events.
+     */
+    function createEventSourceFacade(newTarget, absUrl, args) {
+        const target = reflectConstruct(NativeEventTarget, [], newTarget);
+        const init = args.length > 1 ? args[1] : undefined;
+        const withCredentials = !!(init !== null && typeof init === 'object' && init.withCredentials);
+        const state = objectCreate(null);
+        state.readyState = ES_CONNECTING;
+        state.native = null;
+        state.closed = false;
+        state.timers = [];
+        state.lastEventId = '';
+        const wanted = objectCreate(null); // event types to re-dispatch from the native object
+        const forwarded = objectCreate(null);
+        let origin = '';
+        try { origin = new NativeURL(absUrl).origin; } catch (e) { /* leave it empty */ }
+
+        const facade = objectCreate(null);
+        facade.target = target;
+        facade.state = state;
+        facade.args = args;
+        facade.origin = origin;
+
+        function dispatch(event) {
+            return reflectApply(eventTargetDispatch, target, [event]);
+        }
+        facade.dispatch = dispatch;
+
+        function relay(event) {
+            if (state.closed) return;
+            const type = event.type;
+            if (event instanceof NativeMessageEvent) {
+                dispatch(new NativeMessageEvent(type, {
+                    __proto__: null,
+                    data: messageEventData ? reflectApply(messageEventData, event, []) : event.data,
+                    origin: event.origin,
+                    lastEventId: event.lastEventId
+                }));
+            } else {
+                dispatch(new NativeEvent(type));
+            }
+        }
+
+        function forward(type) {
+            const name = `${type}`;
+            wanted[name] = true;
+            if (state.native && !forwarded[name]) {
+                forwarded[name] = true;
+                reflectApply(eventTargetAdd, state.native, [name, relay]);
+            }
+        }
+
+        facade.later = (fn, ms) => {
+            const timer = setTimeout(() => { if (!state.closed) fn(); }, ms);
+            state.timers[state.timers.length] = timer;
+            return timer;
+        };
+
+        /** Open the real connection, to `url`, behind the stand-in. */
+        facade.connect = (url) => {
+            if (state.closed || state.native) return;
+            state.native = reflectConstruct(NativeEventSource, eventSourceArgs(args, url));
+            forward('open');
+            forward('message');
+            forward('error');
+            const names = objectKeys(wanted);
+            for (let i = 0; i < names.length; i++) forward(names[i]);
+        };
+
+        function readyState() {
+            if (state.closed) return ES_CLOSED;
+            if (!state.native) return state.readyState;
+            return nativeEventSourceState ? reflectApply(nativeEventSourceState, state.native, []) : state.native.readyState;
+        }
+
+        function close() {
+            if (state.closed) return undefined;
+            state.closed = true;
+            state.readyState = ES_CLOSED;
+            for (let i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
+            state.timers = [];
+            if (state.native) {
+                if (nativeEventSourceClose) reflectApply(nativeEventSourceClose, state.native, []);
+                else state.native.close();
+            }
+            return undefined;
+        }
+        facade.close = close;
+
+        const hidden = (value) => ({ __proto__: null, value, writable: false, enumerable: false, configurable: true });
+        defineProperty(target, 'url', hidden(absUrl));
+        defineProperty(target, 'withCredentials', hidden(withCredentials));
+        defineProperty(target, 'readyState', { __proto__: null, get: readyState, enumerable: false, configurable: true });
+        defineOwn(target, 'close', close);
+        // Listeners for any event type are re-dispatched from the real
+        // connection, which names its own types (`event: update`).
+        defineOwn(target, 'addEventListener', function addEventListener(type) {
+            if (arguments.length > 0) forward(type);
+            return reflectApply(eventTargetAdd, this, arguments);
+        });
+        defineHandler(target, 'open', forward);
+        defineHandler(target, 'message', forward);
+        defineHandler(target, 'error', forward);
+        return facade;
+    }
+
+    /**
+     * An `on<type>` event handler attribute: its listener is registered when
+     * it is first set, and calls whatever handler is current, as natively.
+     */
+    function defineHandler(target, type, forward) {
+        let handler = null;
+        let registered = false;
+        function invoke(event) {
+            if (typeof handler === 'function') return reflectApply(handler, target, [event]);
+            return undefined;
+        }
+        defineProperty(target, 'on' + type, {
+            __proto__: null,
+            enumerable: false,
+            configurable: true,
+            get() { return handler; },
+            set(value) {
+                handler = typeof value === 'function' ? value : null;
+                if (handler && !registered) {
+                    registered = true;
+                    forward(type);
+                    reflectApply(eventTargetAdd, target, [type, invoke]);
+                }
+            }
+        });
+    }
+
+    /**
+     * EVENTSOURCE: parse SSE text into events, as the event-stream
+     * interpretation does — `event:`, `id:` and multi-line `data:`, comments
+     * and `retry:` ignored, an event dispatched at each blank line. The end
+     * of a mock body ends its last event too, so a body need not finish with
+     * a blank line.
+     */
+    function parseEventStream(text) {
+        const events = [];
+        let data = '';
+        let hasData = false;
+        let type = '';
+        let id = null;
+        let lastId = null;
+        function flush() {
+            if (id !== null) lastId = id;
+            id = null;
+            if (hasData) {
+                const event = objectCreate(null);
+                event.type = type || 'message';
+                event.data = slice(data, 0, data.length - 1);
+                event.lastEventId = lastId;
+                events[events.length] = event;
+            }
+            data = '';
+            hasData = false;
+            type = '';
+        }
+        let start = 0;
+        for (let i = 0; i <= text.length; i++) {
+            const ch = i < text.length ? text[i] : '\n';
+            if (ch !== '\n' && ch !== '\r') continue;
+            const line = slice(text, start, i);
+            if (ch === '\r' && text[i + 1] === '\n') i++;
+            start = i + 1;
+            if (line === '') {
+                flush();
+                continue;
+            }
+            if (line[0] === ':') continue;
+            const colon = indexOf(line, ':');
+            const field = colon === -1 ? line : slice(line, 0, colon);
+            let value = colon === -1 ? '' : slice(line, colon + 1);
+            if (value[0] === ' ') value = slice(value, 1);
+            if (field === 'data') {
+                data += value + '\n';
+                hasData = true;
+            } else if (field === 'event') {
+                type = value;
+            } else if (field === 'id' && indexOf(value, '\u0000') === -1) {
+                id = value;
+            }
+        }
+        flush();
+        return events;
+    }
+
+    /** A mock body's events: SSE text event by event, anything else as one message. */
+    function mockEvents(text) {
+        if (matches(SSE_DATA_LINE, text)) return parseEventStream(text);
+        if (text === '') return [];
+        const event = objectCreate(null);
+        event.type = 'message';
+        event.data = text;
+        event.lastEventId = null;
+        return [event];
+    }
+
+    /**
+     * EVENTSOURCE: apply a block, delay or mock rule to a stand-in.
+     * `heldSince` (EARLY): when the construction was held for state, its
+     * start, so the log's elapsedMs covers the hold.
+     */
+    function applyEventSourceRule(facade, rule, absUrl, rawUrl, heldSince) {
+        const type = rule.type || 'mock';
+        const startedAt = typeof heldSince === 'number' ? heldSince : undefined;
+        const outcome = (fields) => objectAssign(objectCreate(null), { note: ES_NOTE, startedAt }, fields || EMPTY_RECORD);
+
+        if (type === 'redirect') {
+            const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
+            log(`Redirecting EventSource ${absUrl} -> ${newUrl} (Rule: ${rule.name})`);
+            logInterception(rule, absUrl, 'GET', null, outcome({ redirectedTo: newUrl }));
+            facade.connect(newUrl);
+            return;
+        }
+
+        if (type === 'block') {
+            log(`Blocked EventSource ${absUrl} (Rule: ${rule.name})`);
+            logInterception(rule, absUrl, 'GET', 0, outcome());
+            facade.later(() => failEventSource(facade), 0);
+            return;
+        }
+
+        if (type === 'delay') {
+            const delayMs = rule.delayMs > 0 ? rule.delayMs : 0;
+            log(`Delaying EventSource ${absUrl} by ${delayMs}ms (Rule: ${rule.name})`);
+            const since = typeof heldSince === 'number' ? heldSince : Date.now();
+            facade.later(() => {
+                logInterception(rule, absUrl, 'GET', null, outcome({ startedAt: since }));
+                facade.connect(absUrl);
+            }, delayMs);
+            return;
+        }
+
+        // mock
+        const cfg = getResponseConfig(rule);
+        if (cfg.mode === 'patch') {
+            // Patch mode merges into a JSON body; an event stream has none.
+            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — patch mode does not apply to an event stream` }));
+            facade.connect(absUrl);
+            return;
+        }
+        if (cfg.mode === 'code') {
+            const fn = codeFunction(rule, cfg.code);
+            if (typeof fn !== 'function') {
+                logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${fn.note}` }));
+                facade.connect(absUrl);
+                return;
+            }
+            (async () => {
+                const produced = await runCode(fn, codeRequest(absUrl, 'GET', EMPTY_RECORD, null), rule);
+                if (facade.state.closed) return;
+                if (produced.note !== undefined) {
+                    logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${produced.note}` }));
+                    facade.connect(absUrl);
+                    return;
+                }
+                serveEventSourceMock(facade, rule, absUrl, produced.status, produced.text, cfg.delay, outcome());
+            })();
+            return;
+        }
+        serveEventSourceMock(facade, rule, absUrl, cfg.statusCode, renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
+            cfg.delay, outcome());
+    }
+
+    /** The connection fails: `error`, and CLOSED with no reconnect. */
+    function failEventSource(facade) {
+        facade.state.readyState = ES_CLOSED;
+        facade.state.closed = true;
+        facade.dispatch(new NativeEvent('error'));
+    }
+
+    /**
+     * EVENTSOURCE: a mock's response. After `delay`, `open`, then each event
+     * in a task of its own (so close() from a handler stops the rest), then
+     * OPEN until close(). A status other than 200 fails the connection, as
+     * natively.
+     */
+    function serveEventSourceMock(facade, rule, absUrl, status, text, delay, outcome) {
+        log(`Intercepted EventSource ${absUrl} (Rule: ${rule.name})`);
+        logInterception(rule, absUrl, 'GET', status, outcome);
+        facade.later(() => {
+            if (status !== 200) {
+                failEventSource(facade);
+                return;
+            }
+            facade.state.readyState = ES_OPEN;
+            facade.dispatch(new NativeEvent('open'));
+            const events = mockEvents(typeof text === 'string' ? text : '');
+            let index = 0;
+            const next = () => {
+                if (index >= events.length) return;
+                const event = events[index++];
+                if (event.lastEventId !== null) facade.state.lastEventId = event.lastEventId;
+                facade.dispatch(new NativeMessageEvent(event.type, {
+                    __proto__: null, data: event.data, origin: facade.origin, lastEventId: facade.state.lastEventId
+                }));
+                facade.later(next, 0);
+            };
+            facade.later(next, 0);
+        }, delay > 0 ? delay : 0);
+    }
+
     // --- SYNC STATE ---
     // Transport note: see the header comment and content/content.js — this is
     // a nonce-keyed CustomEvent on `document`, not window.postMessage/'message'.
