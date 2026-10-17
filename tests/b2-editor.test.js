@@ -43,6 +43,11 @@ function mount({ rules = [], settings, handlers = {}, draftKey } = {}) {
         editor, sent, mountPoint, $, root,
         set(id, value) {
             const el = $(id);
+            // PER-64: a header/query list is rows; its JSON text is behind the "JSON" toggle.
+            if (el.hasAttribute('data-kv-json') && el.hidden) {
+                $(id + 'Json').checked = true;
+                $(id + 'Json').dispatchEvent(new Event('change', { bubbles: true }));
+            }
             if (el.type === 'checkbox') el.checked = !!value;
             else el.value = value;
             el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -158,8 +163,8 @@ describe('B2 fieldForError: the messages that open with a field name', () => {
         ['Query parameters: removeAll must be true or false', 'tmQpRemoveAll'],
         ['Query parameters: removeAll cannot be combined with a list to remove', 'tmQpRemoveAll'],
         ['Query parameters need at least one parameter to add or remove', 'tmQpAdd'],
-        ['Response header #2 has an unknown op "prepend": use set, append or remove', 'tmHdrRes'],
-        ['Request header #1 cannot append: only response headers can', 'tmHdrReq']
+        ['Response header #2 has an unknown op "prepend": use set, append or remove', 'tmHdrRes_2'],
+        ['Request header #1 cannot append: only response headers can', 'tmHdrReq_1']
     ])('%s -> %s', (message, field) => {
         expect(fieldForError(message, { type: 'mock' })).toBe(field);
     });

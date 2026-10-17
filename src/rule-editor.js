@@ -267,7 +267,12 @@
         PAYLOAD_PATH_MAX: 200,
         PAYLOAD_VALUE_MAX: 1000,
         CALL_FILTER_N_MIN: 1,
-        CALL_FILTER_N_MAX: 1000
+        CALL_FILTER_N_MAX: 1000,
+        // B3-GROUPS / PER-65: the same numbers src/common.js carries
+        GROUP_NAME_MAX: 60,
+        GROUP_ID_MAX: 64,
+        HISTORY_PER_RULE: 5,
+        HISTORY_BYTES_MAX: 512000
     };
 
     function L() {
@@ -335,6 +340,8 @@
 
         if (/^Rule name/i.test(m)) return 'tmName';
         if (/^Unknown rule type/i.test(m)) return 'tmType';
+        // B3-GROUPS: every message about a rule's groupId opens "Group id".
+        if (/^Group id/i.test(m)) return 'tmGroup';
         // B2-F7 / F8 / F9 / PER-66: the schema opens each of these messages with
         // the name of the field it is about ("Page domains…", "Resource types…").
         if (/^Page domains/i.test(m)) return 'tmPageDomains';
@@ -782,6 +789,7 @@
         .tm-version-diff { color: #8b9ab3; overflow-wrap: anywhere; }
         .tm-versions { margin-bottom: 12px; }
         .tm-versions[hidden] { display: none; }
+        .tm-versions .tm-hint { display: block; margin-bottom: 8px; }
 
         /* PER-60: the captured-response panel's toggle is a text button, not a
            boxed one; the caret is CSS (decoration), the state is aria-expanded. */
@@ -1477,6 +1485,7 @@
 
         /** The form as plain data: each control's value by id, and the rule being edited. */
         function captureDraft() {
+            kvSyncJson(); // PER-64: lists shown as rows are kept as their JSON
             const values = {};
             shadow.querySelectorAll('input, select, textarea').forEach((el) => {
                 if (!el.id || DRAFT_SKIP.test(el.id)) return;
@@ -1565,6 +1574,9 @@
             // call filter's number only matters once a mode is chosen.
             $('tmAppliesAll').addEventListener('change', () => applyTypeVisibility());
             $('tmCallMode').addEventListener('change', () => applyTypeVisibility());
+            wireKv(); // PER-64
+            // PER-65: the history is read when the disclosure is opened.
+            $('tmVersions').addEventListener('toggle', () => { if ($('tmVersions').open) loadVersions(); });
             $('tmHintClose').addEventListener('click', dismissHint);
             // PER-63: answer the offer of a kept draft.
             $('tmDraftRestore').addEventListener('click', () => { if (pendingDraft) restoreDraft(pendingDraft); });
@@ -1594,6 +1606,10 @@
             const onEdit = (e) => {
                 // B2-F10: what is typed into "Try a URL" is not part of the rule.
                 if (e.target && e.target.closest && e.target.closest('#tmTry')) return;
+                // PER-64: switching a list between rows and JSON changes the view, not the rule.
+                if (e.target && e.target.dataset && e.target.dataset.kvToggle !== undefined) return;
+                // PER-61: editing the pattern withdraws the whole-site warning.
+                if (e.target && e.target.id === 'tmUrl') clearWholeSite();
                 // PER-63: starting on something else answers the offer — "no" —
                 // and the first draft saved after this replaces the old one.
                 if (pendingDraft && !(e.target.closest && e.target.closest('#tmDraftBar'))) hideDraftOffer();
@@ -1646,6 +1662,13 @@
             set('tmGraphql', t.graphqlOperation);
             set('tmHdrReq', t.headersModRequest);
             set('tmHdrRes', t.headersModResponse);
+            // PER-64: the templates carry these as JSON text; show them as rows.
+            for (const key of ['tmHdrReq', 'tmHdrRes']) {
+                if ((key === 'tmHdrReq' ? t.headersModRequest : t.headersModResponse) !== undefined) {
+                    $(key + 'Json').checked = false;
+                    kvRestore(key);
+                }
+            }
 
             applyTypeVisibility();
             markDirty();
@@ -1823,6 +1846,16 @@
          * stands for it (and takes the focus).
          */
         function controlFor(id) {
+            // PER-64: a list, or one row of it ("tmHdrRes_2"): the JSON view when
+            // that is the live one, else the row's first control (the list's
+            // first, or its Add button, when no row is named).
+            const base = kvBaseOf(id);
+            if (base) {
+                if (kvMode(base) === 'json') return $(base);
+                const row = $(id);
+                if (row && row.classList.contains('tm-kv-row')) return row.querySelector('select, input');
+                return $(base + 'Rows').querySelector('select, input') || $(base + 'Add');
+            }
             const el = $(id);
             if (el && el.getAttribute('role') === 'group') return el.querySelector('input, select, textarea');
             return el;
@@ -1835,7 +1868,13 @@
                 const note = $('tmCodeOffNote');
                 if (note && !note.hidden) ids.push('tmCodeOffNote');
             }
-            if (FIELD_HINTS[id]) ids.push(FIELD_HINTS[id]);
+            if (id === 'tmUrl') {
+                const warn = $('tmWholeSite'); // PER-61
+                if (FIELD_HINTS.tmUrl) ids.push(FIELD_HINTS.tmUrl);
+                if (warn && !warn.hidden) ids.push('tmWholeSite');
+            } else if (FIELD_HINTS[id] || FIELD_HINTS[kvBaseOf(id)]) {
+                ids.push(FIELD_HINTS[id] || FIELD_HINTS[kvBaseOf(id)]);
+            }
             if (id === 'tmMethod' && $('tmType').value === 'requestBody') ids.push('tmReqModeHint');
             const err = $(id + 'Err');
             if (err) ids.push(err.id);
@@ -1844,6 +1883,10 @@
         }
 
         function clearFieldError(id) {
+            if (KV_FIELDS[id]) { // PER-64: one answer clears the whole list's errors
+                clearKvErrors(id);
+                return;
+            }
             const el = controlFor(id);
             if (!el) return;
             el.removeAttribute('aria-invalid');
@@ -1865,8 +1908,16 @@
                 err = document.createElement('span');
                 err.id = id + 'Err';
                 err.className = 'tm-field-err';
-                // A group is its own .tm-field; a lone control sits in one.
-                ($(id).closest('.tm-field') || $(id)).appendChild(err);
+                const base = kvBaseOf(id);
+                if (base) {
+                    // PER-64: beside the row it is about; at the end of the list otherwise.
+                    const row = kvMode(base) === 'rows' ? $(id) : null;
+                    if (row && row.classList.contains('tm-kv-row')) row.after(err);
+                    else $(base + 'Field').appendChild(err);
+                } else {
+                    // A group is its own .tm-field; a lone control sits in one.
+                    ($(id).closest('.tm-field') || $(id)).appendChild(err);
+                }
                 err.textContent = message;
             } else {
                 err.textContent += ' · ' + message;
@@ -2457,9 +2508,10 @@
             $('tmDelay').value = res.delay || 0;
             $('tmMode').value = res.mode || 'static';
             $('tmGraphql').value = (match.graphql && match.graphql.operationName) || '';
-            $('tmMatchHeaders').value = (match.headers && Object.keys(match.headers).length)
-                ? JSON.stringify(match.headers, null, 2) : '';
-            $('tmResHeaders').value = JSON.stringify(res.headers || { 'Content-Type': 'application/json' }, null, 2);
+            // PER-64: the header lists are rows (or JSON, when the rows cannot hold them).
+            kvLoad('tmMatchHeaders', match.headers);
+            kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
+            renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
             $('tmBody').value = res.body === undefined
                 ? ''
                 : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body, null, 2));
@@ -2482,12 +2534,12 @@
             $('tmAppliesAll').checked = rule ? r.appliesTo === 'all' : true;
 
             const hm = r.headersMod || {};
-            $('tmHdrReq').value = hm.request && hm.request.length ? JSON.stringify(hm.request, null, 2) : '';
-            $('tmHdrRes').value = hm.response && hm.response.length ? JSON.stringify(hm.response, null, 2) : '';
+            kvLoad('tmHdrReq', hm.request);
+            kvLoad('tmHdrRes', hm.response);
 
             const qp = r.queryParams || {};
-            $('tmQpAdd').value = qp.add && qp.add.length ? JSON.stringify(qp.add, null, 2) : '';
-            $('tmQpRemove').value = (qp.remove || []).join(', ');
+            kvLoad('tmQpAdd', qp.add);
+            kvLoad('tmQpRemove', qp.remove);
             $('tmQpRemoveAll').checked = qp.removeAll === true; // B2-F9
 
             // B2-F10: a fresh "Try a URL" for every rule opened.
@@ -2523,6 +2575,9 @@
             rule.name = $('tmName').value.trim();
             rule.type = type;
             rule.enabled = $('tmEnabled').checked;
+            // B3-GROUPS: a group id, or none at all.
+            if ($('tmGroup').value) rule.groupId = $('tmGroup').value;
+            else delete rule.groupId;
             if (!rule.created) rule.created = new Date().toISOString();
             if (rule.hitCount === undefined) rule.hitCount = 0;
 
@@ -2539,7 +2594,7 @@
             delete match.callFilter;
 
             if (CONDITION_TYPES.includes(type)) {
-                const matchHeaders = parseJson('tmMatchHeaders', 'Match Request Headers', null, problems);
+                const matchHeaders = kvValue('tmMatchHeaders', null, problems, 'Match Request Headers');
                 if (matchHeaders && typeof matchHeaders === 'object' && Object.keys(matchHeaders).length) {
                     match.headers = matchHeaders;
                 }
@@ -2605,8 +2660,8 @@
                     // CQ-2: derived from the code, not hardcoded 'OK'.
                     statusText: (global.SpliceTapTemplates && global.SpliceTapTemplates.getStatusText(statusCode)) || '',
                     headers: mode === 'code'
-                        ? parseJson('tmResHeaders', 'Response Headers', {}, [])
-                        : parseJson('tmResHeaders', 'Response Headers', {}, problems),
+                        ? kvValue('tmResHeaders', {}, [], 'Response Headers')
+                        : kvValue('tmResHeaders', {}, problems, 'Response Headers'),
                     delay: delay || 0, // blank means no delay
                     mode
                 });
@@ -2650,13 +2705,13 @@
                 rule.redirect = { destination: $('tmRedirect').value.trim() };
             } else if (type === 'headers') {
                 rule.headersMod = {
-                    request: parseJson('tmHdrReq', 'Request Headers', [], problems),
-                    response: parseJson('tmHdrRes', 'Response Headers', [], problems)
+                    request: kvValue('tmHdrReq', [], problems, 'Request Headers'),
+                    response: kvValue('tmHdrRes', [], problems, 'Response Headers')
                 };
             } else if (type === 'queryparams') {
                 rule.queryParams = {
-                    add: parseJson('tmQpAdd', 'Add Query Params', [], problems),
-                    remove: $('tmQpRemove').value.split(',').map((s) => s.trim()).filter(Boolean)
+                    add: kvValue('tmQpAdd', [], problems, 'Add Query Params'),
+                    remove: kvValue('tmQpRemove', [], problems, 'Remove Query Params')
                 };
                 // B2-F9: written only when ticked, so a rule that does not use
                 // it stays what it was.
@@ -2712,7 +2767,17 @@
             if (schema) {
                 const verdict = schema.validateRule(rule);
                 if (!verdict.valid) {
-                    reportProblems(verdict.errors.map((message) => ({ message, fieldId: fieldForError(message, rule) })));
+                    reportProblems(verdict.errors.map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) })));
+                    return;
+                }
+            }
+
+            // PER-61: a mock or block rule on a pattern that answers a whole site
+            // is held back once, with a warning; the same pattern again is kept.
+            if (rule.type === 'mock' || rule.type === 'block') {
+                const scope = wholeSiteScope(rule.match && rule.match.url);
+                if (scope && wholeSiteAsked !== rule.match.url) {
+                    warnWholeSite(scope, rule.match.url);
                     return;
                 }
             }
@@ -2746,7 +2811,7 @@
                 // names the same things; tie each to its field where it can
                 // (it joins several with "; ").
                 const rejected = String(e.message).split('; ')
-                    .map((message) => ({ message, fieldId: fieldForError(message, rule) }));
+                    .map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) }));
                 reportProblems(rejected, 'Failed to save: ' + e.message);
                 setSaving(false);
             }
@@ -2948,6 +3013,11 @@
                 const state = await send({ type: 'getRules' });
                 settings = (state && state.settings) || null;
                 refreshCodeNote();
+                // B3-GROUPS: the groups the background holds (absent from an older one).
+                if (state && Array.isArray(state.groups)) {
+                    knownGroups = state.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string');
+                    if (shadow) renderGroups();
+                }
                 const theme = (state && state.settings && state.settings.theme) || 'auto';
                 const resolved = theme === 'auto'
                     ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -3014,6 +3084,7 @@
                     if (Array.from(el.options).some((o) => o.value === String(value))) el.value = String(value);
                 } else el.value = String(value);
             }
+            for (const key of kvKeys) kvRestore(key); // PER-64
             hideDraftOffer();
             applyTypeVisibility();
             clearError();
@@ -3086,6 +3157,9 @@
             ensureHost();
             editingRule = request.rule || null;
             settings = null; // re-read below; never show last open's answer
+            knownGroups = null;
+            clearWholeSite();
+            resetVersions(editingRule); // PER-65
             populate(editingRule, request.prefillUrl);
             setReference(request.referenceBody); // PER-60
             // A11Y-7: populate() fires input/change events as it fills the
@@ -3125,7 +3199,8 @@
     // helpers are pure; exported so they can be unit-tested without a browser.
     const api = {
         create, HOST_ID, fieldForError, parseWholeNumber, readBody,
-        parseDomains, resourceTypesApply, inPageFiltersApply, RESOURCE_TYPES
+        parseDomains, resourceTypesApply, inPageFiltersApply, RESOURCE_TYPES,
+        wholeSiteScope, describeVersionDiff, diffAreas, KV_FIELDS
     };
 
     if (typeof module !== 'undefined' && module.exports) {
