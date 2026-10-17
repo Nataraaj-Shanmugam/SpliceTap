@@ -18,7 +18,7 @@ import '../src/rule-schema.js';
 import '../src/redact.js';
 import './dnr.js';
 
-const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr } = globalThis.SpliceTapDnr;
+const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
 const { generateId } = globalThis.SpliceTapCommon;
 const RuleSchema = globalThis.SpliceTapRuleSchema;
 const { matchUrl } = globalThis.SpliceTapMatcher;
@@ -35,6 +35,11 @@ const OBSERVER_PENDING_MAX = 50;
 // under the same id, and the rule must not count twice.
 const OBSERVER_SEEN_MAX = 500;
 const SETTINGS_BOOLEANS = ['observeNetworkRules', 'allowCodeResponses']; // F2, F4
+
+// B3-GROUPS: a group's shape, as RuleSchema.validateGroup checks it; used
+// when the schema in this build has no validateGroup.
+const GROUP_ID_MAX = 64;
+const GROUP_NAME_MAX = 60;
 
 // PER-34: the rule types the page-side interceptor runs (src/matcher.js
 // INTERCEPTOR_TYPES). headers/queryparams rules are applied by Chrome (DNR).
@@ -82,6 +87,7 @@ class SpliceTapBackground {
         this.storage = new SpliceTapStorage();
         this.isActive = true;
         this.rules = [];
+        this.groups = []; // B3-GROUPS
         this.stats = {
             intercepted: 0,
             lastReset: new Date().toISOString()
@@ -173,6 +179,19 @@ class SpliceTapBackground {
     }
 
     /**
+     * B3-GROUPS: is this rule in force — enabled, and ungrouped or in a group
+     * that is on? Everything that acts on a rule asks this, never `enabled`
+     * alone. The group-state map is rebuilt when this.groups is replaced.
+     */
+    _isEffective(rule) {
+        if (this._groupStatesSource !== this.groups) {
+            this._groupStates = groupStates(this.groups);
+            this._groupStatesSource = this.groups;
+        }
+        return isRuleEffective(rule, this._groupStates);
+    }
+
+    /**
      * SEC-3: is this interception-log entry plausibly one of ours?
      *
      * The entry arrives via a content-script relay living in the page's own
@@ -249,7 +268,10 @@ class SpliceTapBackground {
             // PERF-5: this was an Array.find per intercepted request —
             // O(rules × requests) on a busy page.
             const rule = this._ruleById(entry.ruleId);
-            if (rule) {
+            // B3-GROUPS: only a rule in force counts a hit — an entry from a
+            // tab still running the state before its group was switched off
+            // is logged, but does not count against the rule.
+            if (rule && this._isEffective(rule)) {
                 rule.hitCount = (rule.hitCount || 0) + 1;
                 this._rulesDirty = true;
             }
@@ -314,6 +336,8 @@ class SpliceTapBackground {
         }
 
         const fresh = await this.storage.getRules();
+        // B3-GROUPS: groups change alongside rules (deleteGroup, setRules).
+        this.groups = await this.storage.getGroups();
 
         if (pending.size) {
             for (const rule of fresh) {
@@ -360,7 +384,8 @@ class SpliceTapBackground {
                 && this.settings.chaosMode
                 && this.settings.chaosMode.enabled);
             const capturing = !!(this.settings && this.settings.captureArmed);
-            const enabledCount = (this.rules || []).filter((r) => r && r.enabled).length;
+            // B3-GROUPS: rules in force, not merely switched on.
+            const enabledCount = (this.rules || []).filter((r) => this._isEffective(r)).length;
 
             let text = '';
             let color = '#1e63f5';
@@ -404,6 +429,7 @@ class SpliceTapBackground {
             const data = await this.storage.loadAll();
             this.isActive = data.active;
             this.rules = data.rules || [];
+            this.groups = data.groups || [];
             this.stats = data.stats || {
                 intercepted: 0,
                 lastReset: new Date().toISOString()
@@ -435,6 +461,7 @@ class SpliceTapBackground {
             // Initialize with defaults on error
             this.isActive = true;
             this.rules = [];
+            this.groups = [];
             this.stats = { intercepted: 0, lastReset: new Date().toISOString() };
             this.settings = {};
         }
@@ -475,18 +502,20 @@ class SpliceTapBackground {
             await this.ready;
 
             switch (request.type) {
-                case 'getRules':
+                case 'getRules': {
+                    // PER-34: the relay in every frame asks for state on
+                    // load. A subframe has no use for disabled rules' mock
+                    // bodies or DNR rules — only the top frame hosts the
+                    // in-page editor, which checks any rule still exists.
+                    const interceptorOnly = request.scope === 'interceptor'
+                        || (this._isContentScript(sender) && sender.frameId !== 0);
                     return {
                         success: true,
                         version: this.stateVersion,
-                        // PER-34: the relay in every frame asks for state on
-                        // load. A subframe has no use for disabled rules' mock
-                        // bodies or DNR rules — only the top frame hosts the
-                        // in-page editor, which checks any rule still exists.
-                        rules: (request.scope === 'interceptor'
-                            || (this._isContentScript(sender) && sender.frameId !== 0))
-                            ? this._interceptorRules()
-                            : this.rules,
+                        rules: interceptorOnly ? this._interceptorRules() : this.rules,
+                        // B3-GROUPS: for the rule lists and the editors; the
+                        // interceptor has already been sent only rules in force.
+                        groups: interceptorOnly ? undefined : this.groups,
                         active: this.isActive,
                         stats: this.stats,
                         settings: this.settings,
@@ -495,6 +524,7 @@ class SpliceTapBackground {
                         // of only a transient toast.
                         dnrErrors: this.dnrRejected ? Object.fromEntries(this.dnrRejected) : {}
                     };
+                }
 
                 case 'toggleExtension': {
                     // PER-31: every mutation persists, syncs the network layer
@@ -559,12 +589,20 @@ class SpliceTapBackground {
                     if (!Array.isArray(request.rules)) {
                         throw new Error('rules array is required');
                     }
+                    // B3-GROUPS: an optional `groups` array replaces the
+                    // stored groups in the same write. Invalid or repeated
+                    // ones are left out and reported; rules naming them
+                    // count as ungrouped.
+                    if (request.groups !== undefined && !Array.isArray(request.groups)) {
+                        return { success: false, error: 'Groups must be an array' };
+                    }
+                    const groupPlan = Array.isArray(request.groups) ? this._prepareGroups(request.groups) : null;
                     let rejected = [];
                     const bulkResult = await this.storage.replaceRules(async (stored) => {
                         const prepared = await this._prepareBulkRules(request.rules, stored);
                         rejected = prepared.rejected;
                         return prepared.rules;
-                    });
+                    }, groupPlan ? groupPlan.groups : undefined);
                     if (!bulkResult || !bulkResult.success) {
                         return { success: false, error: (bulkResult && bulkResult.error) || 'Failed to save rules' };
                     }
@@ -573,7 +611,9 @@ class SpliceTapBackground {
                     return {
                         success: true,
                         rules: this.rules,
+                        groups: this.groups,
                         rejected: rejected.length ? rejected : undefined,
+                        rejectedGroups: groupPlan && groupPlan.rejected.length ? groupPlan.rejected : undefined,
                         dnrWarning
                     };
                 }
@@ -601,6 +641,12 @@ class SpliceTapBackground {
                     }
                     await this.reloadRulesPreservingHits();
                     return { success: true, dnrWarning: await this._syncThenBroadcast() };
+
+                case 'saveGroup':
+                case 'deleteGroup':
+                case 'toggleGroup':
+                case 'setRuleGroup':
+                    return this._groupMessage(request);
 
                 case 'resetStats':
                     this.stats = {
@@ -639,6 +685,7 @@ class SpliceTapBackground {
                     }
                     this._rulesDirty = false;
                     this.rules = [];
+                    this.groups = [];
                     this.captures = [];
                     this.interceptionLog = [];
                     this.settings = {};
@@ -798,7 +845,7 @@ class SpliceTapBackground {
                     return {
                         success: true,
                         intercepted: (this.stats && this.stats.intercepted) || 0,
-                        activeRules: (this.rules || []).filter((r) => r && r.enabled).length,
+                        activeRules: (this.rules || []).filter((r) => this._isEffective(r)).length, // B3-GROUPS
                         settings: this.settings
                     };
 
@@ -948,7 +995,7 @@ class SpliceTapBackground {
      * getRules can tell the popup which specific rule is not being applied.
      */
     async _syncNetworkRules() {
-        const outcome = await syncDnrRules(this.rules, this.isActive);
+        const outcome = await syncDnrRules(this.rules, this.isActive, this.groups); // B3-GROUPS
         this.dnrRejected = new Map((outcome.rejected || []).map((r) => [r.id, r.error]));
         return outcome.success ? undefined : outcome.error;
     }
@@ -1050,6 +1097,118 @@ class SpliceTapBackground {
     }
 
     /**
+     * B3-GROUPS: saveGroup {group} / deleteGroup {groupId, deleteRules?} /
+     * toggleGroup {groupId, enabled} / setRuleGroup {ruleId, groupId|null}.
+     *
+     * Each is a storage mutation on the same serialized chain as the rules
+     * (QA-2), then the same tail as a rule change: reload, sync the network
+     * layer — its warning is part of the answer — and tell tabs without
+     * waiting on them (PER-31).
+     */
+    async _groupMessage(request) {
+        let outcome;
+        if (request.type === 'saveGroup') {
+            const raw = request.group;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return { success: false, error: 'Group data is required' };
+            }
+            const group = this._groupFrom(raw, { mintId: true });
+            const errors = this._validateGroup({ ...group, enabled: group.enabled === undefined ? true : group.enabled });
+            if (errors.length) return { success: false, error: errors.join('; ') };
+            outcome = await this.storage.saveGroup(group);
+        } else if (request.type === 'toggleGroup') {
+            if (typeof request.groupId !== 'string') return { success: false, error: 'Group id is required' };
+            if (typeof request.enabled !== 'boolean') return { success: false, error: 'Group "enabled" must be true or false' };
+            outcome = await this.storage.toggleGroup(request.groupId, request.enabled);
+        } else if (request.type === 'deleteGroup') {
+            if (typeof request.groupId !== 'string') return { success: false, error: 'Group id is required' };
+            outcome = await this.storage.deleteGroup(request.groupId, request.deleteRules === true);
+        } else {
+            if (typeof request.ruleId !== 'string' || !request.ruleId) return { success: false, error: 'Rule ID is required' };
+            const groupId = request.groupId === undefined ? null : request.groupId;
+            if (groupId !== null && (typeof groupId !== 'string' || !groupId || groupId.length > GROUP_ID_MAX)) {
+                return { success: false, error: `Group id must be text of at most ${GROUP_ID_MAX} characters, or null` };
+            }
+            outcome = await this.storage.setRuleGroup(request.ruleId, groupId);
+        }
+        if (!outcome || !outcome.success) {
+            return { success: false, error: (outcome && outcome.error) || 'Failed to change the group' };
+        }
+
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        const answer = { success: true, groups: this.groups, dnrWarning };
+        if (outcome.group) answer.group = outcome.group;
+        if (outcome.rule) answer.rule = this._ruleById(outcome.rule.id) || outcome.rule;
+        if (outcome.deletedRuleIds) answer.deletedRuleIds = outcome.deletedRuleIds;
+        return answer;
+    }
+
+    /** B3-GROUPS: the stored fields of an incoming group; the name trimmed. */
+    _groupFrom(raw, { mintId } = {}) {
+        const group = {
+            id: raw.id,
+            name: typeof raw.name === 'string' ? raw.name.trim() : raw.name,
+            enabled: raw.enabled
+        };
+        if (mintId && (group.id === undefined || group.id === null || group.id === '')) {
+            group.id = generateId('group');
+        }
+        return group;
+    }
+
+    /**
+     * B3-GROUPS: a group's shape, by RuleSchema.validateGroup when this build
+     * has it, else by the same contract here. Returns error sentences, each
+     * opening "Group".
+     */
+    _validateGroup(group) {
+        if (RuleSchema && typeof RuleSchema.validateGroup === 'function') {
+            const out = RuleSchema.validateGroup(group);
+            return Array.isArray(out) ? out : ((out && out.errors) || []);
+        }
+        if (!group || typeof group !== 'object' || Array.isArray(group)) return ['Group data is required'];
+        const errors = [];
+        // eslint-disable-next-line no-control-regex
+        if (typeof group.id !== 'string' || !group.id || group.id.length > GROUP_ID_MAX || /[\u0000-\u001f\u007f]/.test(group.id)) {
+            errors.push(`Group id must be text of 1 to ${GROUP_ID_MAX} characters`);
+        }
+        if (typeof group.name !== 'string' || !group.name.trim()) {
+            errors.push('Group name is required');
+        } else if (group.name.length > GROUP_NAME_MAX) {
+            errors.push(`Group name must be ${GROUP_NAME_MAX} characters or less`);
+        }
+        if (typeof group.enabled !== 'boolean') errors.push('Group "enabled" must be true or false');
+        return errors;
+    }
+
+    /**
+     * B3-GROUPS: the groups a setRules call stores. A group without an id
+     * gets one; an invalid or repeated group is left out and reported, as an
+     * invalid rule is — the rules naming it then count as ungrouped.
+     */
+    _prepareGroups(list) {
+        const seen = new Set();
+        const groups = [];
+        const rejected = [];
+        for (const raw of list) {
+            const group = (raw && typeof raw === 'object' && !Array.isArray(raw))
+                ? this._groupFrom(raw, { mintId: true })
+                : raw;
+            if (group && typeof group === 'object' && group.enabled === undefined) group.enabled = true;
+            const errors = this._validateGroup(group);
+            if (errors.length === 0 && seen.has(group.id)) errors.push('Group id is used by another group in this list');
+            if (errors.length) {
+                rejected.push({ id: group && group.id, name: group && group.name, errors });
+                continue;
+            }
+            seen.add(group.id);
+            groups.push(group);
+        }
+        return { groups, rejected };
+    }
+
+    /**
      * PER-27: is an incoming rule the stored rule, unchanged? hitCount moves
      * on its own and testStatus is popup display state, so neither counts.
      */
@@ -1119,7 +1278,10 @@ class SpliceTapBackground {
      * condition, and which earlier rules would win it instead?
      *
      * In:  { rule? | ruleId?, url?, method?, pageUrl?, resourceType?, body? }
-     * Out: { success, url, result, shadowedBy: [{ ruleId, ruleName }], network }
+     * Out: { success, url, result, shadowedBy: [{ ruleId, ruleName }], network,
+     *        effective, group } — B3-GROUPS: effective is false for a rule
+     *        switched off or in a group that is off; group is { id, name,
+     *        enabled } of the rule's group, or null.
      *
      * With no url, one is made from a wildcard pattern (each * becomes x,
      * https://example.test in front when there is no scheme), and the rest of
@@ -1237,7 +1399,8 @@ class SpliceTapBackground {
         // compete — only one of those actions applies to a request.
         const combines = (r) => r && r.type === 'headers';
         for (const other of earlier) {
-            if (!family || !other || other.enabled !== true || other.id === rule.id || familyFor(other, resourceType) !== family) continue;
+            // B3-GROUPS: only a rule in force can win a request.
+            if (!family || !other || !this._isEffective(other) || other.id === rule.id || familyFor(other, resourceType) !== family) continue;
             if (family === 'network' && (combines(rule) || combines(other))) continue;
             let hit = false;
             try {
@@ -1248,7 +1411,20 @@ class SpliceTapBackground {
             if (hit) shadowedBy.push({ ruleId: other.id, ruleName: other.name });
         }
 
-        return { success: true, url: absolute, result, shadowedBy, network };
+        // B3-GROUPS: whether the rule is in force at all. A rule can match
+        // and still never apply: switched off, or in a group that is off.
+        const group = typeof rule.groupId === 'string'
+            ? (this.groups || []).find((g) => g && g.id === rule.groupId) || null
+            : null;
+        return {
+            success: true,
+            url: absolute,
+            result,
+            shadowedBy,
+            network,
+            effective: this._isEffective(rule),
+            group: group ? { id: group.id, name: group.name, enabled: group.enabled } : null
+        };
     }
 
     /**
@@ -1378,7 +1554,7 @@ class SpliceTapBackground {
      */
     _interceptorRules() {
         return (this.rules || []).filter((rule) =>
-            rule && rule.enabled && INTERCEPTOR_TYPES.has(rule.type || 'mock') && !networkOnly(rule));
+            this._isEffective(rule) && INTERCEPTOR_TYPES.has(rule.type || 'mock') && !networkOnly(rule)); // B3-GROUPS
     }
 
     /**
@@ -1693,7 +1869,7 @@ class SpliceTapBackground {
         if (on) {
             const rejected = this.dnrRejected || new Map();
             (this.rules || []).forEach((rule, index) => {
-                if (!rule || !rule.enabled || rejected.has(rule.id)) return;
+                if (!this._isEffective(rule) || rejected.has(rule.id)) return; // B3-GROUPS
                 const compiled = ruleToDnr(rule, index);
                 if (!compiled) return;
                 const { condition, action } = compiled;

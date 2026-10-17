@@ -100,6 +100,35 @@
     /** Does this rule compile to a DNR rule (and so need a dnrRuleId)? */
     const isDnrRule = (rule) => !!rule && (DNR_TYPES.indexOf(rule.type) !== -1 || isNetworkRule(rule));
 
+    /**
+     * B3-GROUPS: group id -> enabled, for isRuleEffective. Accepts the stored
+     * groups array (or an already-built Map, returned as is).
+     */
+    function groupStates(groups) {
+        if (groups instanceof Map) return groups;
+        const states = new Map();
+        if (Array.isArray(groups)) {
+            for (const group of groups) {
+                if (group && typeof group.id === 'string' && !states.has(group.id)) {
+                    states.set(group.id, group.enabled === true);
+                }
+            }
+        }
+        return states;
+    }
+
+    /**
+     * B3-GROUPS: is this rule in force? It is enabled, and either ungrouped
+     * or in a group that is on. A groupId naming no group counts as
+     * ungrouped. `groups`: the stored groups array, or groupStates() of it.
+     */
+    function isRuleEffective(rule, groups) {
+        if (!rule || rule.enabled !== true) return false;
+        if (typeof rule.groupId !== 'string') return true;
+        const states = groupStates(groups);
+        return states.has(rule.groupId) ? states.get(rule.groupId) : true;
+    }
+
     // S-3's forbidden-header list and the header-op validator now live in
     // src/rule-schema.js, shared with the editors and the save boundary. They
     // are re-exported below so existing callers keep working, and this file
@@ -437,20 +466,22 @@
      * rejected batch is isolated (see applyIsolating), every acceptable rule
      * is applied, and the refused ones are reported by name.
      */
-    function syncDnrRules(rules, isActive) {
-        const run = syncChain.then(() => syncOnce(rules, isActive));
+    function syncDnrRules(rules, isActive, groups) {
+        const run = syncChain.then(() => syncOnce(rules, isActive, groups));
         syncChain = run.catch(() => undefined);
         return run;
     }
 
-    async function syncOnce(rules, isActive) {
+    async function syncOnce(rules, isActive, groups) {
         try {
             const dnrApi = chrome.declarativeNetRequest;
+            // B3-GROUPS: a rule in a group that is off is withdrawn.
+            const states = groupStates(groups);
             // F1: each rule keeps its list position, which sets the
             // priority of a redirect/block network rule.
             const candidates = isActive
                 ? (rules || []).map((rule, index) => ({ rule, index }))
-                    .filter(({ rule }) => rule && rule.enabled && isDnrRule(rule))
+                    .filter(({ rule }) => isRuleEffective(rule, states) && isDnrRule(rule))
                 : [];
 
             const known = await loadKnownRejected();
@@ -684,7 +715,7 @@
 
     const api = {
         ruleToDnr, syncDnrRules, dnrRuleEqual, validateHeadersMod, FORBIDDEN_HEADER_NAMES, deepEqual,
-        isDnrRule, isNetworkRule, ALL_RESOURCE_TYPES, API_RESOURCE_TYPES,
+        isDnrRule, isNetworkRule, isRuleEffective, groupStates, ALL_RESOURCE_TYPES, API_RESOURCE_TYPES,
         RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains
     };
 

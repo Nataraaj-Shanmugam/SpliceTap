@@ -13,7 +13,16 @@ export class SpliceTapStorage {
             settings: 'spliceTapSettings',
             metrics: 'spliceTapMetrics',
             chaos: 'spliceTapChaos',
-            dnrCounter: 'spliceTapDnrCounter' // integer counter, allocates chrome.declarativeNetRequest rule ids
+            dnrCounter: 'spliceTapDnrCounter', // integer counter, allocates chrome.declarativeNetRequest rule ids
+            groups: 'spliceTapGroups' // B3-GROUPS: [{ id, name, enabled }]
+        };
+
+        // PER-65: edit history. Kept out of storageKeys so loadAll — run on
+        // every worker wake — never reads up to HISTORY_MAX_BYTES it does not
+        // need. Both are cleared by clearAll (resetAll).
+        this.historyKeys = {
+            history: 'spliceTapRuleHistory', // { [ruleId]: [{ savedAt, rule }] }, newest first
+            deleted: 'spliceTapRuleHistoryDeleted' // { [ruleId]: ms the rule was deleted }
         };
 
         // CQ-5: `notifications` and `autoBackup` were removed — no runtime code
@@ -80,6 +89,7 @@ export class SpliceTapStorage {
 
             return {
                 rules: (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule)),
+                groups: this.normalizeGroups(result[this.storageKeys.groups]),
                 active: result[this.storageKeys.active] !== false,
                 stats: { ...this.defaultStats, ...result[this.storageKeys.stats] },
                 settings: { ...this.defaultSettings, ...result[this.storageKeys.settings] },
@@ -94,6 +104,7 @@ export class SpliceTapStorage {
     getDefaults() {
         return {
             rules: [],
+            groups: [],
             active: true,
             stats: { ...this.defaultStats },
             settings: { ...this.defaultSettings },
@@ -101,7 +112,12 @@ export class SpliceTapStorage {
         };
     }
 
-    async saveRules(rules) {
+    /**
+     * `extra` (B3-GROUPS, PER-65): further keys written in the same set as the
+     * rules — the groups, or the edit history — so a change to both lands
+     * together or not at all.
+     */
+    async saveRules(rules, extra) {
         try {
             // PERF-9: this ran getBytesInUse() before every single save — a
             // scan of all extension storage to answer a question that only
@@ -115,6 +131,7 @@ export class SpliceTapStorage {
             }
 
             await chrome.storage.local.set({
+                ...(extra || {}),
                 [this.storageKeys.rules]: rules
             });
 
@@ -144,6 +161,132 @@ export class SpliceTapStorage {
             console.error('Failed to get rules:', error);
             return [];
         }
+    }
+
+    /**
+     * B3-GROUPS: the stored groups. Anything not shaped like a group is
+     * dropped on the way out, so a hand-edited key cannot make a rule's
+     * effectiveness depend on a malformed entry.
+     */
+    async getGroups() {
+        try {
+            const result = await chrome.storage.local.get(this.storageKeys.groups);
+            return this.normalizeGroups(result[this.storageKeys.groups]);
+        } catch (error) {
+            console.error('Failed to get groups:', error);
+            return [];
+        }
+    }
+
+    normalizeGroups(groups) {
+        if (!Array.isArray(groups)) return [];
+        const seen = new Set();
+        const out = [];
+        for (const group of groups) {
+            if (!group || typeof group !== 'object' || typeof group.id !== 'string' || seen.has(group.id)) continue;
+            seen.add(group.id);
+            out.push({ ...group, enabled: group.enabled === true });
+        }
+        return out;
+    }
+
+    /**
+     * B3-GROUPS: upsert a group (already validated, id already minted).
+     * A group arriving without `enabled` keeps the stored value, or starts on.
+     */
+    async saveGroup(group) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                const index = groups.findIndex((g) => g.id === group.id);
+                const enabled = typeof group.enabled === 'boolean'
+                    ? group.enabled
+                    : (index >= 0 ? groups[index].enabled : true);
+                const saved = { id: group.id, name: group.name, enabled };
+                if (index >= 0) groups[index] = saved;
+                else groups.push(saved);
+                await chrome.storage.local.set({ [this.storageKeys.groups]: groups });
+                return { success: true, group: saved, groups };
+            } catch (error) {
+                console.error('Failed to save group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    async toggleGroup(groupId, enabled) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                const group = groups.find((g) => g.id === groupId);
+                if (!group) return { success: false, error: 'Group not found' };
+                group.enabled = enabled;
+                await chrome.storage.local.set({ [this.storageKeys.groups]: groups });
+                return { success: true, group, groups };
+            } catch (error) {
+                console.error('Failed to toggle group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /**
+     * B3-GROUPS: remove a group. Its rules are ungrouped, or with
+     * `deleteRules` deleted — in the same write as the group, so no reader
+     * sees the rules of a group that is gone (or the reverse).
+     */
+    async deleteGroup(groupId, deleteRules) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
+                const remainingGroups = groups.filter((g) => g.id !== groupId);
+                const stored = await this.getRules();
+                const deletedRuleIds = [];
+                const rules = [];
+                for (const rule of stored) {
+                    if (!rule || rule.groupId !== groupId) {
+                        rules.push(rule);
+                    } else if (deleteRules) {
+                        deletedRuleIds.push(rule.id);
+                    } else {
+                        const ungrouped = { ...rule, lastModified: new Date().toISOString() };
+                        delete ungrouped.groupId;
+                        rules.push(ungrouped);
+                    }
+                }
+                const result = await this._writeRules(stored, rules, { [this.storageKeys.groups]: remainingGroups });
+                return result.success
+                    ? { success: true, deletedRuleIds, groups: remainingGroups }
+                    : result;
+            } catch (error) {
+                console.error('Failed to delete group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /** B3-GROUPS: move a rule into a group, or out of every group (null). */
+    async setRuleGroup(ruleId, groupId) {
+        return this._serializeMutation(async () => {
+            try {
+                if (groupId !== null) {
+                    const groups = await this.getGroups();
+                    if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
+                }
+                const rules = await this.getRules();
+                const rule = rules.find((r) => r && r.id === ruleId);
+                if (!rule) return { success: false, error: 'Rule not found' };
+                if (groupId === null) delete rule.groupId;
+                else rule.groupId = groupId;
+                rule.lastModified = new Date().toISOString();
+                const result = await this.saveRules(rules);
+                return result.success ? { success: true, rule } : result;
+            } catch (error) {
+                console.error('Failed to move rule to group:', error);
+                return { success: false, error: error.message };
+            }
+        });
     }
 
     /**
@@ -211,19 +354,31 @@ export class SpliceTapStorage {
      * from inside the chain and returning the array to write. setRules decides
      * per rule against the stored copy, so that copy must be the one this
      * write replaces, not one a concurrent mutation has since changed.
+     *
+     * B3-GROUPS: `groups`, when an array, replaces the stored groups in the
+     * same write (import in replace mode; a merge import sends the union).
      */
-    async replaceRules(rules) {
+    async replaceRules(rules, groups) {
         return this._serializeMutation(async () => {
-            if (typeof rules !== 'function') return this.saveRules(rules);
             try {
-                const next = await rules(await this.getRules());
+                const extra = Array.isArray(groups) ? { [this.storageKeys.groups]: this.normalizeGroups(groups) } : {};
+                const stored = await this.getRules();
+                const next = typeof rules === 'function' ? await rules(stored) : rules;
                 if (!Array.isArray(next)) return { success: false, error: 'rules array is required' };
-                return await this.saveRules(next);
+                return await this._writeRules(stored, next, extra);
             } catch (error) {
                 console.error('Failed to replace rules:', error);
                 return { success: false, error: error.message };
             }
         });
+    }
+
+    /**
+     * Write `next` over `stored` (both inside the mutation chain), with any
+     * `extra` keys in the same set.
+     */
+    async _writeRules(stored, next, extra) {
+        return this.saveRules(next, extra);
     }
 
     /**
