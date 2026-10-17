@@ -93,6 +93,45 @@
         </div>
       </div>
 
+      <!-- B3-GROUPS: one chip per group (on/off switch, rule count, rename,
+           delete), a "New group" button and a filter. Built by popup.js. -->
+      <section class="group-bar" id="groupBar" aria-labelledby="groupBarTitle">
+        <div class="group-bar-head">
+          <h2 class="group-bar-title" id="groupBarTitle">Groups</h2>
+          <label class="group-filter" id="groupFilterWrap" hidden>
+            <span class="group-filter-label">Show</span>
+            <select id="groupFilter"></select>
+          </label>
+          <button type="button" class="mini-btn" id="newGroupBtn" aria-expanded="false" aria-controls="groupForm">New group</button>
+        </div>
+        <p class="group-help" id="groupHelp" hidden>Groups switch rules on and off together. They never change precedence: the first matching rule in the full list below still wins.</p>
+        <ul class="group-chips" id="groupChips" aria-label="Groups"></ul>
+
+        <form class="sub-panel group-form" id="groupForm" aria-labelledby="groupFormTitle" novalidate hidden>
+          <p class="group-form-title" id="groupFormTitle">New group</p>
+          <label class="group-form-label" for="groupNameInput">Group name</label>
+          <input type="text" id="groupNameInput" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="groupNameError">
+          <p class="sub-warn is-danger" id="groupNameError" hidden></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="groupFormCancel">Cancel</button>
+            <button type="submit" class="mini-btn is-primary" id="groupFormSave">Create group</button>
+          </div>
+        </form>
+
+        <div class="sub-panel group-delete" id="groupDeletePanel" role="group" aria-labelledby="groupDeleteTitle" hidden>
+          <p class="sub-warn" id="groupDeleteTitle"></p>
+          <label class="check-row">
+            <input type="checkbox" id="groupDeleteRules">
+            <span id="groupDeleteRulesLabel">Also delete its rules</span>
+          </label>
+          <p class="sub-warn is-danger" id="groupDeleteWarn" hidden></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="groupDeleteCancel">Cancel</button>
+            <button type="button" class="mini-btn is-danger" id="groupDeleteConfirm">Delete group</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Rules List -->
       <!-- A11Y-12: role="list" used to sit on <main>, which overrides an
            element's native semantics — the popup then had no main landmark at
@@ -161,7 +200,7 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Export rules</div>
-            <p class="set-desc"><span id="exportCount">0</span> rules &middot; downloads a JSON file</p>
+            <p class="set-desc"><span id="exportCount">0</span> rules<span id="exportGroups"></span> &middot; downloads a JSON file</p>
           </div>
           <button type="button" class="mini-btn" id="exportRulesBtn">Export</button>
         </div>
@@ -172,14 +211,14 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Import rules</div>
-            <p class="set-desc">Paste previously exported JSON</p>
+            <p class="set-desc">Paste SpliceTap JSON, or an export from Requestly, ModHeader, Resource Override or Charles</p>
           </div>
           <button type="button" class="mini-btn" id="importToggleBtn" aria-expanded="false" aria-controls="importPanel">Import</button>
         </div>
 
         <div class="sub-panel" id="importPanel" hidden>
-          <textarea id="importJson" rows="4" spellcheck="false" aria-label="Rules JSON to import" placeholder='{ "rules": [ ... ] }'></textarea>
-          <!-- B2-F6: shown when the pasted JSON is a Requestly export. -->
+          <textarea id="importJson" rows="4" spellcheck="false" aria-label="Rules to import (JSON, or Charles XML)" placeholder='{ "rules": [ ... ] }'></textarea>
+          <!-- B2-F6 / B3-IMPORTERS: shown when the pasted text is an export from another tool. -->
           <p class="sub-warn import-offer" id="importOffer" hidden></p>
           <label class="check-row">
             <input type="checkbox" id="importMerge" checked>
@@ -384,6 +423,11 @@
   <script src="../src/matcher.js"></script>
   <script src="../src/rule-schema.js"></script>
   <script src="../src/importers/requestly.js"></script>
+  <!-- B3-IMPORTERS: written by another group; popup.js offers whichever of
+       these loaded (SpliceTapImporters.*) when the pasted text matches. -->
+  <script src="../src/importers/modheader.js"></script>
+  <script src="../src/importers/resource-override.js"></script>
+  <script src="../src/importers/charles.js"></script>
   <script src="popup-helpers.js"></script>
   <script src="popup.js"></script>
   <script src="popup-host.js"></script>
