@@ -36,10 +36,11 @@ const OBSERVER_PENDING_MAX = 50;
 const OBSERVER_SEEN_MAX = 500;
 const SETTINGS_BOOLEANS = ['observeNetworkRules', 'allowCodeResponses']; // F2, F4
 
-// B3-GROUPS: a group's shape, as RuleSchema.validateGroup checks it; used
-// when the schema in this build has no validateGroup.
-const GROUP_ID_MAX = 64;
-const GROUP_NAME_MAX = 60;
+// B3-GROUPS: a group's shape, as RuleSchema.validateGroup checks it (the
+// local check is used only when the schema in a build has no validateGroup).
+const COMMON_LIMITS = (globalThis.SpliceTapCommon && globalThis.SpliceTapCommon.LIMITS) || {};
+const GROUP_ID_MAX = COMMON_LIMITS.GROUP_ID_MAX || 64;
+const GROUP_NAME_MAX = COMMON_LIMITS.GROUP_NAME_MAX || 60;
 
 // PER-34: the rule types the page-side interceptor runs (src/matcher.js
 // INTERCEPTOR_TYPES). headers/queryparams rules are applied by Chrome (DNR).
@@ -1169,7 +1170,6 @@ class SpliceTapBackground {
         }
         if (!group || typeof group !== 'object' || Array.isArray(group)) return ['Group data is required'];
         const errors = [];
-        // eslint-disable-next-line no-control-regex
         if (typeof group.id !== 'string' || !group.id || group.id.length > GROUP_ID_MAX || /[\u0000-\u001f\u007f]/.test(group.id)) {
             errors.push(`Group id must be text of 1 to ${GROUP_ID_MAX} characters`);
         }
