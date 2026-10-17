@@ -868,28 +868,67 @@ describe('status, groups and inactive rules', () => {
         expect(rule.enabled).toBe(false);
         expect(warnings).toEqual(['The condition is switched off in Requestly, so the rule is imported turned off.']);
     });
-    test('groups are not supported: rules are kept, one warning is given, and an inactive group switches its rules off', () => {
+    // B3-GROUPS: Requestly groups are SpliceTap groups now. This replaces the
+    // old "groups are not supported" behaviour (group warning, rule switched off).
+    test('groups become SpliceTap groups; a rule keeps its own status and carries its groupId', () => {
         const out = importer.convert(fixture('groups.json'));
         expect(out.skipped).toEqual([]);
-        expect(out.rules.map((r) => [r.name, r.enabled])).toEqual([['Block metrics', true], ['Block pixels', false], ['Block beacons', true]]);
+        expect(out.groups.map((g) => [g.name, g.enabled])).toEqual([['Staging', true], ['Retired', false]]);
+        for (const g of out.groups) {
+            expect(Object.keys(g).sort()).toEqual(['enabled', 'id', 'name']);
+            expect(typeof g.id).toBe('string');
+            expect(g.id.length).toBeLessThanOrEqual(64);
+        }
+        // The rule's own status is unaffected by the inactive group.
+        expect(out.rules.map((r) => [r.name, r.enabled])).toEqual([['Block metrics', true], ['Block pixels', true], ['Block beacons', true]]);
+        expect(out.rules[0].groupId).toBe(out.groups[0].id);
+        expect(out.rules[1].groupId).toBe(out.groups[1].id);
+        expect(out.rules[2]).not.toHaveProperty('groupId');
         expect(out.warnings).toEqual([
-            { name: 'Block pixels', message: 'Turned off because its group "Retired" is inactive in Requestly.' },
-            { name: 'Requestly file', message: 'Groups are not supported yet: 2 group(s) (Staging, Retired) were ignored and their rules imported without them.' }
+            { name: 'Block beacons', message: 'It belonged to a group that is not in this file, so it was imported without a group.' }
         ]);
-        for (const rule of out.rules) expect(rule).not.toHaveProperty('groupId');
     });
-    test('rules naming a group that is not in the file get the same single warning', () => {
+    test('a rule that is itself inactive stays off inside an active group', () => {
+        const out = importer.convert([
+            { objectType: 'group', id: 'G', name: 'Grp', status: 'Active' },
+            Object.assign(cancel(src('Url', 'Contains', 'a'), { groupId: 'G', status: 'Inactive' }))
+        ]);
+        expect(out.rules[0].enabled).toBe(false);
+        expect(out.rules[0].groupId).toBe(out.groups[0].id);
+        expect(out.groups[0].enabled).toBe(true);
+    });
+    test('rules naming a group that is not in the file are imported ungrouped, with a note each', () => {
         const out = importer.convert([cancel(src('Url', 'Contains', 'a'), { groupId: 'Group_x' }), cancel(src('Url', 'Contains', 'b'), { groupId: 'Group_y' })]);
         expect(out.rules).toHaveLength(2);
-        expect(out.warnings).toEqual([{ name: 'Requestly file', message: 'Groups are not supported yet: rules that belonged to a group were imported without it.' }]);
+        expect(out.groups).toEqual([]);
+        for (const rule of out.rules) expect(rule).not.toHaveProperty('groupId');
+        expect(out.warnings).toHaveLength(2);
     });
-    test('no groups, no warning', () => {
-        expect(importer.convert([cancel(src('Url', 'Contains', 'a'))]).warnings).toEqual([]);
+    test('no groups, no group output and no warning', () => {
+        const out = importer.convert([cancel(src('Url', 'Contains', 'a'))]);
+        expect(out.warnings).toEqual([]);
+        expect(out.groups).toEqual([]);
+    });
+    test('a group whose rules were all skipped is not created', () => {
+        const out = importer.convert([
+            { objectType: 'group', id: 'G', name: 'Empty', status: 'Active' },
+            { objectType: 'rule', id: 'x', name: 'Bad', ruleType: 'Script', status: 'Active', groupId: 'G', pairs: [{}] }
+        ]);
+        expect(out.rules).toEqual([]);
+        expect(out.groups).toEqual([]);
     });
     test('groups can arrive beside the rules in an object', () => {
         const out = importer.convert({ rules: [cancel(src('Url', 'Contains', 'a'), { groupId: 'G' })], groups: [{ objectType: 'group', id: 'G', name: 'Grp', status: 'Active' }] });
         expect(out.rules).toHaveLength(1);
-        expect(out.warnings[0].message).toContain('1 group(s) (Grp)');
+        expect(out.groups.map((g) => g.name)).toEqual(['Grp']);
+        expect(out.rules[0].groupId).toBe(out.groups[0].id);
+    });
+    test('a long group name is cut to the 60-character group limit', () => {
+        const out = importer.convert([
+            { objectType: 'group', id: 'G', name: 'g'.repeat(90), status: 'Active' },
+            cancel(src('Url', 'Contains', 'a'), { groupId: 'G' })
+        ]);
+        expect(out.groups[0].name.length).toBe(60);
     });
 });
 
@@ -916,11 +955,11 @@ describe('malformed input', () => {
     test('input that is not a Requestly file converts nothing and says why', () => {
         for (const junk of [null, 7, '{bad', {}, { rules: 3 }]) {
             expect(importer.convert(junk)).toEqual({
-                rules: [], warnings: [],
+                rules: [], groups: [], warnings: [],
                 skipped: [{ name: 'Requestly file', reason: 'This is not a Requestly rules export (expected a JSON list of rules and groups).' }]
             });
         }
-        expect(importer.convert([])).toEqual({ rules: [], skipped: [], warnings: [] });
+        expect(importer.convert([])).toEqual({ rules: [], groups: [], skipped: [], warnings: [] });
     });
     test('a hostile export cannot reach Object.prototype or crash the converter', () => {
         const hostile = JSON.parse('[{"objectType":"rule","ruleType":"Response","name":"h","status":"Active","pairs":[{"source":{"key":"Url","operator":"Contains","value":"a"},"response":{"type":"static","statusCode":"200","value":"x","headers":{"__proto__":"polluted","X-A":"1"}}}]},{"objectType":"rule","ruleType":"Headers","name":"p","status":"Active","pairs":[{"source":{"key":"Url","operator":"Contains","value":"a"},"modifications":{"Request":[{"header":"__proto__","type":"Add","value":"x"}]}}]}]');

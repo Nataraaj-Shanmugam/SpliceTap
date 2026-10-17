@@ -17,7 +17,10 @@
  * with a difference is converted with a WARNING. Every pair becomes its own
  * SpliceTap rule (SpliceTap rules have one URL condition).
  *
- *   convert(json[, options]) -> { rules, skipped: [{name, reason}], warnings: [{name, message}] }
+ *   convert(json[, options]) -> { rules, groups: [{id, name, enabled}], skipped: [{name, reason}], warnings: [{name, message}] }
+ *   B3-GROUPS: Requestly groups become SpliceTap groups. Each converted rule of
+ *   a group carries its `groupId`; an inactive group is `enabled: false`, and
+ *   the rule's own `enabled` is only the rule's own status.
  *   options.appendResponseAdd  Requestly's response-header "Add" appends to an
  *                              existing header; true (default) maps it to op
  *                              'append', false to 'set' with a warning.
@@ -29,6 +32,7 @@
 
     const DEFAULTS = { appendResponseAdd: true, validate: true };
     const FILE_LABEL = 'Requestly file';
+    const GROUP_NAME_MAX = 60; // B3-GROUPS: the contract's group-name limit
     const SUPPORTED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
     const DYNAMIC_ORIGIN = 'rq_request_initiator_origin()';
 
@@ -88,12 +92,13 @@
     }
 
     const usedIds = new Set();
-    function freshId() {
+    function freshId(prefix) {
         const common = dep('SpliceTapCommon', '../common.js');
+        const kind = prefix || 'rule';
         for (;;) {
             const id = common && common.generateId
-                ? common.generateId('rule')
-                : `rule_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+                ? common.generateId(kind)
+                : `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
             if (!usedIds.has(id)) {
                 usedIds.add(id);
                 return id;
@@ -933,7 +938,7 @@
 
     function convert(json, options) {
         const opts = Object.assign({}, DEFAULTS, isObj(options) ? options : {});
-        const out = { rules: [], skipped: [], warnings: [] };
+        const out = { rules: [], groups: [], skipped: [], warnings: [] };
         const records = recordsOf(json);
         if (!records) {
             out.skipped.push({ name: FILE_LABEL, reason: 'This is not a Requestly rules export (expected a JSON list of rules and groups).' });
@@ -944,8 +949,22 @@
         records.forEach((r) => {
             if (kindOf(r) === 'group' && r.id !== undefined) groups.set(text(r.id), r);
         });
-        const groupList = records.filter((r) => kindOf(r) === 'group');
-        let sawGroupId = false;
+        // B3-GROUPS: a SpliceTap group is minted the first time a converted
+        // rule needs it, so a group whose rules were all skipped is not made.
+        const madeGroups = new Map();
+        const groupFor = (requestlyId) => {
+            if (!madeGroups.has(requestlyId)) {
+                const source = groups.get(requestlyId);
+                const group = {
+                    id: freshId('group'),
+                    name: truncate(cleanName(source.name, 'Imported group'), GROUP_NAME_MAX),
+                    enabled: text(source.status).toLowerCase() === 'active'
+                };
+                madeGroups.set(requestlyId, group);
+                out.groups.push(group);
+            }
+            return madeGroups.get(requestlyId);
+        };
         const schema = getSchema();
 
         records.forEach((record, index) => {
@@ -978,13 +997,8 @@
                 return;
             }
 
-            const groupId = text(record.groupId);
-            let groupOff = null;
-            if (groupId !== '') {
-                sawGroupId = true;
-                const group = groups.get(groupId);
-                if (group && text(group.status).toLowerCase() !== 'active') groupOff = cleanName(group.name, groupId);
-            }
+            const requestlyGroupId = text(record.groupId);
+            const hasGroup = requestlyGroupId !== '' && groups.has(requestlyGroupId);
             const active = text(record.status).toLowerCase() === 'active';
 
             pairs.forEach((pair, i) => {
@@ -1005,14 +1019,16 @@
                     out.skipped.push({ name: label, reason: result.skip });
                     return;
                 }
-                if (groupOff !== null) env.notes.push(`Turned off because its group "${groupOff}" is inactive in Requestly.`);
+                if (requestlyGroupId !== '' && !hasGroup) {
+                    env.notes.push('It belonged to a group that is not in this file, so it was imported without a group.');
+                }
 
                 const built = [];
                 const failures = [];
                 result.rules.forEach((spec) => {
                     const { nameSuffix, appliesTo, type, match } = spec;
                     const name = fitName(baseName, pairSuffix + (nameSuffix || ''));
-                    const rule = { id: freshId(), name, type, enabled: active && !env.disabled && groupOff === null, created: new Date().toISOString() };
+                    const rule = { id: freshId(), name, type, enabled: active && !env.disabled, created: new Date().toISOString() };
                     if (appliesTo !== undefined) rule.appliesTo = appliesTo;
                     rule.match = match;
                     ['response', 'requestBody', 'delayMs', 'redirect', 'headersMod', 'queryParams'].forEach((k) => {
@@ -1029,6 +1045,8 @@
                 });
                 failures.forEach((f) => out.skipped.push(f));
                 built.forEach((rule, n) => {
+                    // B3-GROUPS: only a rule that passed validation makes its group.
+                    if (hasGroup) rule.groupId = groupFor(requestlyGroupId).id;
                     out.rules.push(rule);
                     if (n === 0 || result.rules.length === 1) {
                         unique(env.notes).forEach((message) => out.warnings.push({ name: rule.name, message }));
@@ -1037,16 +1055,6 @@
             });
         });
 
-        if (groupList.length > 0 || sawGroupId) {
-            const names = groupList.map((g) => cleanName(g.name, text(g.id))).slice(0, 5);
-            const more = groupList.length > 5 ? ` and ${groupList.length - 5} more` : '';
-            out.warnings.push({
-                name: FILE_LABEL,
-                message: groupList.length > 0
-                    ? `Groups are not supported yet: ${groupList.length} group(s) (${names.join(', ')}${more}) were ignored and their rules imported without them.`
-                    : 'Groups are not supported yet: rules that belonged to a group were imported without it.'
-            });
-        }
         return out;
     }
 
