@@ -289,4 +289,78 @@ describe('b3-interceptor: EventSource, early requests and XHR redirects', () => 
             expect(pageErrors()).toEqual([]);
         });
     });
+
+    // --- EARLY -----------------------------------------------------------------
+
+    describe('EARLY', () => {
+        test('an inline <head> script\'s fetch, XHR and EventSource at load get the mocks', async () => {
+            await setRules([
+                mock('ef', '*/api/early-fetch*'),
+                mock('ex', '*/api/early-xhr*'),
+                mock('es', '*/sse/early*', {}, { body: 'data: mocked-early\n\n' })
+            ]);
+            page = await h.browser.newPage();
+            watch(page);
+            // A warm service worker can answer the relay's getRules before
+            // the parser reaches the inline script. Keep it busy for 200 ms
+            // so the state is certain to arrive after the script's calls —
+            // and still inside the 300 ms hold.
+            const busy = h.worker.evaluate(() => { const end = Date.now() + 200; while (Date.now() < end) { /* busy */ } });
+            await page.goto(srv.base + '/early', { waitUntil: 'load' });
+            await busy;
+            const early = await waitFor(() => page.evaluate(() => {
+                const e = window.__early;
+                return e && e.fetch && e.xhr && e.es ? e : null;
+            }), { label: 'early results' });
+            expect(early).toEqual({ fetch: { mocked: 'ef' }, xhr: { mocked: 'ex' }, es: 'mocked-early' });
+            expect(hits('/api/early-fetch')).toHaveLength(0);
+            expect(hits('/api/early-xhr')).toHaveLength(0);
+            expect(hits('/sse/early')).toHaveLength(0);
+
+            // The hold lasted only until the state came: well under 300 ms.
+            const log = await logEntries();
+            const held = log.filter((e) => ['ef', 'ex', 'es'].includes(e.ruleId));
+            expect(held).toHaveLength(3);
+            for (const entry of held) {
+                expect(entry.elapsedMs).toBeGreaterThan(20);
+                expect(entry.elapsedMs).toBeLessThanOrEqual(320);
+            }
+            expect(pageErrors()).toEqual([]);
+        });
+
+        test('PER-20: a data: frame\'s request made while it parses is mocked', async () => {
+            await setRules([mock('df', '*/api/data-frame*')]);
+            page = await h.browser.newPage();
+            watch(page);
+            await page.goto(srv.base + '/data-frame', { waitUntil: 'load' });
+            const result = await waitFor(() => page.evaluate(() => window.__dataFrame || null), { label: 'data: frame result' });
+            expect(result).toEqual({ mocked: 'df' });
+            expect(hits('/api/data-frame')).toHaveLength(0);
+        });
+
+        test('once the state is applied nothing is held: a request leaves at once', async () => {
+            await setRules([mock('m', '*/api/elsewhere*')]);
+            await open();
+            const timing = await page.evaluate(async () => {
+                const out = [];
+                for (let i = 0; i < 5; i++) {
+                    const url = location.origin + '/api/nohold?' + i;
+                    const t = performance.now();
+                    await fetch(url).then((r) => r.text());
+                    const x = await new Promise((resolve) => {
+                        const xhr = new XMLHttpRequest();
+                        const tx = performance.now();
+                        xhr.open('GET', url + 'x');
+                        xhr.onloadend = () => resolve(tx);
+                        xhr.send();
+                    });
+                    const fetchEntry = performance.getEntriesByName(url)[0];
+                    const xhrEntry = performance.getEntriesByName(url + 'x')[0];
+                    out.push(Math.max(fetchEntry.startTime - t, xhrEntry.startTime - x));
+                }
+                return out;
+            });
+            for (const added of timing) expect(added).toBeLessThan(20);
+        });
+    });
 });
