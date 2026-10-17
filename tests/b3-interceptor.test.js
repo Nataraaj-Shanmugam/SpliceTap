@@ -611,3 +611,210 @@ describe('EARLY: the relay releases a frame it will not serve', () => {
         }
     });
 });
+
+describe('PER-42: XHR follows a mocked 3xx', () => {
+    const redirectRule = (id, url, status, location, extra = {}) =>
+        mockRule(id, { url, ...extra.match }, { statusCode: status, headers: location === null ? {} : { Location: location }, body: { hop: id } });
+
+    /** Drive one XHR to loadend, recording each readystatechange's state and status. */
+    function drive(h, { method = 'GET', url = 'https://example.test/api/start', body = null, headers = {} } = {}) {
+        const xhr = h.newXHR();
+        const states = [];
+        return new Promise((resolve, reject) => {
+            const guard = setTimeout(() => reject(new Error('XHR never settled')), 3000);
+            xhr.addEventListener('readystatechange', () => states.push([xhr.readyState, xhr.status]));
+            xhr.addEventListener('loadend', (event) => {
+                clearTimeout(guard);
+                let parsed = xhr.responseText;
+                try { parsed = JSON.parse(parsed); } catch (e) { /* text */ }
+                resolve({ xhr, outcome: xhr.status ? 'load' : 'error', status: xhr.status, body: parsed, url: xhr.responseURL, states, loaded: event.loaded });
+            });
+            xhr.open(method, url);
+            for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+            xhr.send(body);
+        });
+    }
+
+    test.each([301, 302, 303, 307, 308])('%i to a mocked URL: the final response, its URL, never a visible 3xx', async (status) => {
+        const h = createInterceptor();
+        const logs = h.collect(h.channels.log);
+        h.syncState({
+            rules: [
+                redirectRule('start', '*/api/start*', status, '/api/final'),
+                mockRule('final', { url: '*/api/final*' }, { headers: { 'Content-Type': 'application/json', 'X-Final': 'yes' } })
+            ]
+        });
+        const r = await drive(h);
+        expect(r.outcome).toBe('load');
+        expect(r.status).toBe(200);
+        expect(r.body).toEqual({ mocked: 'final' });
+        expect(r.url).toBe('https://example.test/api/final');
+        expect(r.xhr.getResponseHeader('x-final')).toBe('yes');
+        expect(r.states.map(([, s]) => s)).not.toContain(status);
+        expect(r.states.map(([state]) => state)).toEqual([1, 2, 3, 4]); // 1 is open()'s
+        expect(h.passthroughCalls).toHaveLength(0);
+        expect(h.xhrCalls).toHaveLength(0);
+        expect(logs.map((l) => [l.ruleId, l.status, l.note])).toEqual([
+            ['start', status, `Mocked ${status} redirect followed`],
+            ['final', 200, undefined]
+        ]);
+    });
+
+    test.each([
+        [301, 'POST', 'GET', false],
+        [302, 'POST', 'GET', false],
+        [303, 'POST', 'GET', false],
+        [303, 'PUT', 'GET', false],
+        [307, 'POST', 'POST', true],
+        [308, 'POST', 'POST', true],
+        [301, 'PUT', 'PUT', true],
+        [302, 'DELETE', 'DELETE', true]
+    ])('%i of a %s: the next hop is a %s (body kept: %s), sent to the network', async (status, method, nextMethod, bodyKept) => {
+        const h = createInterceptor();
+        h.syncState({ rules: [redirectRule('start', '*/api/start*', status, 'https://example.test/api/next')] });
+        const r = await drive(h, { method, body: '{"a":1}', headers: { 'Content-Type': 'application/json', 'X-Keep': '1' } });
+        expect(r.outcome).toBe('load');
+        expect(r.body).toEqual({ origin: true });
+        expect(r.url).toBe('https://example.test/api/next');
+        expect(h.passthroughCalls).toHaveLength(1);
+        const [url, init] = h.passthroughCalls[0];
+        expect(url).toBe('https://example.test/api/next');
+        expect(init.method).toBe(nextMethod);
+        expect(init.body).toBe(bodyKept ? '{"a":1}' : undefined);
+        expect(init.headers['content-type']).toBe(bodyKept ? 'application/json' : undefined);
+        expect(init.headers['x-keep']).toBe('1');
+    });
+
+    test('a 303 of a HEAD stays a HEAD', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [redirectRule('start', '*/api/start*', 303, '/api/next')] });
+        await drive(h, { method: 'HEAD' });
+        expect(h.passthroughCalls[0][1].method).toBe('HEAD');
+    });
+
+    test('a redirect loop fires error', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                redirectRule('a', '*/api/a*', 302, '/api/b'),
+                redirectRule('b', '*/api/b*', 302, '/api/a')
+            ]
+        });
+        const r = await drive(h, { url: 'https://example.test/api/a' });
+        expect(r.outcome).toBe('error');
+        expect(r.status).toBe(0);
+        expect(r.url).toBe('');
+        expect(h.passthroughCalls).toHaveLength(0);
+    });
+
+    test('20 hops are followed; the 21st is an error', async () => {
+        const chain = (length) => {
+            const rules = [];
+            for (let i = 0; i < length; i++) rules.push(redirectRule(`h${i}`, `*/api/h${i}x*`, 307, `/api/h${i + 1}x`));
+            rules.push(mockRule('end', { url: `*/api/h${length}x*` }));
+            return rules;
+        };
+        const ok = createInterceptor();
+        ok.syncState({ rules: chain(20) });
+        const r20 = await drive(ok, { url: 'https://example.test/api/h0x' });
+        expect(r20.body).toEqual({ mocked: 'end' });
+        expect(r20.url).toBe('https://example.test/api/h20x');
+
+        const tooMany = createInterceptor();
+        tooMany.syncState({ rules: chain(21) });
+        const r21 = await drive(tooMany, { url: 'https://example.test/api/h0x' });
+        expect(r21.outcome).toBe('error');
+    });
+
+    test('a hop a block rule answers is a network error', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                redirectRule('start', '*/api/start*', 302, '/api/blocked'),
+                typedRule('b', 'block', { url: '*/api/blocked*' })
+            ]
+        });
+        const r = await drive(h);
+        expect(r.outcome).toBe('error');
+        expect(h.passthroughCalls).toHaveLength(0);
+    });
+
+    test('a hop a redirect rule matches goes to its destination', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                redirectRule('start', '*/api/start*', 302, '/api/moved'),
+                typedRule('r', 'redirect', { url: '*/api/moved*' }, { redirect: { destination: 'https://example.test/api/dest' } })
+            ]
+        });
+        const r = await drive(h);
+        expect(r.outcome).toBe('load');
+        expect(h.passthroughCalls[0][0]).toBe('https://example.test/api/dest');
+    });
+
+    test('a 3xx without a Location is delivered as it is', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [redirectRule('start', '*/api/start*', 302, null)] });
+        const r = await drive(h);
+        expect(r.status).toBe(302);
+        expect(r.body).toEqual({ hop: 'start' });
+    });
+
+    test('the mock delay of each hop applies', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                { ...redirectRule('start', '*/api/start*', 302, '/api/final'), response: { statusCode: 302, headers: { Location: '/api/final' }, body: '', delay: 60, mode: 'static' } },
+                mockRule('final', { url: '*/api/final*' }, { delay: 60 })
+            ]
+        });
+        const t0 = Date.now();
+        const r = await drive(h);
+        expect(r.body).toEqual({ mocked: 'final' });
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(110);
+    });
+
+    test('abort() mid-chain stops it', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                { ...redirectRule('start', '*/api/start*', 302, '/api/final'), response: { statusCode: 302, headers: { Location: '/api/final' }, body: '', delay: 40, mode: 'static' } },
+                mockRule('final', { url: '*/api/final*' })
+            ]
+        });
+        const xhr = h.newXHR();
+        const events = [];
+        for (const type of ['load', 'abort', 'loadend']) xhr.addEventListener(type, () => events.push(type));
+        xhr.open('GET', 'https://example.test/api/start');
+        xhr.send();
+        await wait(20);
+        xhr.abort();
+        await wait(60);
+        expect(events).toEqual(['abort', 'loadend']);
+    });
+
+    test('a synchronous XHR follows too: a mocked hop at once, a network hop through the native request', () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                redirectRule('start', '*/api/start*', 301, '/api/mid'),
+                redirectRule('mid', '*/api/mid*', 307, '/api/final'),
+                mockRule('final', { url: '*/api/final*' }),
+                redirectRule('tonet', '*/api/tonet*', 303, '/api/net')
+            ]
+        });
+        const xhr = h.newXHR();
+        xhr.open('GET', 'https://example.test/api/start', false);
+        xhr.send();
+        expect(xhr.status).toBe(200);
+        expect(JSON.parse(xhr.responseText)).toEqual({ mocked: 'final' });
+        expect(xhr.responseURL).toBe('https://example.test/api/final');
+
+        const net = h.newXHR();
+        net.open('POST', 'https://example.test/api/tonet', false);
+        net.setRequestHeader('Content-Type', 'text/plain');
+        net.send('payload');
+        expect(h.xhrCalls).toHaveLength(1);
+        expect(h.xhrCalls[0]).toMatchObject({ method: 'GET', url: 'https://example.test/api/net', body: null });
+    });
+});

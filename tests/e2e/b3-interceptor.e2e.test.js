@@ -72,8 +72,14 @@ function startServer() {
             return;
         }
         if (url.pathname.startsWith('/api/')) {
-            res.writeHead(200, { ...JSON_HEADERS, 'Access-Control-Allow-Origin': '*' });
-            res.end(JSON.stringify({ real: true, path: url.pathname, method: req.method }));
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; });
+            req.on('end', () => {
+                res.writeHead(200, { ...JSON_HEADERS, 'Access-Control-Allow-Origin': '*' });
+                res.end(JSON.stringify({
+                    real: true, path: url.pathname, method: req.method, body, contentType: req.headers['content-type'] || null
+                }));
+            });
             return;
         }
         res.writeHead(404, JSON_HEADERS);
@@ -361,6 +367,95 @@ describe('b3-interceptor: EventSource, early requests and XHR redirects', () => 
                 return out;
             });
             for (const added of timing) expect(added).toBeLessThan(20);
+        });
+    });
+
+    // --- PER-42 (XHR) -------------------------------------------------------------
+
+    describe('PER-42: XHR follows a mocked 3xx', () => {
+        const redirect = (id, url, status, location) =>
+            mock(id, url, {}, { statusCode: status, headers: { Location: location }, body: { hop: id } });
+
+        test('every redirect status, to a URL a mock answers: the final response and URL, no visible 3xx', async () => {
+            const statuses = [301, 302, 303, 307, 308];
+            await setRules([
+                ...statuses.map((s) => redirect(`r${s}`, `*/api/r${s}x*`, s, '/api/final-mock')),
+                mock('final', '*/api/final-mock*', {}, { headers: { 'Content-Type': 'application/json', 'X-Final': 'yes' } })
+            ]);
+            await open();
+            for (const status of statuses) {
+                const r = await page.evaluate((s) => new Promise((resolve) => {
+                    const xhr = new XMLHttpRequest();
+                    const seen = [];
+                    xhr.onreadystatechange = () => seen.push(xhr.status);
+                    xhr.onloadend = () => resolve({
+                        status: xhr.status, body: JSON.parse(xhr.responseText), url: xhr.responseURL,
+                        header: xhr.getResponseHeader('x-final'), seen
+                    });
+                    xhr.open('GET', `/api/r${s}x`);
+                    xhr.send();
+                }), status);
+                expect(r).toEqual({ status: 200, body: { mocked: 'final' }, url: srv.base + '/api/final-mock', header: 'yes', seen: [0, 200, 200, 200] }); // 0: open()'s OPENED
+            }
+            expect(hits('/api/final-mock')).toHaveLength(0);
+            const log = await logEntries();
+            expect(log.find((e) => e.ruleId === 'r307')).toMatchObject({ status: 307, note: 'Mocked 307 redirect followed' });
+            expect(pageErrors()).toEqual([]);
+        });
+
+        test('method changes on the way to the network: 301/302/303 POST becomes GET without its body; 307/308 keep both', async () => {
+            const statuses = [301, 302, 303, 307, 308];
+            await setRules(statuses.map((s) => redirect(`p${s}`, `*/api/p${s}x*`, s, `/api/landed-${s}`)));
+            await open();
+            const results = {};
+            for (const status of statuses) {
+                results[status] = await page.evaluate((s) => new Promise((resolve) => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.onloadend = () => resolve({ status: xhr.status, body: JSON.parse(xhr.responseText), url: xhr.responseURL });
+                    xhr.open('POST', `/api/p${s}x`);
+                    xhr.setRequestHeader('Content-Type', 'text/plain');
+                    xhr.send('payload');
+                }), status);
+            }
+            for (const status of [301, 302, 303]) {
+                expect(results[status]).toMatchObject({ status: 200, url: `${srv.base}/api/landed-${status}`,
+                    body: { real: true, method: 'GET', body: '', contentType: null } });
+            }
+            for (const status of [307, 308]) {
+                expect(results[status]).toMatchObject({ status: 200, url: `${srv.base}/api/landed-${status}`,
+                    body: { real: true, method: 'POST', body: 'payload', contentType: 'text/plain' } });
+            }
+            for (const status of statuses) expect(hits(`/api/p${status}x`)).toHaveLength(0);
+        });
+
+        test('a redirect loop fires error; a mocked hop that is a block too', async () => {
+            await setRules([
+                redirect('a', '*/api/loop-a*', 302, '/api/loop-b'),
+                redirect('b', '*/api/loop-b*', 302, '/api/loop-a'),
+                redirect('tob', '*/api/to-blocked*', 307, '/api/blocked-hop'),
+                typed('blk', 'block', '*/api/blocked-hop*')
+            ]);
+            await open();
+            const loop = await pageXHR(page, '/api/loop-a');
+            const blocked = await pageXHR(page, '/api/to-blocked');
+            expect(loop).toMatchObject({ outcome: 'error', status: 0, loads: 0 });
+            expect(blocked).toMatchObject({ outcome: 'error', status: 0 });
+            expect(srv.requests.filter((r) => r.path.startsWith('/api/loop') || r.path === '/api/blocked-hop')).toHaveLength(0);
+        });
+
+        test('a synchronous XHR follows a mocked 3xx to the network, without the body after a 303', async () => {
+            await setRules([redirect('s303', '*/api/sync303*', 303, '/api/sync-landed')]);
+            await open();
+            const r = await page.evaluate(() => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/api/sync303', false);
+                xhr.setRequestHeader('Content-Type', 'text/plain');
+                xhr.setRequestHeader('X-Keep', 'kept');
+                xhr.send('payload');
+                return { status: xhr.status, body: JSON.parse(xhr.responseText), url: xhr.responseURL };
+            });
+            expect(r).toMatchObject({ status: 200, url: srv.base + '/api/sync-landed', body: { method: 'GET', body: '', contentType: null } });
+            expect(hits('/api/sync-landed')[0].headers['x-keep']).toBe('kept');
         });
     });
 });

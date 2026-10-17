@@ -2116,6 +2116,10 @@
         let holding = false;
         let heldSince = 0;
         let held = false;
+        // PER-42: the body a taken-over request sends, and the mocked
+        // redirects it has followed.
+        let requestBody = null;
+        let redirectHops = 0;
 
         /** EARLY: a log outcome with elapsedMs from send() when the request was held. */
         function xhrTiming(fields) {
@@ -2280,6 +2284,7 @@
          */
         function takeOver(body) {
             isMocked = true;
+            requestBody = body === undefined ? null : body;
             if (!requestIsAsync) return;
             fireProgress(xhr, 'loadstart', 0, 0, false);
             startUpload(body);
@@ -2472,6 +2477,21 @@
         function scheduleMockDelivery(responseText, status, statusText, headers, delay) {
             const totalBytes = responseText.length;
 
+            // PER-42: a 3xx with a Location is followed, as a real one is —
+            // invisibly: readyState stays OPENED until the final response.
+            const location = redirectLocation(status, headers);
+            if (location !== null) {
+                headersTimer = later(() => {
+                    headersTimer = null;
+                    completeUpload();
+                }, 0);
+                mockTimeout = later(() => {
+                    mockTimeout = null;
+                    followRedirect(status, location);
+                }, delay > 10 ? delay : 10);
+                return;
+            }
+
             // The upload finishes, then HEADERS_RECEIVED and LOADING, on a
             // later task — as a real response's do, never inside send().
             headersTimer = later(() => {
@@ -2503,6 +2523,195 @@
                 fireProgress(xhr, 'progress', totalBytes, totalBytes, true);
                 finishMock(responseText, status, statusText, headers);
             }, delay > 10 ? delay : 10);
+        }
+
+        /**
+         * PER-42: the Location a mocked 3xx sends the request to — the
+         * header's value, unresolved — or null when the response is not a
+         * redirect to follow.
+         */
+        function redirectLocation(status, headers) {
+            if (!contains(REDIRECT_STATUSES, status)) return null;
+            const value = headerValue(headers, 'location');
+            return value === undefined || value === null || `${value}` === '' ? null : `${value}`;
+        }
+
+        /**
+         * PER-42: the request a redirect turns this one into, as fetch's
+         * HTTP-redirect fetch does: 303 (other than HEAD), and 301/302 of a
+         * POST, become a GET without the body or its headers; 307/308 keep
+         * method and body. Mutates the request state; true when it became GET.
+         */
+        function redirectRequest(status) {
+            if (!((status === 303 && requestMethod !== 'HEAD') || ((status === 301 || status === 302) && requestMethod === 'POST'))) {
+                return false;
+            }
+            requestMethod = 'GET';
+            requestBody = null;
+            const names = objectKeys(requestHeaders);
+            for (let i = 0; i < names.length; i++) {
+                if (contains(REQUEST_BODY_HEADERS, lower(names[i]))) reflectDeleteProperty(requestHeaders, names[i]);
+            }
+            return true;
+        }
+
+        /**
+         * PER-42: follow a mocked 3xx — up to MAX_REDIRECTS hops, each
+         * matched against the rules (a mock can answer it) or else sent to
+         * the network. The page sees the final response, its status and
+         * headers, with responseURL the final URL; a loop or too many hops
+         * is a network error.
+         */
+        function followRedirect(status, location) {
+            let target;
+            try {
+                target = new NativeURL(location, requestAbsUrl).href;
+            } catch (e) {
+                failRequest('error');
+                return;
+            }
+            redirectHops++;
+            if (redirectHops > MAX_REDIRECTS) {
+                log(`XHR: too many redirects at ${target}`);
+                failRequest('error');
+                return;
+            }
+            redirectRequest(status);
+            requestUrl = target;
+            requestAbsUrl = target;
+            if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+
+            const rule = findRule({
+                url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(requestBody)
+            }, target, null, true);
+            if (!rule || !relayAlive()) {
+                hopToNetwork();
+                return;
+            }
+            const type = rule.type || 'mock';
+            if (type === 'block') {
+                logInterception(rule, target, requestMethod, 0, xhrTiming());
+                failRequest('error');
+                return;
+            }
+            if (type === 'redirect') {
+                const newUrl = computeRedirectUrl(target, rule, target);
+                logAtLoadend(rule, target, requestMethod, { __proto__: null, startedAt: sendStart, redirectedTo: newUrl });
+                requestUrl = newUrl;
+                requestAbsUrl = resolveUrl(newUrl);
+                hopToNetwork();
+                return;
+            }
+            if (type === 'delay') {
+                logAtLoadend(rule, target, requestMethod, { __proto__: null, startedAt: sendStart });
+                armTimeout();
+                mockTimeout = later(() => {
+                    mockTimeout = null;
+                    hopToNetwork();
+                }, rule.delayMs > 0 ? rule.delayMs : 0);
+                return;
+            }
+            const cfg = getResponseConfig(rule);
+            if (cfg.mode === 'patch') {
+                runPatchFlow(rule, requestBody);
+                return;
+            }
+            if (cfg.mode === 'code') {
+                const fn = codeFunction(rule, cfg.code);
+                if (typeof fn === 'function') {
+                    runCodeFlow(rule, fn, requestBody);
+                } else {
+                    logAtLoadend(rule, target, requestMethod, { __proto__: null, startedAt: sendStart, note: fn.note });
+                    hopToNetwork();
+                }
+                return;
+            }
+            const nextLocation = redirectLocation(cfg.statusCode, buildMockHeaders(cfg.headers, rule));
+            logInterception(rule, target, requestMethod, cfg.statusCode, xhrTiming(nextLocation === null ? null : { note: `Mocked ${cfg.statusCode} redirect followed` }));
+            runStaticMockFlow(rule);
+        }
+
+        /**
+         * PER-42 for a synchronous XHR: the same hops, decided inside send().
+         * A static mock can answer a hop at once; any other hop re-opens the
+         * native request at that URL and sends it synchronously (the
+         * browser then follows real redirects itself).
+         */
+        function followSyncRedirect(firstRule, firstStatus, firstHeaders, body) {
+            let rule = firstRule;
+            let status = firstStatus;
+            let headers = firstHeaders;
+            let sendBody = body;
+            for (;;) {
+                const location = redirectLocation(status, headers);
+                logInterception(rule, requestAbsUrl, requestMethod, status,
+                    location === null ? null : { __proto__: null, note: `Mocked ${status} redirect followed` });
+                if (location === null) {
+                    const cfg = getResponseConfig(rule);
+                    const text = hasNoBody(status, requestMethod) ? '' : renderBody(cfg.body, { url: requestAbsUrl, method: requestMethod });
+                    takeOver(sendBody);
+                    finishMock(text, status, cfg.statusText, headers);
+                    return undefined;
+                }
+                let target;
+                try {
+                    target = new NativeURL(location, requestAbsUrl).href;
+                } catch (e) {
+                    target = null;
+                }
+                redirectHops++;
+                if (target === null || redirectHops > MAX_REDIRECTS) {
+                    takeOver(sendBody);
+                    failRequest('error');
+                    return undefined;
+                }
+                const toGet = redirectRequest(status);
+                if (toGet) sendBody = null;
+                requestUrl = target;
+                requestAbsUrl = target;
+
+                const next = findRule({
+                    url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(sendBody)
+                }, target, null, true);
+                const nextType = next && relayAlive() ? (next.type || 'mock') : null;
+                if (nextType === 'block') {
+                    takeOver(sendBody);
+                    logInterception(next, target, requestMethod, 0);
+                    failRequest('error');
+                    return undefined;
+                }
+                if (nextType === 'mock' && getResponseConfig(next).mode === 'static') {
+                    rule = next;
+                    status = getResponseConfig(next).statusCode;
+                    headers = buildMockHeaders(getResponseConfig(next).headers, next);
+                    continue;
+                }
+                // To the network, synchronously, from this hop.
+                let url = target;
+                if (nextType === 'redirect') {
+                    url = computeRedirectUrl(target, next, target);
+                    logInterception(next, target, requestMethod, null, { __proto__: null, redirectedTo: url });
+                }
+                reflectApply(originalOpen, xhr, [requestMethod, url, false]);
+                for (let i = 0; i < requestHeaderList.length; i++) {
+                    // Body headers a GET conversion dropped stay dropped.
+                    if (!hasOwn(requestHeaders, lower(String(requestHeaderList[i][0])))) continue;
+                    reflectApply(originalSetRequestHeader, xhr, requestHeaderList[i]);
+                }
+                return reflectApply(originalSend, xhr, [sendBody]);
+            }
+        }
+
+        /** PER-42: a redirect hop no rule answers, sent through fetch (which follows real redirects). */
+        function hopToNetwork() {
+            const gen = generation;
+            const stale = () => gen !== generation || mockDone;
+            armTimeout();
+            (async () => {
+                const real = await fetchForXHR(requestBody, stale);
+                if (!real || stale()) return;
+                await deliverStreaming(real, responseHeaderRecord(real), stale);
+            })();
         }
 
         /**
@@ -2726,6 +2935,8 @@
             holding = false; // EARLY: a held send() of the last request stands down (generation)
             heldSince = 0;
             held = false;
+            requestBody = null;
+            redirectHops = 0;
 
             requestMethod = String(method).toUpperCase();
             requestUrl = url instanceof NativeURL ? url.href : String(url);
@@ -3051,9 +3262,13 @@
                     if (!hasNoBody(cfg.statusCode, requestMethod)) {
                         responseText = renderBody(cfg.body, { url: requestAbsUrl, method: requestMethod });
                     }
+                    const mockHeaders = buildMockHeaders(cfg.headers, rule);
+                    if (redirectLocation(cfg.statusCode, mockHeaders) !== null) {
+                        return followSyncRedirect(rule, cfg.statusCode, mockHeaders, body);
+                    }
                     takeOver(body);
                     logInterception(rule, requestUrl, requestMethod, cfg.statusCode, xhrTiming());
-                    finishMock(responseText, cfg.statusCode, cfg.statusText, buildMockHeaders(cfg.headers, rule));
+                    finishMock(responseText, cfg.statusCode, cfg.statusText, mockHeaders);
                     return undefined;
                 }
 
@@ -3127,7 +3342,10 @@
                 // mode === 'static'
                 log(`Intercepted XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 takeOver(body);
-                logInterception(rule, requestUrl, requestMethod, cfg.statusCode, xhrTiming());
+                // PER-42: a followed 3xx says so in the log.
+                const followed = redirectLocation(cfg.statusCode, buildMockHeaders(cfg.headers, rule)) !== null;
+                logInterception(rule, requestUrl, requestMethod, cfg.statusCode,
+                    xhrTiming(followed ? { note: `Mocked ${cfg.statusCode} redirect followed` } : null));
                 runStaticMockFlow(rule);
                 return undefined;
             }
