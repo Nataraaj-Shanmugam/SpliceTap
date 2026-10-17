@@ -536,47 +536,18 @@ class SpliceTapBackground {
                     return { success: true, active: this.isActive, dnrWarning };
                 }
 
-                case 'saveRule': {
-                    if (!request.rule) {
-                        throw new Error('Rule data is required');
-                    }
+                case 'saveRule':
+                    return await this._saveRule(request.rule);
 
-                    // S-2: server-side validation before persisting. The
-                    // options page and overlay both validate client-side, but
-                    // a client-side-only check can be bypassed (a hand-edited
-                    // storage entry, a future caller, a compromised page
-                    // context) — this is the one place ALL rule writes funnel
-                    // through, so it's the actual trust boundary.
-                    const validation = await this.validateRule(request.rule);
-                    if (!validation.passed) {
-                        return {
-                            success: false,
-                            error: validation.results.map((r) => r.message).join('; ')
-                        };
+                // PER-65: edit history; extension pages only (PER-6).
+                case 'getRuleHistory':
+                    if (typeof request.ruleId !== 'string' || !request.ruleId) {
+                        throw new Error('Rule ID is required');
                     }
+                    return { success: true, versions: await this.storage.getRuleHistory(request.ruleId) };
 
-                    const ruleToSave = { ...request.rule };
-                    if (typeof ruleToSave.id !== 'string' || !ruleToSave.id.trim()) {
-                        ruleToSave.id = generateId();
-                    }
-                    // F1: appliesTo:'all' redirect/block rules are network
-                    // rules too. One flipped back to 'page' keeps its id; the
-                    // sync withdraws its DNR rule.
-                    if (isDnrRule(ruleToSave) && !ruleToSave.dnrRuleId) {
-                        ruleToSave.dnrRuleId = await this.allocateDnrIdSerialized();
-                    }
-                    // QA-1: the storage layer's own result used to be discarded
-                    // here, so a quota-exceeded write still answered
-                    // success:true and the editor reported "Rule saved
-                    // successfully!" over a rule that was never persisted.
-                    const saveResult = await this.storage.saveRule(ruleToSave);
-                    if (!saveResult || !saveResult.success) {
-                        return { success: false, error: (saveResult && saveResult.error) || 'Failed to save rule' };
-                    }
-                    await this.reloadRulesPreservingHits();
-                    const dnrWarning = await this._syncThenBroadcast();
-                    return { success: true, rule: saveResult.rule, dnrWarning };
-                }
+                case 'restoreRuleVersion':
+                    return await this._restoreRuleVersion(request);
 
                 case 'setRules': {
                     // Bulk persist path used by reorder, toggle-all and import.
@@ -647,7 +618,7 @@ class SpliceTapBackground {
                 case 'deleteGroup':
                 case 'toggleGroup':
                 case 'setRuleGroup':
-                    return this._groupMessage(request);
+                    return await this._groupMessage(request);
 
                 case 'resetStats':
                     this.stats = {
@@ -1095,6 +1066,92 @@ class SpliceTapBackground {
             rules.push(rule);
         }
         return { rules, rejected };
+    }
+
+    /**
+     * The saveRule message, and PER-65's restoreRuleVersion: both go through
+     * this one path, so a restored version meets the same checks as a save.
+     */
+    async _saveRule(rule) {
+        if (!rule) {
+            throw new Error('Rule data is required');
+        }
+
+        // S-2: server-side validation before persisting. The
+        // options page and overlay both validate client-side, but
+        // a client-side-only check can be bypassed (a hand-edited
+        // storage entry, a future caller, a compromised page
+        // context) — this is the one place ALL rule writes funnel
+        // through, so it's the actual trust boundary.
+        const validation = await this.validateRule(rule);
+        if (!validation.passed) {
+            return {
+                success: false,
+                error: validation.results.map((r) => r.message).join('; ')
+            };
+        }
+
+        const ruleToSave = { ...rule };
+        if (typeof ruleToSave.id !== 'string' || !ruleToSave.id.trim()) {
+            ruleToSave.id = generateId();
+        }
+        // F1: appliesTo:'all' redirect/block rules are network
+        // rules too. One flipped back to 'page' keeps its id; the
+        // sync withdraws its DNR rule.
+        if (isDnrRule(ruleToSave) && !ruleToSave.dnrRuleId) {
+            ruleToSave.dnrRuleId = await this.allocateDnrIdSerialized();
+        }
+        // QA-1: the storage layer's own result used to be discarded
+        // here, so a quota-exceeded write still answered
+        // success:true and the editor reported "Rule saved
+        // successfully!" over a rule that was never persisted.
+        const saveResult = await this.storage.saveRule(ruleToSave);
+        if (!saveResult || !saveResult.success) {
+            return { success: false, error: (saveResult && saveResult.error) || 'Failed to save rule' };
+        }
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        return { success: true, rule: saveResult.rule, dnrWarning };
+    }
+
+    /**
+     * PER-65: restoreRuleVersion {ruleId, savedAt} -> {success, rule}.
+     *
+     * The version becomes the rule's current state through _saveRule — the
+     * same validation as any save, so a version today's schema refuses is
+     * refused — and the current state is pushed to history first. What a
+     * version restores is what the rule does: whether it is on, its group
+     * and its hit count are not versioned, and stay as they are now. A rule
+     * deleted within the last 24 hours is re-created.
+     */
+    async _restoreRuleVersion(request) {
+        if (typeof request.ruleId !== 'string' || !request.ruleId) {
+            throw new Error('Rule ID is required');
+        }
+        if (typeof request.savedAt !== 'string' || !request.savedAt) {
+            return { success: false, error: 'savedAt is required' };
+        }
+        const versions = await this.storage.getRuleHistory(request.ruleId);
+        const version = versions.find((v) => v.savedAt === request.savedAt);
+        if (!version) return { success: false, error: 'That version is no longer kept' };
+
+        const rule = { ...version.rule, id: request.ruleId };
+        delete rule.hitCount;
+        delete rule.testStatus;
+        delete rule.lastModified;
+        const current = this._ruleById(request.ruleId);
+        if (current) {
+            rule.enabled = current.enabled;
+            if (typeof current.groupId === 'string') rule.groupId = current.groupId;
+            else delete rule.groupId;
+            if (current.hitCount !== undefined) rule.hitCount = current.hitCount;
+            if (current.dnrRuleId) rule.dnrRuleId = current.dnrRuleId;
+        }
+        const saved = await this._saveRule(rule);
+        if (!saved.success) {
+            return { ...saved, error: `This version cannot be restored: ${saved.error}` };
+        }
+        return { ...saved, rule: this._ruleById(request.ruleId) || saved.rule };
     }
 
     /**

@@ -79,4 +79,37 @@ describe('batch 3 G2 (background)', () => {
         expect((await h.bg({ type: 'getRules' })).groups).toEqual([]);
         await page.close();
     });
+
+    test('PER-65: an edit is kept as a version, and restoring it serves the old mock again', async () => {
+        await h.saveRule(mock('hist', '*/api/b3-hist*'));
+        await h.bg({ type: 'toggleRule', ruleId: 'hist', enabled: false });
+        await h.bg({ type: 'toggleRule', ruleId: 'hist', enabled: true });
+        expect((await h.bg({ type: 'getRuleHistory', ruleId: 'hist' })).versions).toEqual([]);
+
+        const edited = mock('hist', '*/api/b3-hist*');
+        edited.response.body = { from: 'edited' };
+        await h.saveRule(edited);
+        const { versions } = await h.bg({ type: 'getRuleHistory', ruleId: 'hist' });
+        expect(versions).toHaveLength(1);
+        expect(versions[0].rule.response.body).toEqual({ from: 'hist' });
+
+        const page = await h.openPage();
+        await waitFor(async () => (await pageFetch(page, '/api/b3-hist')).body.from === 'edited', { label: 'edited mock' });
+
+        const restored = await h.bg({ type: 'restoreRuleVersion', ruleId: 'hist', savedAt: versions[0].savedAt });
+        expect(restored.success).toBe(true);
+        await waitFor(async () => (await pageFetch(page, '/api/b3-hist')).body.from === 'hist', { label: 'restored mock' });
+        const after = (await h.bg({ type: 'getRuleHistory', ruleId: 'hist' })).versions;
+        expect(after.map((v) => v.rule.response.body.from)).toEqual(['edited', 'hist']);
+        await page.close();
+    });
+
+    test('PER-65: resetAll clears the history', async () => {
+        await h.saveRule(mock('gone', '*/api/b3-gone*'));
+        await h.saveRule(mock('gone', '*/api/b3-gone-2*'));
+        expect((await h.bg({ type: 'getRuleHistory', ruleId: 'gone' })).versions).toHaveLength(1);
+        await h.bg({ type: 'resetAll' });
+        expect((await h.bg({ type: 'getRuleHistory', ruleId: 'gone' })).versions).toEqual([]);
+        expect(await h.extensionEval(() => chrome.storage.local.get('spliceTapRuleHistory'))).toEqual({});
+    });
 });

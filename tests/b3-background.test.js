@@ -488,3 +488,258 @@ describe('B3-GROUPS: dnr.isRuleEffective', () => {
         expect(isRuleEffective(rule, groups)).toBe(expected);
     });
 });
+
+// ---- PER-65: edit history -------------------------------------------------------
+
+const HISTORY = 'spliceTapRuleHistory';
+const DELETED = 'spliceTapRuleHistoryDeleted';
+const versionsOf = async (send, ruleId) => (await send({ type: 'getRuleHistory', ruleId })).versions;
+
+describe('PER-65: what gets recorded', () => {
+    test('saveRule that changes a rule pushes the previous stored copy, newest first', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapRules: [mockRule('a', { lastModified: '2026-01-01T00:00:00.000Z', hitCount: 4 })] }
+        });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Second' }) });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Third' }) });
+
+        const versions = await versionsOf(send, 'a');
+        expect(versions.map((v) => v.rule.name)).toEqual(['Second', 'Rule a']);
+        expect(versions[1].savedAt).toBe('2026-01-01T00:00:00.000Z');
+        expect(versions[0].savedAt).toBe(mock.raw[HISTORY].a[0].savedAt);
+        expect(Date.parse(versions[0].savedAt)).toBeGreaterThan(Date.parse(versions[1].savedAt));
+        // Runtime-only fields are not kept in a version.
+        expect(versions[1].rule.hitCount).toBeUndefined();
+        expect(mock.raw.spliceTapRules[0].name).toBe('Third');
+    });
+
+    test('a new rule has no history', async () => {
+        const { mock, send } = await setup();
+        await send({ type: 'saveRule', rule: mockRule('n') });
+        expect(await versionsOf(send, 'n')).toEqual([]);
+        expect(mock.raw[HISTORY]).toBeUndefined();
+    });
+
+    test('an enable/disable-only change is not recorded — by saveRule, toggleRule or setRules', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a'), mockRule('b')] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { enabled: false }) });
+        await send({ type: 'toggleRule', ruleId: 'a', enabled: true });
+        const { rules } = await send({ type: 'getRules' });
+        await send({ type: 'setRules', rules: rules.map((r) => ({ ...r, enabled: false })) });
+
+        expect(await versionsOf(send, 'a')).toEqual([]);
+        expect(await versionsOf(send, 'b')).toEqual([]);
+        expect(mock.raw[HISTORY]).toBeUndefined();
+    });
+
+    test('runtime-only fields and a reorder are not changes', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a'), mockRule('b')] } });
+        const { rules } = await send({ type: 'getRules' });
+        const touched = rules.map((r) => ({ ...r, hitCount: 9, testStatus: 'passed', lastModified: 'x', created: 'y' }));
+        await send({ type: 'setRules', rules: touched.reverse() });
+        await send({ type: 'saveRule', rule: { ...mockRule('a'), hitCount: 3, testStatus: 'failed' } });
+
+        expect(mock.raw[HISTORY]).toBeUndefined();
+    });
+
+    test('a content change together with enabled is recorded', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { enabled: false, match: { url: '*/api/z*', method: 'GET' } }) });
+        expect((await versionsOf(send, 'a')).map((v) => v.rule.match.url)).toEqual(['*/api/a*']);
+    });
+
+    test('setRules records the rules it changes', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [mockRule('a'), mockRule('b')] } });
+        const { rules } = await send({ type: 'getRules' });
+        await send({ type: 'setRules', rules: [rules[0], { ...rules[1], name: 'Imported b' }] });
+
+        expect(await versionsOf(send, 'a')).toEqual([]);
+        expect((await versionsOf(send, 'b')).map((v) => v.rule.name)).toEqual(['Rule b']);
+    });
+
+    test('moving a rule between groups, or deleting its group, is not an edit', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapGroups: [group('g')], spliceTapRules: [mockRule('a', { groupId: 'g' })] }
+        });
+        await send({ type: 'setRuleGroup', ruleId: 'a', groupId: null });
+        await send({ type: 'setRuleGroup', ruleId: 'a', groupId: 'g' });
+        await send({ type: 'deleteGroup', groupId: 'g' });
+        expect(mock.raw[HISTORY]).toBeUndefined();
+    });
+
+    test('concurrent saves are each recorded (one mutation chain)', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [mockRule('a'), mockRule('b')] } });
+        await Promise.all([
+            send({ type: 'saveRule', rule: mockRule('a', { name: 'A2' }) }),
+            send({ type: 'saveRule', rule: mockRule('b', { name: 'B2' }) }),
+            send({ type: 'saveRule', rule: mockRule('a', { name: 'A3' }) })
+        ]);
+        expect((await versionsOf(send, 'a')).map((v) => v.rule.name)).toEqual(['A2', 'Rule a']);
+        expect((await versionsOf(send, 'b')).map((v) => v.rule.name)).toEqual(['Rule b']);
+    });
+});
+
+describe('PER-65: limits', () => {
+    test('at most 5 versions per rule, oldest dropped', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [mockRule('a', { name: 'v0' })] } });
+        for (let i = 1; i <= 7; i++) await send({ type: 'saveRule', rule: mockRule('a', { name: `v${i}` }) });
+        expect((await versionsOf(send, 'a')).map((v) => v.rule.name)).toEqual(['v6', 'v5', 'v4', 'v3', 'v2']);
+    });
+
+    test('about 500 KB in all: the oldest versions across rules go first', async () => {
+        const big = (id, n) => mockRule(id, {
+            name: `${id}${n}`,
+            response: { statusCode: 200, statusText: 'OK', headers: {}, body: { blob: 'x'.repeat(150 * 1024) }, delay: 0, mode: 'static' }
+        });
+        const { mock, send } = await setup({
+            initial: {
+                spliceTapRules: [
+                    { ...big('a', 0), lastModified: '2026-01-01T00:00:00.000Z' },
+                    { ...big('b', 0), lastModified: '2026-01-02T00:00:00.000Z' },
+                    { ...big('c', 0), lastModified: '2026-01-03T00:00:00.000Z' },
+                    { ...big('d', 0), lastModified: '2026-01-04T00:00:00.000Z' }
+                ]
+            }
+        });
+        for (const id of ['a', 'b', 'c', 'd']) await send({ type: 'saveRule', rule: big(id, 1) });
+
+        const size = Buffer.byteLength(JSON.stringify(mock.raw[HISTORY]));
+        expect(size).toBeLessThanOrEqual(512000);
+        expect(await versionsOf(send, 'a')).toEqual([]);
+        for (const id of ['b', 'c', 'd']) expect((await versionsOf(send, id)).map((v) => v.rule.name)).toEqual([`${id}0`]);
+    });
+});
+
+describe('PER-65: deleted rules, Undo and resetAll', () => {
+    test('a deleted rule keeps its history; Undo (re-saving it) ends the grace', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        const stored = (await send({ type: 'getRules' })).rules[0];
+
+        await send({ type: 'deleteRule', ruleId: 'a' });
+        expect((await versionsOf(send, 'a')).map((v) => v.rule.name)).toEqual(['Rule a']);
+        expect(mock.raw[DELETED].a).toEqual(expect.any(Number));
+
+        await send({ type: 'saveRule', rule: stored });
+        expect(mock.raw[DELETED].a).toBeUndefined();
+        expect((await versionsOf(send, 'a')).map((v) => v.rule.name)).toEqual(['Rule a']);
+    });
+
+    test('24 hours after a delete the history is gone', async () => {
+        const old = Date.now() - 24 * 60 * 60 * 1000 - 1000;
+        const { mock, send } = await setup({
+            initial: {
+                spliceTapRules: [mockRule('live')],
+                [HISTORY]: { gone: [{ savedAt: '2026-01-01T00:00:00.000Z', rule: mockRule('gone') }] },
+                [DELETED]: { gone: old }
+            }
+        });
+        expect(await versionsOf(send, 'gone')).toEqual([]);
+        // The next write drops it from storage.
+        await send({ type: 'saveRule', rule: mockRule('live', { name: 'Edited' }) });
+        expect(mock.raw[HISTORY].gone).toBeUndefined();
+        expect(mock.raw[DELETED].gone).toBeUndefined();
+    });
+
+    test('clearRules starts every rule\'s grace', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        await send({ type: 'clearRules' });
+        expect(mock.raw[DELETED].a).toEqual(expect.any(Number));
+        expect(await versionsOf(send, 'a')).toHaveLength(1);
+    });
+
+    test('resetAll clears it', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        await send({ type: 'deleteRule', ruleId: 'a' });
+        await send({ type: 'resetAll' });
+        expect(mock.raw[HISTORY]).toBeUndefined();
+        expect(mock.raw[DELETED]).toBeUndefined();
+        expect(await versionsOf(send, 'a')).toEqual([]);
+    });
+});
+
+describe('PER-65: restoreRuleVersion', () => {
+    test('saves the version as the current state and pushes the current one first', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapGroups: [group('g')], spliceTapRules: [mockRule('a', { lastModified: '2026-02-01T00:00:00.000Z' })] }
+        });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited', match: { url: '*/api/edited*', method: 'GET' } }) });
+        await send({ type: 'toggleRule', ruleId: 'a', enabled: false });
+        await send({ type: 'setRuleGroup', ruleId: 'a', groupId: 'g' });
+
+        const res = await send({ type: 'restoreRuleVersion', ruleId: 'a', savedAt: '2026-02-01T00:00:00.000Z' });
+        expect(res.success).toBe(true);
+        expect(res.rule).toMatchObject({ id: 'a', name: 'Rule a', match: { url: '*/api/a*' } });
+        // On/off and the group are not versioned: they stay as they are now.
+        expect(res.rule.enabled).toBe(false);
+        expect(res.rule.groupId).toBe('g');
+        expect(mock.raw.spliceTapRules[0]).toMatchObject({ name: 'Rule a', enabled: false, groupId: 'g' });
+
+        const versions = await versionsOf(send, 'a');
+        expect(versions.map((v) => v.rule.name)).toEqual(['Edited', 'Rule a']);
+    });
+
+    test('goes through the same validation as saveRule', async () => {
+        const { mock, send } = await setup({
+            initial: {
+                spliceTapRules: [mockRule('a')],
+                [HISTORY]: { a: [{ savedAt: '2026-01-01T00:00:00.000Z', rule: mockRule('a', { name: 'x'.repeat(120) }) }] }
+            }
+        });
+        const res = await send({ type: 'restoreRuleVersion', ruleId: 'a', savedAt: '2026-01-01T00:00:00.000Z' });
+        expect(res.success).toBe(false);
+        expect(res.error).toMatch(/cannot be restored: .*100 characters/);
+        expect(mock.raw.spliceTapRules[0].name).toBe('Rule a');
+    });
+
+    test('an unknown version or rule is refused', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        expect(await send({ type: 'restoreRuleVersion', ruleId: 'a', savedAt: '2020-01-01T00:00:00.000Z' }))
+            .toMatchObject({ success: false, error: 'That version is no longer kept' });
+        expect((await send({ type: 'restoreRuleVersion', ruleId: 'a' })).success).toBe(false);
+        expect((await send({ type: 'getRuleHistory' })).success).toBe(false);
+    });
+
+    test('re-creates a rule deleted within 24 hours', async () => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a', { lastModified: '2026-03-01T00:00:00.000Z' })] } });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        await send({ type: 'deleteRule', ruleId: 'a' });
+
+        const res = await send({ type: 'restoreRuleVersion', ruleId: 'a', savedAt: '2026-03-01T00:00:00.000Z' });
+        expect(res.success).toBe(true);
+        expect(mock.raw.spliceTapRules.map((r) => r.name)).toEqual(['Rule a']);
+        expect(mock.raw[DELETED].a).toBeUndefined();
+        expect(await interceptorIds(send)).toEqual(['a']);
+    });
+
+    test('a restored network rule keeps its DNR id and is applied', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapRules: [headersRule('h', { dnrRuleId: 41, lastModified: '2026-04-01T00:00:00.000Z' })] }
+        });
+        await send({ type: 'saveRule', rule: headersRule('h', { dnrRuleId: 41, match: { url: '*/other*', method: '*' } }) });
+        await send({ type: 'restoreRuleVersion', ruleId: 'h', savedAt: '2026-04-01T00:00:00.000Z' });
+        const dnr = mock.getDynamicRules();
+        expect(dnr.map((r) => r.id)).toEqual([41]);
+        expect(JSON.stringify(dnr[0].condition)).toMatch(/echo/);
+    });
+});
+
+describe('PER-65: history messages are for extension pages only', () => {
+    test.each([
+        ['getRuleHistory', { ruleId: 'a' }],
+        ['restoreRuleVersion', { ruleId: 'a', savedAt: '2026-01-01T00:00:00.000Z' }]
+    ])('%s is refused from a content script', async (type, body) => {
+        const { mock, send } = await setup({
+            initial: {
+                spliceTapRules: [mockRule('a', { name: 'Now' })],
+                [HISTORY]: { a: [{ savedAt: '2026-01-01T00:00:00.000Z', rule: mockRule('a') }] }
+            }
+        });
+        const res = await send({ type, ...body }, contentScript(0));
+        expect(res).toMatchObject({ success: false, error: 'This request is not available to web pages' });
+        expect(res.versions).toBeUndefined();
+        expect(mock.raw.spliceTapRules[0].name).toBe('Now');
+    });
+});
