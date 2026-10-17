@@ -90,6 +90,12 @@ async function click(page, id) {
  * user's change fires); text fields are cleared and then typed into.
  */
 async function fill(page, id, value) {
+    // PER-64: a header/query list is rows; its JSON text is behind the "JSON"
+    // toggle, so filling the text means switching to that view first.
+    await inShadow(page, (root, elId) => {
+        const el = root.getElementById(elId);
+        if (el && el.hasAttribute('data-kv-json') && el.hidden) root.getElementById(elId + 'Json').click();
+    }, id);
     const kind = await inShadow(page, (root, elId, v) => {
         const el = root.getElementById(elId);
         if (!el) return 'missing';
