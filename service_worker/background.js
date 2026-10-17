@@ -52,7 +52,9 @@ const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'reques
 // getRules, logInterceptionBatch, logCapture; logInterception is its older
 // single-entry form) and the in-page editor (rule-editor.js via overlay.js:
 // getRules, saveRule; B2-F10: explainMatch). Everything else is for extension
-// pages only.
+// pages only — including B3-GROUPS' saveGroup/deleteGroup/toggleGroup/
+// setRuleGroup and PER-65's getRuleHistory/restoreRuleVersion, which are
+// deliberately absent here (tests/b3-background.test.js).
 const CONTENT_SCRIPT_MESSAGES = new Set([
     'getRules', 'saveRule', 'logInterception', 'logInterceptionBatch', 'logCapture', 'explainMatch',
     'saveEditorDraft', 'getEditorDraft', 'clearEditorDraft' // PER-63
