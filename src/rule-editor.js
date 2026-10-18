@@ -127,6 +127,135 @@
         return out;
     }
 
+    // PER-64: the five header/query lists that are edited as rows (name, value)
+    // with a JSON view behind a toggle. `kind` is the shape the rule stores:
+    //   map   { name: value }                 mock response headers, match.headers
+    //   ops   [{op, name, value?}]            headers-rule request / response ops
+    //   pairs [{key, value}]                  query params to add
+    //   keys  [name]                          query params to remove
+    // The JSON textarea keeps the id the field always had (tmHdrRes ...); the
+    // rows, the toggle ("<id>Json") and the add button ("<id>Add") hang off it.
+    const KV_FIELDS = {
+        tmResHeaders: {
+            kind: 'map', types: 'mock', title: 'Response Headers', noun: 'Header', add: 'Add header',
+            where: 'Response headers', placeholder: '{"Content-Type": "application/json"}'
+        },
+        tmMatchHeaders: {
+            kind: 'map', types: 'mock block delay requestBody', title: 'Match Request Headers (optional)',
+            noun: 'Match header', add: 'Add header', where: 'Match request headers',
+            placeholder: '{"x-api-key": "abc"}',
+            hint: 'The request must carry each header, with a value that contains the text given.'
+        },
+        tmHdrReq: {
+            kind: 'ops', types: 'headers', title: 'Request Headers', noun: 'Request header', add: 'Add header',
+            ops: ['set', 'remove'],
+            placeholder: '[{"op":"set","name":"User-Agent","value":"MyAgent/1.0"}]',
+            hint: 'Choose set or remove. (Append is for response headers only.)'
+        },
+        tmHdrRes: {
+            kind: 'ops', types: 'headers', title: 'Response Headers', noun: 'Response header', add: 'Add header',
+            ops: ['set', 'remove', 'append'],
+            placeholder: '[{"op":"set","name":"Access-Control-Allow-Origin","value":"*"}]',
+            hint: 'Set replaces any value the server sent, append adds yours next to it (for Set-Cookie, say), and remove drops the header.'
+        },
+        tmQpAdd: {
+            kind: 'pairs', types: 'queryparams', title: 'Add Query Params', noun: 'Parameter', add: 'Add parameter',
+            placeholder: '[{"key":"debug","value":"1"}]'
+        },
+        tmQpRemove: {
+            kind: 'keys', types: 'queryparams', title: 'Remove Query Params', noun: 'Removed parameter',
+            add: 'Add parameter', placeholder: '["token", "session_id"]'
+        }
+    };
+
+    const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+    /**
+     * PER-64: can the rows show this value? A list of ops with an op the
+     * select does not offer, or an entry that is not an object, is something
+     * only the JSON view can hold without changing it.
+     * @returns {string|null} why not, or null when it can be shown
+     */
+    function kvUnrepresentable(key, value) {
+        const cfg = KV_FIELDS[key];
+        if (cfg.kind === 'map') return isPlainObj(value) ? null : 'it must be an object like {"Name": "value"}';
+        if (!Array.isArray(value)) return 'it must be a list';
+        if (cfg.kind === 'keys') {
+            return value.every((v) => typeof v === 'string') ? null : 'every item must be a name in quotes';
+        }
+        if (!value.every(isPlainObj)) return 'every item must be an object';
+        if (cfg.kind === 'ops' && !value.every((o) => cfg.ops.includes(o.op))) {
+            return `every "op" must be ${cfg.ops.slice(0, -1).map((o) => `"${o}"`).join(', ')} or "${cfg.ops[cfg.ops.length - 1]}"`;
+        }
+        return null;
+    }
+
+    /**
+     * PER-61: does a URL pattern answer every request on a site? True for `*`,
+     * `*<host>*`, `*<host>/*` and `<scheme>://<host>/*`: a mock or block rule
+     * with one of these takes over the whole site, which is almost never meant.
+     * A bare word between asterisks (`*login*`) is a path fragment, not a host,
+     * so a host here has a dot, a port or is localhost.
+     * @returns {{host: string|null}|null} null when the pattern is narrower;
+     *          host null means every site.
+     */
+    function wholeSiteScope(pattern) {
+        const p = String(pattern === undefined || pattern === null ? '' : pattern).trim();
+        if (p === '*') return { host: null };
+        const hostLike = (h) => /^[a-z0-9.-]+(:\d+)?$/i.test(h) && (/\./.test(h) || /^localhost(:\d+)?$/i.test(h) || /:\d+$/.test(h));
+        let m = /^\*([^*/\s?#]+)\*$/.exec(p) || /^\*([^*/\s?#]+)\/\*$/.exec(p);
+        if (m && hostLike(m[1])) return { host: m[1] };
+        m = /^(?:[a-z][a-z0-9+.-]*|\*):\/\/((?:\*\.)?[a-z0-9.-]+(?::\d+)?)\/\*$/i.exec(p);
+        if (m) return { host: m[1] };
+        return null;
+    }
+
+    // PER-65: what differs between a stored version and the rule now, as the
+    // names of the parts of a rule a person would recognise. Runtime-only
+    // fields (hit counts, test status, timestamps) are not parts of the rule.
+    const at = (r, ...path) => path.reduce((v, k) => (v !== undefined && v !== null ? v[k] : undefined), r);
+    const DIFF_AREAS = [
+        ['name', (r) => r.name], ['type', (r) => r.type], ['on/off state', (r) => r.enabled !== false],
+        ['group', (r) => r.groupId],
+        ['method', (r) => at(r, 'match', 'method')], ['URL pattern', (r) => at(r, 'match', 'url')],
+        ['sites', (r) => at(r, 'match', 'pageDomains')], ['header conditions', (r) => at(r, 'match', 'headers')],
+        ['GraphQL condition', (r) => at(r, 'match', 'graphql')], ['resource types', (r) => at(r, 'match', 'resourceTypes')],
+        ['payload filter', (r) => at(r, 'match', 'payload')], ['call filter', (r) => at(r, 'match', 'callFilter')],
+        ['applies to', (r) => r.appliesTo],
+        ['status code', (r) => at(r, 'response', 'statusCode')], ['response mode', (r) => at(r, 'response', 'mode')],
+        ['response headers', (r) => at(r, 'response', 'headers')], ['response body', (r) => at(r, 'response', 'body')],
+        ['response patch', (r) => at(r, 'response', 'patch')], ['status override', (r) => at(r, 'response', 'patchStatus')],
+        ['response code', (r) => at(r, 'response', 'code')], ['response delay', (r) => at(r, 'response', 'delay')],
+        ['delay', (r) => r.delayMs], ['redirect destination', (r) => at(r, 'redirect', 'destination')],
+        ['header changes', (r) => r.headersMod], ['query parameters', (r) => r.queryParams],
+        ['request body', (r) => r.requestBody]
+    ];
+
+    function stable(v) {
+        if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+        if (isPlainObj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+        return v === undefined ? 'undefined' : JSON.stringify(v);
+    }
+
+    /**
+     * @param {object} version a stored earlier copy of the rule
+     * @param {object} current the rule as it is saved now
+     * @returns {string[]} the names of the parts that differ, in form order
+     */
+    function diffAreas(version, current) {
+        const a = version || {};
+        const b = current || {};
+        return DIFF_AREAS.filter(([, get]) => stable(get(a)) !== stable(get(b))).map(([label]) => label);
+    }
+
+    /** One line for the Versions list. */
+    function describeVersionDiff(version, current) {
+        const areas = diffAreas(version, current);
+        if (!areas.length) return 'Same as the current version';
+        const shown = areas.slice(0, 3).join(', ');
+        return `Differs: ${shown}${areas.length > 3 ? ` and ${areas.length - 3} more` : ''}`;
+    }
+
     // CQ-10: limits come from the one shared definition (src/common.js).
     const FALLBACK_LIMITS = {
         STATUS_MIN: 200, STATUS_MAX: 599,
@@ -138,7 +267,12 @@
         PAYLOAD_PATH_MAX: 200,
         PAYLOAD_VALUE_MAX: 1000,
         CALL_FILTER_N_MIN: 1,
-        CALL_FILTER_N_MAX: 1000
+        CALL_FILTER_N_MAX: 1000,
+        // B3-GROUPS / PER-65: the same numbers src/common.js carries
+        GROUP_NAME_MAX: 60,
+        GROUP_ID_MAX: 64,
+        HISTORY_PER_RULE: 5,
+        HISTORY_BYTES_MAX: 512000
     };
 
     function L() {
@@ -172,17 +306,42 @@
         const m = String(message || '');
         const type = (rule && rule.type) || 'mock';
 
+        // PER-64: a message about one entry of a list is tied to that entry's
+        // row ("tmHdrRes_2" is row 2 of the response headers), numbered the way
+        // the schema counts them. The editor maps it onto the screen row.
+        const rowOf = (key, list, test) => {
+            const i = Array.isArray(list) ? list.findIndex(test) : -1;
+            return i >= 0 ? `${key}_${i + 1}` : key;
+        };
+
         const forbidden = /^Header "(.+)" cannot be modified/.exec(m);
         if (forbidden) {
             const name = forbidden[1].toLowerCase();
-            const inList = (list) => Array.isArray(list)
-                && list.some((op) => op && typeof op.name === 'string' && op.name.toLowerCase() === name);
+            const named = (op) => op && typeof op.name === 'string' && op.name.toLowerCase() === name;
+            const inList = (list) => Array.isArray(list) && list.some(named);
             const hm = (rule && rule.headersMod) || {};
-            return !inList(hm.request) && inList(hm.response) ? 'tmHdrRes' : 'tmHdrReq';
+            return !inList(hm.request) && inList(hm.response)
+                ? rowOf('tmHdrRes', hm.response, named)
+                : rowOf('tmHdrReq', hm.request, named);
         }
+        // A header map names the header it is about in quotes (or says the name is missing).
+        const mapRow = (key, map) => {
+            if (!isPlainObj(map)) return key;
+            const names = Object.keys(map);
+            const i = names.findIndex((k) => (k === '' ? /header name is required/.test(m) : m.includes(`"${k}"`)));
+            return i >= 0 ? `${key}_${i + 1}` : key;
+        };
+        const numbered = /^(Request|Response) header #(\d+)/.exec(m);
+        if (numbered) return `${numbered[1] === 'Request' ? 'tmHdrReq' : 'tmHdrRes'}_${numbered[2]}`;
+        const addedParam = /^Added parameter #(\d+)/.exec(m);
+        if (addedParam) return `tmQpAdd_${addedParam[1]}`;
+        if (/^Response headers/i.test(m)) return mapRow('tmResHeaders', rule && rule.response && rule.response.headers);
+        if (/^Match request headers/i.test(m)) return mapRow('tmMatchHeaders', rule && rule.match && rule.match.headers);
 
         if (/^Rule name/i.test(m)) return 'tmName';
         if (/^Unknown rule type/i.test(m)) return 'tmType';
+        // B3-GROUPS: every message about a rule's groupId opens "Group id".
+        if (/^Group id/i.test(m)) return 'tmGroup';
         // B2-F7 / F8 / F9 / PER-66: the schema opens each of these messages with
         // the name of the field it is about ("Page domains…", "Resource types…").
         if (/^Page domains/i.test(m)) return 'tmPageDomains';
@@ -207,7 +366,6 @@
         if (/URL pattern/i.test(m)) return 'tmUrl';
         if (/GraphQL operation matching requires method|^HTTP method/i.test(m)) return 'tmMethod';
         if (/GraphQL condition/i.test(m)) return 'tmGraphql';
-        if (/^Match request headers/i.test(m)) return 'tmMatchHeaders';
         // F3: every request-body message opens "Request body", then names the
         // part: "mode", "(static)" or "(patch)". A GET/HEAD refusal opens
         // "HTTP method" and is caught above.
@@ -221,7 +379,6 @@
         if (/^Code response/i.test(m)) return 'tmCode';
         if (/^Response mode/i.test(m)) return 'tmMode';
         if (/status code/i.test(m)) return 'tmStatus';
-        if (/^Response headers/i.test(m)) return 'tmResHeaders';
         if (/^Delay must/i.test(m)) return type === 'delay' ? 'tmDelayMs' : 'tmDelay';
         if (/response patch/i.test(m)) return 'tmPatch';
         if (/^The response body/i.test(m)) return 'tmBody';
@@ -605,6 +762,35 @@
         .tm-more summary:focus-visible { outline: 2px solid #2f7dfa; outline-offset: 2px; }
         .tm-more[open] summary { margin-bottom: 8px; }
 
+        /* PER-64: header / query rows. A title line with the JSON toggle, then
+           one line per row that wraps on a narrow screen rather than scrolling
+           sideways. The inputs inherit the .tm-field control styles. */
+        .tm-kv-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .tm-kv-head .tm-check { min-height: 20px; font-size: 0.6875em; }
+        .tm-kv-rows { display: flex; flex-direction: column; gap: 6px; }
+        .tm-kv-rows[hidden], .tm-kv-add[hidden], .tm-field textarea[hidden] { display: none; }
+        .tm-kv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .tm-kv-row .tm-kv-name,
+        .tm-kv-row .tm-kv-value { flex: 1 1 8em; min-width: 0; width: auto; }
+        .tm-kv-row .tm-kv-op { flex: 0 0 6.5em; width: 6.5em; }
+        .tm-kv-row .tm-btn { flex: 0 0 auto; }
+        .tm-kv-row input:disabled { opacity: 0.55; }
+        .tm-kv-add { align-self: flex-start; margin-top: 2px; }
+
+        /* B3-GROUPS / PER-65 / PER-61: the group hint, the whole-site warning
+           (a .tm-note under the URL) and the Versions list. */
+        .tm-versions-list { list-style: none; display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+        .tm-versions-list li {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            padding: 6px 8px; border-radius: 8px;
+            border: 1px solid rgba(148, 163, 184, 0.12);
+        }
+        .tm-version-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 0.75em; line-height: 1.4; }
+        .tm-version-diff { color: #8b9ab3; overflow-wrap: anywhere; }
+        .tm-versions { margin-bottom: 12px; }
+        .tm-versions[hidden] { display: none; }
+        .tm-versions .tm-hint { display: block; margin-bottom: 8px; }
+
         /* PER-60: the captured-response panel's toggle is a text button, not a
            boxed one; the caret is CSS (decoration), the state is aria-expanded. */
         .tm-ref-toggle {
@@ -720,6 +906,8 @@
         .tm-light .tm-try-ok { color: #15803d; }
         .tm-light .tm-try-no { color: #b91c1c; }
         .tm-light .tm-more summary { color: #5d6a80; }
+        .tm-light .tm-version-diff { color: #5d6a80; }
+        .tm-light .tm-versions-list li { border-color: #e6ebf2; }
         .tm-light .tm-ref-toggle { color: #5d6a80; }
         .tm-light .tm-ref-toggle:hover { color: #101828; }
         .tm-light .tm-field [aria-invalid="true"] { border-color: #b91c1c !important; }
@@ -788,6 +976,30 @@
     `;
 
         return _stylesCache;
+    }
+
+    /**
+     * PER-64: one row-editor field. The rows are built by the controller; the
+     * JSON view is the textarea the field always had (same id), hidden until
+     * the toggle ("JSON") is ticked. `tm-field` + data-types so it shows with
+     * its rule type; the wrapper id is "<id>Field".
+     */
+    function kvMarkup(key) {
+        const cfg = KV_FIELDS[key];
+        const described = cfg.hint ? ` aria-describedby="${key}Hint"` : '';
+        const hint = cfg.hint ? `<span class="tm-hint" id="${key}Hint">${cfg.hint}</span>` : '';
+        return `
+              <div class="tm-field" id="${key}Field" data-types="${cfg.types}" data-kv="${key}" role="group" aria-labelledby="${key}Label"${described}>
+                <div class="tm-kv-head">
+                  <span class="tm-glabel" id="${key}Label">${cfg.title}</span>
+                  <label class="tm-check"><input type="checkbox" id="${key}Json" data-kv-toggle="${key}"> JSON</label>
+                </div>
+                <div class="tm-kv-rows" id="${key}Rows"></div>
+                <button type="button" class="tm-btn tm-btn-secondary tm-kv-add" id="${key}Add" aria-labelledby="${key}Add ${key}Label">${cfg.add}</button>
+                <textarea id="${key}" data-kv-json hidden rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" dir="ltr" aria-label="${cfg.title.replace(' (optional)', '')} as JSON" placeholder='${cfg.placeholder}'${described}></textarea>
+                ${hint}
+                <span class="tm-field-err" id="${key}Msg" role="alert" hidden></span>
+              </div>`;
     }
 
     function markup() {
@@ -906,7 +1118,17 @@
                   <label for="tmUrl">URL Pattern${REQ}</label>
                   <input type="text" id="tmUrl" placeholder="*/api/users*" aria-required="true" aria-describedby="tmUrlHint">
                   <span class="tm-hint" id="tmUrlHint">Use * for wildcards, or wrap in /.../ for regex.</span>
+                  <!-- PER-61: shown instead of saving a mock or block rule that answers a whole site. -->
+                  <div class="tm-note" id="tmWholeSite" role="alert" hidden></div>
                 </div>
+              </div>
+
+              <!-- B3-GROUPS: which group the rule belongs to. The options come
+                   from the background's list of groups (applySettings). -->
+              <div class="tm-field">
+                <label for="tmGroup">Group</label>
+                <select id="tmGroup" aria-describedby="tmGroupHint"><option value="">No group</option></select>
+                <span class="tm-hint" id="tmGroupHint">A group can be switched off to turn all its rules off at once. Groups are managed in the SpliceTap popup.</span>
               </div>
 
               <!-- B2-F7: limit the rule to requests made by certain sites. Any
@@ -946,10 +1168,7 @@
                 <input type="text" id="tmGraphql" placeholder="e.g. getUsers">
               </div>
 
-              <div class="tm-field" data-types="mock block delay requestBody">
-                <label for="tmMatchHeaders">Match Request Headers (JSON, optional)</label>
-                <textarea id="tmMatchHeaders" rows="2" placeholder='{"x-api-key": "abc"}'></textarea>
-              </div>
+              ${kvMarkup('tmMatchHeaders')}
 
               <!-- B2-F7: match on a value in the request's JSON body. In the
                    page only, so it is shown where a rule can be handled there
@@ -998,10 +1217,7 @@
                 <span class="tm-hint" id="tmCallHint">Counted per page, from when it loads; the count starts again when the page reloads or your rules change. Calls the rule skips go on to later rules.</span>
               </div>
 
-              <div class="tm-field" data-types="mock" id="tmResHeadersField">
-                <label for="tmResHeaders">Response Headers (JSON)</label>
-                <textarea id="tmResHeaders" rows="2">{"Content-Type": "application/json"}</textarea>
-              </div>
+              ${kvMarkup('tmResHeaders')}
 
               <!-- PER-60: the response a capture recorded, to copy from while
                    writing the body or patch. Read-only and collapsible; shown
@@ -1102,30 +1318,16 @@
               </div>
 
               <!-- headers -->
-              <div class="tm-field" data-types="headers">
-                <label for="tmHdrReq">Request Headers (JSON array of {op, name, value})</label>
-                <textarea id="tmHdrReq" rows="3" placeholder='[{"op":"set","name":"User-Agent","value":"MyAgent/1.0"}]' aria-describedby="tmHdrReqHint"></textarea>
-                <span class="tm-hint" id="tmHdrReqHint">op is set or remove. (append is for response headers only.)</span>
-              </div>
-              <div class="tm-field" data-types="headers">
-                <label for="tmHdrRes">Response Headers (JSON array of {op, name, value})</label>
-                <textarea id="tmHdrRes" rows="3" placeholder='[{"op":"set","name":"Access-Control-Allow-Origin","value":"*"}]' aria-describedby="tmHdrResHint"></textarea>
-                <span class="tm-hint" id="tmHdrResHint">op is set, remove or append. append adds your value next to any the server sent, instead of replacing them: <code>{"op":"append","name":"Set-Cookie","value":"a=1"}</code>.</span>
-              </div>
+              ${kvMarkup('tmHdrReq')}
+              ${kvMarkup('tmHdrRes')}
 
               <!-- queryparams -->
               <div class="tm-field" data-types="queryparams">
                 <label class="tm-check"><input type="checkbox" id="tmQpRemoveAll" aria-describedby="tmQpRemoveAllHint"> Remove all query parameters</label>
                 <span class="tm-hint" id="tmQpRemoveAllHint">Strips the whole query string from matching requests. Parameters added below are then the only ones sent.</span>
               </div>
-              <div class="tm-field" data-types="queryparams">
-                <label for="tmQpAdd">Add Query Params (JSON array of {key, value})</label>
-                <textarea id="tmQpAdd" rows="2" placeholder='[{"key":"debug","value":"1"}]'></textarea>
-              </div>
-              <div class="tm-field" data-types="queryparams">
-                <label for="tmQpRemove">Remove Query Params (comma-separated)</label>
-                <input type="text" id="tmQpRemove" placeholder="token, session_id">
-              </div>
+              ${kvMarkup('tmQpAdd')}
+              ${kvMarkup('tmQpRemove')}
 
               <!-- B2-F10 / PER-59: ask the background whether this rule, as the
                    form describes it now (saved or not), would handle a given
@@ -1168,6 +1370,16 @@
               <div class="tm-field">
                 <label class="tm-check"><input type="checkbox" id="tmEnabled" checked> Rule enabled</label>
               </div>
+
+              <!-- PER-65: earlier saved versions of this rule, in edit mode only.
+                   Read when the disclosure opens (the background keeps the last
+                   few); Restore saves one as the rule's current state. -->
+              <details class="tm-more tm-versions" id="tmVersions" hidden>
+                <summary id="tmVersionsSummary">Versions</summary>
+                <span class="tm-hint" id="tmVersionsHint">Earlier saved versions of this rule, newest first. Restore replaces what is in the form with that version and saves it; the current version is kept in this list.</span>
+                <ul class="tm-versions-list" id="tmVersionsList" aria-describedby="tmVersionsHint"></ul>
+                <p class="tm-hint" id="tmVersionsStatus" role="status" aria-live="polite"></p>
+              </details>
             </div>
 
             <div class="tm-foot">
@@ -1273,6 +1485,7 @@
 
         /** The form as plain data: each control's value by id, and the rule being edited. */
         function captureDraft() {
+            kvSyncJson(); // PER-64: lists shown as rows are kept as their JSON
             const values = {};
             shadow.querySelectorAll('input, select, textarea').forEach((el) => {
                 if (!el.id || DRAFT_SKIP.test(el.id)) return;
@@ -1361,6 +1574,9 @@
             // call filter's number only matters once a mode is chosen.
             $('tmAppliesAll').addEventListener('change', () => applyTypeVisibility());
             $('tmCallMode').addEventListener('change', () => applyTypeVisibility());
+            wireKv(); // PER-64
+            // PER-65: the history is read when the disclosure is opened.
+            $('tmVersions').addEventListener('toggle', () => { if ($('tmVersions') && $('tmVersions').open) loadVersions(); });
             $('tmHintClose').addEventListener('click', dismissHint);
             // PER-63: answer the offer of a kept draft.
             $('tmDraftRestore').addEventListener('click', () => { if (pendingDraft) restoreDraft(pendingDraft); });
@@ -1390,6 +1606,10 @@
             const onEdit = (e) => {
                 // B2-F10: what is typed into "Try a URL" is not part of the rule.
                 if (e.target && e.target.closest && e.target.closest('#tmTry')) return;
+                // PER-64: switching a list between rows and JSON changes the view, not the rule.
+                if (e.target && e.target.dataset && e.target.dataset.kvToggle !== undefined) return;
+                // PER-61: editing the pattern withdraws the whole-site warning.
+                if (e.target && e.target.id === 'tmUrl') clearWholeSite();
                 // PER-63: starting on something else answers the offer — "no" —
                 // and the first draft saved after this replaces the old one.
                 if (pendingDraft && !(e.target.closest && e.target.closest('#tmDraftBar'))) hideDraftOffer();
@@ -1442,6 +1662,13 @@
             set('tmGraphql', t.graphqlOperation);
             set('tmHdrReq', t.headersModRequest);
             set('tmHdrRes', t.headersModResponse);
+            // PER-64: the templates carry these as JSON text; show them as rows.
+            for (const key of ['tmHdrReq', 'tmHdrRes']) {
+                if ((key === 'tmHdrReq' ? t.headersModRequest : t.headersModResponse) !== undefined) {
+                    $(key + 'Json').checked = false;
+                    kvRestore(key);
+                }
+            }
 
             applyTypeVisibility();
             markDirty();
@@ -1619,6 +1846,16 @@
          * stands for it (and takes the focus).
          */
         function controlFor(id) {
+            // PER-64: a list, or one row of it ("tmHdrRes_2"): the JSON view when
+            // that is the live one, else the row's first control (the list's
+            // first, or its Add button, when no row is named).
+            const base = kvBaseOf(id);
+            if (base) {
+                if (kvMode(base) === 'json') return $(base);
+                const row = $(id);
+                if (row && row.classList.contains('tm-kv-row')) return row.querySelector('select, input');
+                return $(base + 'Rows').querySelector('select, input') || $(base + 'Add');
+            }
             const el = $(id);
             if (el && el.getAttribute('role') === 'group') return el.querySelector('input, select, textarea');
             return el;
@@ -1631,7 +1868,13 @@
                 const note = $('tmCodeOffNote');
                 if (note && !note.hidden) ids.push('tmCodeOffNote');
             }
-            if (FIELD_HINTS[id]) ids.push(FIELD_HINTS[id]);
+            if (id === 'tmUrl') {
+                const warn = $('tmWholeSite'); // PER-61
+                if (FIELD_HINTS.tmUrl) ids.push(FIELD_HINTS.tmUrl);
+                if (warn && !warn.hidden) ids.push('tmWholeSite');
+            } else if (FIELD_HINTS[id] || FIELD_HINTS[kvBaseOf(id)]) {
+                ids.push(FIELD_HINTS[id] || FIELD_HINTS[kvBaseOf(id)]);
+            }
             if (id === 'tmMethod' && $('tmType').value === 'requestBody') ids.push('tmReqModeHint');
             const err = $(id + 'Err');
             if (err) ids.push(err.id);
@@ -1640,6 +1883,10 @@
         }
 
         function clearFieldError(id) {
+            if (KV_FIELDS[id]) { // PER-64: one answer clears the whole list's errors
+                clearKvErrors(id);
+                return;
+            }
             const el = controlFor(id);
             if (!el) return;
             el.removeAttribute('aria-invalid');
@@ -1661,8 +1908,16 @@
                 err = document.createElement('span');
                 err.id = id + 'Err';
                 err.className = 'tm-field-err';
-                // A group is its own .tm-field; a lone control sits in one.
-                ($(id).closest('.tm-field') || $(id)).appendChild(err);
+                const base = kvBaseOf(id);
+                if (base) {
+                    // PER-64: beside the row it is about; at the end of the list otherwise.
+                    const row = kvMode(base) === 'rows' ? $(id) : null;
+                    if (row && row.classList.contains('tm-kv-row')) row.after(err);
+                    else $(base + 'Field').appendChild(err);
+                } else {
+                    // A group is its own .tm-field; a lone control sits in one.
+                    ($(id).closest('.tm-field') || $(id)).appendChild(err);
+                }
                 err.textContent = message;
             } else {
                 err.textContent += ' · ' + message;
@@ -1710,6 +1965,517 @@
             return parsed.value;
         }
 
+        // ---- key/value row editors (PER-64) ---------------------------------
+        // Each list in KV_FIELDS is shown as rows (name, value, Remove) with
+        // a "JSON" toggle for the same data as text. The checkbox is the one
+        // record of which view is live; the other is rebuilt from it when it
+        // is switched to. A blank row (nothing typed) is not part of the list.
+
+        const kvKeys = Object.keys(KV_FIELDS);
+        // The screen row of each entry the last collect() produced, so a message
+        // that counts entries ("Response header #2") lands on the right row even
+        // when blank rows were skipped.
+        const kvRowMap = {};
+
+        /** "tmHdrRes" and "tmHdrRes_2" both belong to the tmHdrRes list. */
+        function kvBaseOf(id) {
+            const base = String(id === undefined || id === null ? '' : id).replace(/_\d+$/, '');
+            return KV_FIELDS[base] ? base : null;
+        }
+
+        const kvMode = (key) => ($(key + 'Json') && $(key + 'Json').checked ? 'json' : 'rows');
+        const kvRowEls = (key) => Array.from($(key + 'Rows').children);
+        const kvEmptyValue = (key) => (KV_FIELDS[key].kind === 'map' ? {} : []);
+        const kvIsEmpty = (value) => (Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0);
+        const kvPretty = (value) => (kvIsEmpty(value) ? '' : JSON.stringify(value, null, 2));
+
+        function kvEntries(key, value) {
+            const cfg = KV_FIELDS[key];
+            if (cfg.kind === 'map') return Object.keys(value).map((name) => ({ name, value: value[name] }));
+            if (cfg.kind === 'keys') return value.map((name) => ({ name }));
+            if (cfg.kind === 'pairs') return value.map((p) => ({ name: p.key, value: p.value, extra: p }));
+            return value.map((o) => ({ op: o.op, name: o.name, value: o.value, extra: o }));
+        }
+
+        function kvMakeRow(key, entry) {
+            const cfg = KV_FIELDS[key];
+            const row = document.createElement('div');
+            row.className = 'tm-kv-row';
+            row.setAttribute('role', 'group');
+            row._raw = {};
+            // What an entry carries beyond what the row shows survives an edit.
+            const shown = cfg.kind === 'ops' ? ['op', 'name', 'value'] : ['key', 'value'];
+            row._extra = {};
+            if (entry.extra) for (const k of Object.keys(entry.extra)) if (!shown.includes(k)) row._extra[k] = entry.extra[k];
+
+            const control = (tag, field, className) => {
+                const el = document.createElement(tag);
+                el.className = className;
+                el.dataset.field = field;
+                el.dataset.group = key; // an edit answers the whole list's error (PER-77)
+                if (tag === 'input') {
+                    el.type = 'text';
+                    el.spellcheck = false;
+                    el.setAttribute('autocapitalize', 'off');
+                    el.autocomplete = 'off';
+                    el.dir = 'ltr';
+                    el.placeholder = field === 'name' ? 'Name' : 'Value';
+                }
+                return el;
+            };
+            // A value that is not text (a number a rule carried in) is shown as
+            // text and saved as it was until it is edited.
+            const fill = (el, field, v) => {
+                if (typeof v === 'string') el.value = v;
+                else if (v === undefined) el.value = '';
+                else {
+                    el.value = v === null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+                    row._raw[field] = { value: v, shown: el.value };
+                }
+            };
+
+            if (cfg.kind === 'ops') {
+                const op = control('select', 'op', 'tm-kv-op');
+                for (const o of cfg.ops) {
+                    const option = document.createElement('option');
+                    option.value = o;
+                    option.textContent = o;
+                    op.appendChild(option);
+                }
+                op.value = cfg.ops.includes(entry.op) ? entry.op : cfg.ops[0];
+                row.appendChild(op);
+            }
+            const name = control('input', 'name', 'tm-kv-name');
+            fill(name, 'name', entry.name);
+            row.appendChild(name);
+            if (cfg.kind !== 'keys') {
+                const value = control('input', 'value', 'tm-kv-value');
+                fill(value, 'value', entry.value);
+                row.appendChild(value);
+            }
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'tm-btn tm-btn-secondary tm-kv-remove';
+            remove.textContent = 'Remove';
+            row.appendChild(remove);
+            kvSyncOp(row);
+            return row;
+        }
+
+        /** A remove op has no value: its field is switched off, not hidden. */
+        function kvSyncOp(row) {
+            const op = row.querySelector('[data-field="op"]');
+            const value = row.querySelector('[data-field="value"]');
+            if (op && value) value.disabled = op.value === 'remove';
+        }
+
+        /** Row numbers, ids and labels: "Header 2 name", "Remove header 2". */
+        function kvRenumber(key) {
+            const cfg = KV_FIELDS[key];
+            kvRowEls(key).forEach((row, i) => {
+                const n = i + 1;
+                row.id = `${key}_${n}`;
+                row.setAttribute('aria-label', `${cfg.noun} ${n}`);
+                const label = (field, text) => {
+                    const el = row.querySelector(`[data-field="${field}"]`);
+                    if (el) el.setAttribute('aria-label', `${cfg.noun} ${n} ${text}`);
+                };
+                label('op', 'operation');
+                label('name', cfg.kind === 'pairs' || cfg.kind === 'keys' ? 'name' : 'name');
+                label('value', 'value');
+                row.querySelector('.tm-kv-remove').setAttribute('aria-label', `Remove ${cfg.noun.toLowerCase()} ${n}`);
+            });
+        }
+
+        function kvCell(row, field) {
+            const el = row.querySelector(`[data-field="${field}"]`);
+            if (!el) return undefined;
+            const raw = row._raw[field];
+            return raw && raw.shown === el.value ? raw.value : el.value;
+        }
+
+        /**
+         * The list as the rows describe it, in the shape the rule stores.
+         * @returns {{value: (object|Array), rowOf: number[]}} rowOf[i] is the
+         *          1-based screen row of the i-th entry
+         */
+        function kvRead(key, problems = []) {
+            const cfg = KV_FIELDS[key];
+            const out = cfg.kind === 'map' ? {} : [];
+            const rowOf = [];
+            const seen = new Map();
+            kvRowEls(key).forEach((row, i) => {
+                const shownName = row.querySelector('[data-field="name"]').value;
+                const valueEl = row.querySelector('[data-field="value"]');
+                if (shownName.trim() === '' && (!valueEl || valueEl.value === '')) return; // blank row
+                let name = kvCell(row, 'name');
+                if (typeof name === 'string') name = name.trim();
+                const value = kvCell(row, 'value');
+                if (cfg.kind === 'map') {
+                    const lower = String(name).toLowerCase();
+                    if (seen.has(lower)) {
+                        problems.push({
+                            fieldId: `${key}_${i + 1}`,
+                            message: `${cfg.where}: "${name}" is listed twice (row ${seen.get(lower)} and row ${i + 1}); header names are not case-sensitive`
+                        });
+                    } else {
+                        seen.set(lower, i + 1);
+                    }
+                    // defineProperty: a header called __proto__ is still just a key
+                    Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true });
+                } else if (cfg.kind === 'keys') {
+                    out.push(name);
+                } else if (cfg.kind === 'pairs') {
+                    out.push(Object.assign({ key: name, value }, row._extra));
+                } else {
+                    const op = row.querySelector('[data-field="op"]').value;
+                    const entry = { op, name };
+                    if (op !== 'remove') entry.value = value;
+                    out.push(Object.assign(entry, row._extra));
+                }
+                rowOf.push(i + 1);
+            });
+            return { value: out, rowOf };
+        }
+
+        /** The list for collect(): from the live view, JSON problems named on the field. */
+        function kvValue(key, fallback, problems, label) {
+            if (kvMode(key) === 'json') {
+                kvRowMap[key] = null;
+                return parseJson(key, label, fallback, problems);
+            }
+            const { value, rowOf } = kvRead(key, problems);
+            kvRowMap[key] = rowOf;
+            return value;
+        }
+
+        /** A schema message's entry number -> the row it is on, whatever blank rows came before. */
+        function screenField(id) {
+            const m = /^(.+)_(\d+)$/.exec(String(id || ''));
+            if (!m || !KV_FIELDS[m[1]] || !kvRowMap[m[1]]) return id;
+            const screen = kvRowMap[m[1]][Number(m[2]) - 1];
+            return screen ? `${m[1]}_${screen}` : m[1];
+        }
+
+        function kvApplyMode(key, mode) {
+            $(key + 'Json').checked = mode === 'json';
+            $(key + 'Rows').hidden = mode === 'json';
+            $(key + 'Add').hidden = mode === 'json';
+            $(key).hidden = mode !== 'json';
+        }
+
+        /** Show a stored value as rows; one the rows cannot hold stays as JSON. */
+        function kvLoad(key, value) {
+            const rows = $(key + 'Rows');
+            while (rows.firstChild) rows.removeChild(rows.firstChild);
+            clearKvErrors(key);
+            const v = value === undefined ? kvEmptyValue(key) : value;
+            if (kvUnrepresentable(key, v)) {
+                $(key).value = JSON.stringify(v, null, 2);
+                kvApplyMode(key, 'json');
+                return;
+            }
+            kvEntries(key, v).forEach((entry) => rows.appendChild(kvMakeRow(key, entry)));
+            if (!rows.firstChild) rows.appendChild(kvMakeRow(key, { name: '', value: '', op: KV_FIELDS[key].ops && KV_FIELDS[key].ops[0] }));
+            kvRenumber(key);
+            $(key).value = kvPretty(v);
+            kvApplyMode(key, 'rows');
+        }
+
+        /** The JSON view's text, made current from the rows (the rows stay the live view). */
+        function kvSyncJson() {
+            for (const key of kvKeys) {
+                if (kvMode(key) === 'rows') $(key).value = kvPretty(kvRead(key).value);
+            }
+        }
+
+        /** After a draft or template wrote text into the JSON views: show it as rows where it can be. */
+        function kvRestore(key) {
+            if (kvMode(key) === 'json') {
+                kvApplyMode(key, 'json');
+                return;
+            }
+            const text = $(key).value.trim();
+            let parsed = kvEmptyValue(key);
+            if (text) {
+                try {
+                    parsed = JSON.parse(text);
+                } catch (e) {
+                    kvApplyMode(key, 'json'); // not JSON: leave the text where it can be fixed
+                    return;
+                }
+            }
+            kvLoad(key, parsed);
+        }
+
+        function kvShowMessage(key, message) {
+            const msg = $(key + 'Msg');
+            msg.textContent = message;
+            msg.hidden = false;
+            const ta = $(key);
+            ta.setAttribute('aria-invalid', 'true');
+            ta.setAttribute('aria-describedby', [KV_FIELDS[key].hint ? key + 'Hint' : '', key + 'Msg'].filter(Boolean).join(' '));
+        }
+
+        /** Every error on a list (its rows, its JSON view, the switch message) is answered by touching it. */
+        function clearKvErrors(key) {
+            const field = $(key + 'Field');
+            if (!field) return;
+            field.querySelectorAll('.tm-field-err').forEach((el) => {
+                if (el.id === key + 'Msg') {
+                    el.hidden = true;
+                    el.textContent = '';
+                } else {
+                    el.remove();
+                }
+            });
+            field.querySelectorAll('[aria-invalid]').forEach((el) => {
+                el.removeAttribute('aria-invalid');
+                const kept = (el.getAttribute('aria-describedby') || '').split(' ').filter((t) => t && !/(Err|Msg)$/.test(t));
+                if (kept.length) el.setAttribute('aria-describedby', kept.join(' '));
+                else el.removeAttribute('aria-describedby');
+            });
+        }
+
+        function kvFocusRow(key, index) {
+            const rows = kvRowEls(key);
+            const row = rows[Math.min(index, rows.length - 1)];
+            const target = row ? row.querySelector('select, input') : $(key + 'Add');
+            if (target) target.focus();
+        }
+
+        function kvAdd(key) {
+            const cfg = KV_FIELDS[key];
+            $(key + 'Rows').appendChild(kvMakeRow(key, { name: '', value: '', op: cfg.ops && cfg.ops[0] }));
+            kvRenumber(key);
+            clearKvErrors(key);
+            markDirty();
+            disarmClose();
+            kvFocusRow(key, kvRowEls(key).length - 1);
+        }
+
+        function kvRemove(key, row) {
+            const index = kvRowEls(key).indexOf(row);
+            row.remove();
+            kvRenumber(key);
+            clearKvErrors(key);
+            markDirty();
+            disarmClose();
+            if (kvRowEls(key).length) kvFocusRow(key, index);
+            else $(key + 'Add').focus();
+        }
+
+        /** The JSON toggle. Switching back to rows is refused while the JSON cannot be read. */
+        function kvToggle(key) {
+            const box = $(key + 'Json');
+            clearKvErrors(key);
+            if (box.checked) {
+                $(key).value = kvPretty(kvRead(key).value);
+                kvApplyMode(key, 'json');
+                $(key).focus();
+                return;
+            }
+            const text = $(key).value.trim();
+            let parsed = kvEmptyValue(key);
+            if (text) {
+                try {
+                    parsed = JSON.parse(text);
+                } catch (e) {
+                    kvApplyMode(key, 'json');
+                    kvShowMessage(key, `Fix the JSON before switching back to rows: invalid JSON — ${e.message}`);
+                    $(key).focus();
+                    return;
+                }
+            }
+            const why = kvUnrepresentable(key, parsed);
+            if (why) {
+                kvApplyMode(key, 'json');
+                kvShowMessage(key, `The rows cannot show this JSON: ${why}.`);
+                $(key).focus();
+                return;
+            }
+            kvLoad(key, parsed);
+            kvFocusRow(key, 0);
+        }
+
+        function wireKv() {
+            for (const key of kvKeys) {
+                $(key + 'Add').addEventListener('click', () => kvAdd(key));
+                $(key + 'Json').addEventListener('change', () => kvToggle(key));
+                const rows = $(key + 'Rows');
+                rows.addEventListener('click', (e) => {
+                    const button = e.target.closest && e.target.closest('.tm-kv-remove');
+                    if (button) kvRemove(key, button.closest('.tm-kv-row'));
+                });
+                rows.addEventListener('change', (e) => {
+                    if (e.target.dataset && e.target.dataset.field === 'op') kvSyncOp(e.target.closest('.tm-kv-row'));
+                });
+            }
+        }
+
+        // ---- the group select (B3-GROUPS) -------------------------------------
+        // null until the background has answered; then the list it holds.
+        let knownGroups = null;
+
+        /**
+         * Fill the select. Until the list is known, a rule's own group stays
+         * selectable (as "Current group") so saving before the answer arrives
+         * does not drop it; once known, an id that is not in it is no group.
+         */
+        function renderGroups(selected) {
+            const select = $('tmGroup');
+            const wanted = selected === undefined ? select.value : selected;
+            while (select.firstChild) select.removeChild(select.firstChild);
+            const none = document.createElement('option');
+            none.value = '';
+            none.textContent = 'No group';
+            select.appendChild(none);
+            let found = false;
+            for (const g of knownGroups || []) {
+                const option = document.createElement('option');
+                option.value = g.id;
+                option.textContent = g.enabled === false ? `${g.name} (off)` : g.name;
+                select.appendChild(option);
+                if (g.id === wanted) found = true;
+            }
+            if (wanted && !found && knownGroups === null) {
+                const option = document.createElement('option');
+                option.value = wanted;
+                option.textContent = 'Current group';
+                select.appendChild(option);
+                found = true;
+            }
+            select.value = found ? wanted : '';
+        }
+
+        // ---- whole-site guard (PER-61) ----------------------------------------
+        let wholeSiteAsked = null; // the pattern the warning was shown for
+
+        function clearWholeSite() {
+            wholeSiteAsked = null;
+            const note = $('tmWholeSite');
+            if (!note) return;
+            note.hidden = true;
+            note.textContent = '';
+            linkDescriptions($('tmUrl'));
+        }
+
+        function warnWholeSite(scope, pattern) {
+            wholeSiteAsked = pattern;
+            const note = $('tmWholeSite');
+            note.textContent = `This rule answers every request on ${scope.host || 'every site'}. Narrow the URL pattern, or press Save again to keep it.`;
+            note.hidden = false;
+            linkDescriptions($('tmUrl'));
+            $('tmUrl').focus();
+        }
+
+        // ---- Versions (PER-65) --------------------------------------------------
+        let versionsSeq = 0;
+        let restoring = false;
+
+        const versionTime = (savedAt) => {
+            const d = new Date(savedAt);
+            return Number.isNaN(d.getTime()) ? String(savedAt) : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+        };
+
+        function resetVersions(rule) {
+            versionsSeq++;
+            const box = $('tmVersions');
+            box.hidden = !(rule && rule.id);
+            box.open = false;
+            const list = $('tmVersionsList');
+            while (list.firstChild) list.removeChild(list.firstChild);
+            $('tmVersionsStatus').textContent = '';
+        }
+
+        function renderVersions(versions, current) {
+            const list = $('tmVersionsList');
+            while (list.firstChild) list.removeChild(list.firstChild);
+            for (const v of versions) {
+                if (!v || !isPlainObj(v.rule)) continue;
+                const when = versionTime(v.savedAt);
+                const item = tryNode('li');
+                const text = tryNode('span', 'tm-version-text');
+                const time = tryNode('time', '', when);
+                time.setAttribute('datetime', String(v.savedAt));
+                text.appendChild(time);
+                text.appendChild(tryNode('span', 'tm-version-diff', describeVersionDiff(v.rule, current)));
+                item.appendChild(text);
+                const button = tryNode('button', 'tm-btn tm-btn-secondary', 'Restore');
+                button.type = 'button';
+                button.setAttribute('aria-label', `Restore the version from ${when}`);
+                button.addEventListener('click', () => restoreVersion(v.savedAt, button, when));
+                item.appendChild(button);
+                list.appendChild(item);
+            }
+            return list.children.length;
+        }
+
+        async function loadVersions(note) {
+            const rule = editingRule;
+            if (!rule || !rule.id) return;
+            const seq = ++versionsSeq;
+            const status = $('tmVersionsStatus');
+            status.textContent = 'Loading versions…';
+            let response;
+            try {
+                response = await send({ type: 'getRuleHistory', ruleId: rule.id });
+            } catch (e) {
+                response = { success: false, error: e.message };
+            }
+            if (!shadow || seq !== versionsSeq || editingRule !== rule) return; // closed, or a newer read supersedes this
+            if (!response || response.success === false || !Array.isArray(response.versions)) {
+                renderVersions([], rule);
+                status.textContent = 'Versions could not be loaded' + (response && response.error ? `: ${response.error}` : '.');
+                return;
+            }
+            const count = renderVersions(response.versions, rule);
+            status.textContent = note || (count
+                ? `${count} earlier ${count === 1 ? 'version' : 'versions'}.`
+                : 'No earlier versions yet. One is kept each time you change and save this rule.');
+        }
+
+        async function restoreVersion(savedAt, button, when) {
+            if (restoring || !editingRule) return;
+            const status = $('tmVersionsStatus');
+            if (formDirty && button.dataset.armed !== 'true') {
+                // The form has unsaved edits and a restore replaces them: ask once.
+                button.dataset.armed = 'true';
+                button.textContent = 'Discard my edits and restore';
+                status.textContent = 'Restoring replaces the changes you have made in the form. Press the button again to go ahead.';
+                return;
+            }
+            restoring = true;
+            button.disabled = true;
+            const rule = editingRule;
+            try {
+                const response = await send({ type: 'restoreRuleVersion', ruleId: rule.id, savedAt });
+                if (!response || !response.success || !isPlainObj(response.rule)) {
+                    throw new Error((response && response.error) || 'The background did not restore it.');
+                }
+                if (!shadow || editingRule !== rule) return;
+                // The returned rule is the rule now: the form is made from it and is clean.
+                editingRule = response.rule;
+                hideDraftOffer();
+                endDraft();
+                populate(response.rule);
+                formDirty = false;
+                closeArmed = false;
+                clearError();
+                clearWholeSite();
+                await loadVersions(`Restored the version from ${when}. The one it replaced is in the list.`);
+                const summary = $('tmVersionsSummary');
+                if (summary) summary.focus();
+            } catch (e) {
+                if (shadow) {
+                    status.textContent = `Could not restore that version: ${e.message}`;
+                    button.disabled = false;
+                }
+            } finally {
+                restoring = false;
+            }
+        }
+
         function populate(rule, prefillUrl) {
             const r = rule || {};
             const type = r.type || 'mock';
@@ -1742,9 +2508,10 @@
             $('tmDelay').value = res.delay || 0;
             $('tmMode').value = res.mode || 'static';
             $('tmGraphql').value = (match.graphql && match.graphql.operationName) || '';
-            $('tmMatchHeaders').value = (match.headers && Object.keys(match.headers).length)
-                ? JSON.stringify(match.headers, null, 2) : '';
-            $('tmResHeaders').value = JSON.stringify(res.headers || { 'Content-Type': 'application/json' }, null, 2);
+            // PER-64: the header lists are rows (or JSON, when the rows cannot hold them).
+            kvLoad('tmMatchHeaders', match.headers);
+            kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
+            renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
             $('tmBody').value = res.body === undefined
                 ? ''
                 : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body, null, 2));
@@ -1767,12 +2534,12 @@
             $('tmAppliesAll').checked = rule ? r.appliesTo === 'all' : true;
 
             const hm = r.headersMod || {};
-            $('tmHdrReq').value = hm.request && hm.request.length ? JSON.stringify(hm.request, null, 2) : '';
-            $('tmHdrRes').value = hm.response && hm.response.length ? JSON.stringify(hm.response, null, 2) : '';
+            kvLoad('tmHdrReq', hm.request);
+            kvLoad('tmHdrRes', hm.response);
 
             const qp = r.queryParams || {};
-            $('tmQpAdd').value = qp.add && qp.add.length ? JSON.stringify(qp.add, null, 2) : '';
-            $('tmQpRemove').value = (qp.remove || []).join(', ');
+            kvLoad('tmQpAdd', qp.add);
+            kvLoad('tmQpRemove', qp.remove);
             $('tmQpRemoveAll').checked = qp.removeAll === true; // B2-F9
 
             // B2-F10: a fresh "Try a URL" for every rule opened.
@@ -1808,6 +2575,9 @@
             rule.name = $('tmName').value.trim();
             rule.type = type;
             rule.enabled = $('tmEnabled').checked;
+            // B3-GROUPS: a group id, or none at all.
+            if ($('tmGroup').value) rule.groupId = $('tmGroup').value;
+            else delete rule.groupId;
             if (!rule.created) rule.created = new Date().toISOString();
             if (rule.hitCount === undefined) rule.hitCount = 0;
 
@@ -1824,7 +2594,7 @@
             delete match.callFilter;
 
             if (CONDITION_TYPES.includes(type)) {
-                const matchHeaders = parseJson('tmMatchHeaders', 'Match Request Headers', null, problems);
+                const matchHeaders = kvValue('tmMatchHeaders', null, problems, 'Match Request Headers');
                 if (matchHeaders && typeof matchHeaders === 'object' && Object.keys(matchHeaders).length) {
                     match.headers = matchHeaders;
                 }
@@ -1890,8 +2660,8 @@
                     // CQ-2: derived from the code, not hardcoded 'OK'.
                     statusText: (global.SpliceTapTemplates && global.SpliceTapTemplates.getStatusText(statusCode)) || '',
                     headers: mode === 'code'
-                        ? parseJson('tmResHeaders', 'Response Headers', {}, [])
-                        : parseJson('tmResHeaders', 'Response Headers', {}, problems),
+                        ? kvValue('tmResHeaders', {}, [], 'Response Headers')
+                        : kvValue('tmResHeaders', {}, problems, 'Response Headers'),
                     delay: delay || 0, // blank means no delay
                     mode
                 });
@@ -1935,13 +2705,13 @@
                 rule.redirect = { destination: $('tmRedirect').value.trim() };
             } else if (type === 'headers') {
                 rule.headersMod = {
-                    request: parseJson('tmHdrReq', 'Request Headers', [], problems),
-                    response: parseJson('tmHdrRes', 'Response Headers', [], problems)
+                    request: kvValue('tmHdrReq', [], problems, 'Request Headers'),
+                    response: kvValue('tmHdrRes', [], problems, 'Response Headers')
                 };
             } else if (type === 'queryparams') {
                 rule.queryParams = {
-                    add: parseJson('tmQpAdd', 'Add Query Params', [], problems),
-                    remove: $('tmQpRemove').value.split(',').map((s) => s.trim()).filter(Boolean)
+                    add: kvValue('tmQpAdd', [], problems, 'Add Query Params'),
+                    remove: kvValue('tmQpRemove', [], problems, 'Remove Query Params')
                 };
                 // B2-F9: written only when ticked, so a rule that does not use
                 // it stays what it was.
@@ -1997,7 +2767,17 @@
             if (schema) {
                 const verdict = schema.validateRule(rule);
                 if (!verdict.valid) {
-                    reportProblems(verdict.errors.map((message) => ({ message, fieldId: fieldForError(message, rule) })));
+                    reportProblems(verdict.errors.map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) })));
+                    return;
+                }
+            }
+
+            // PER-61: a mock or block rule on a pattern that answers a whole site
+            // is held back once, with a warning; the same pattern again is kept.
+            if (rule.type === 'mock' || rule.type === 'block') {
+                const scope = wholeSiteScope(rule.match && rule.match.url);
+                if (scope && wholeSiteAsked !== rule.match.url) {
+                    warnWholeSite(scope, rule.match.url);
                     return;
                 }
             }
@@ -2031,7 +2811,7 @@
                 // names the same things; tie each to its field where it can
                 // (it joins several with "; ").
                 const rejected = String(e.message).split('; ')
-                    .map((message) => ({ message, fieldId: fieldForError(message, rule) }));
+                    .map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) }));
                 reportProblems(rejected, 'Failed to save: ' + e.message);
                 setSaving(false);
             }
@@ -2233,6 +3013,11 @@
                 const state = await send({ type: 'getRules' });
                 settings = (state && state.settings) || null;
                 refreshCodeNote();
+                // B3-GROUPS: the groups the background holds (absent from an older one).
+                if (state && Array.isArray(state.groups)) {
+                    knownGroups = state.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string');
+                    if (shadow) renderGroups();
+                }
                 const theme = (state && state.settings && state.settings.theme) || 'auto';
                 const resolved = theme === 'auto'
                     ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -2299,6 +3084,7 @@
                     if (Array.from(el.options).some((o) => o.value === String(value))) el.value = String(value);
                 } else el.value = String(value);
             }
+            for (const key of kvKeys) kvRestore(key); // PER-64
             hideDraftOffer();
             applyTypeVisibility();
             clearError();
@@ -2371,6 +3157,9 @@
             ensureHost();
             editingRule = request.rule || null;
             settings = null; // re-read below; never show last open's answer
+            knownGroups = null;
+            clearWholeSite();
+            resetVersions(editingRule); // PER-65
             populate(editingRule, request.prefillUrl);
             setReference(request.referenceBody); // PER-60
             // A11Y-7: populate() fires input/change events as it fills the
@@ -2402,7 +3191,11 @@
             // Mark problems on their fields exactly as a failed save does
             // (aria-invalid, aria-describedby, focus on the first): a unit test
             // cannot make the trusted click that Save needs.
-            showProblems: (problems, summary) => reportProblems(problems, summary)
+            showProblems: (problems, summary) => reportProblems(problems, summary),
+            // Save without the trusted click the button needs, for the same reason
+            // (a unit test cannot make one). The controller lives in the host's
+            // closure; page script never holds it.
+            save: () => save()
         };
     }
 
@@ -2410,7 +3203,8 @@
     // helpers are pure; exported so they can be unit-tested without a browser.
     const api = {
         create, HOST_ID, fieldForError, parseWholeNumber, readBody,
-        parseDomains, resourceTypesApply, inPageFiltersApply, RESOURCE_TYPES
+        parseDomains, resourceTypesApply, inPageFiltersApply, RESOURCE_TYPES,
+        wholeSiteScope, describeVersionDiff, diffAreas, KV_FIELDS
     };
 
     if (typeof module !== 'undefined' && module.exports) {

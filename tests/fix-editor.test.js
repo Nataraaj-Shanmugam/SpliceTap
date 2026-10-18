@@ -67,13 +67,13 @@ describe('PER-77 fieldForError', () => {
         // PER-23 made GET valid for GraphQL (persisted queries), so PUT is the refused method.
         [mock({ match: { url: '*/a*', method: 'PUT', graphql: { operationName: 'op' } } }), 'tmMethod'],
         [mock({ match: { url: '*/a*', method: '*', graphql: { operationName: '' } } }), 'tmGraphql'],
-        [mock({ match: { url: '*/a*', method: '*', headers: { 'bad name': 'v' } } }), 'tmMatchHeaders'],
+        [mock({ match: { url: '*/a*', method: '*', headers: { 'bad name': 'v' } } }), 'tmMatchHeaders_1'],
         [mock({ response: { statusCode: 99, headers: {}, body: '', delay: 0, mode: 'static' } }), 'tmStatus'],
         [mock({ response: { statusCode: 150, headers: {}, body: '', delay: 0, mode: 'static' } }), 'tmStatus'],
-        [mock({ response: { statusCode: 200, headers: { 'X-Note': 'café ☕' }, body: '', delay: 0, mode: 'static' } }), 'tmResHeaders'],
+        [mock({ response: { statusCode: 200, headers: { 'X-Note': 'café ☕' }, body: '', delay: 0, mode: 'static' } }), 'tmResHeaders_1'],
         [mock({ response: { statusCode: 200, headers: {}, body: deep(70), delay: 0, mode: 'static' } }), 'tmBody'],
         [mock({ match: { url: '/api\\/x/i', method: '*' } }), 'tmUrl'],
-        [mock({ response: { statusCode: 200, headers: { 'bad name': 'v' }, body: '', delay: 0, mode: 'static' } }), 'tmResHeaders'],
+        [mock({ response: { statusCode: 200, headers: { 'bad name': 'v' }, body: '', delay: 0, mode: 'static' } }), 'tmResHeaders_1'],
         [mock({ response: { statusCode: 200, headers: {}, body: '', delay: 99999, mode: 'static' } }), 'tmDelay'],
         [mock({ response: { statusCode: 200, headers: {}, delay: 0, mode: 'patch', patch: [1] } }), 'tmPatch'],
         [{ name: 'd', type: 'delay', match: { url: '*/a*', method: '*' }, delayMs: 0 }, 'tmDelayMs'],
@@ -81,11 +81,11 @@ describe('PER-77 fieldForError', () => {
         [{ name: 'r', type: 'redirect', match: { url: '*/a*', method: '*' }, redirect: { destination: 'ftp://x' } }, 'tmRedirect'],
         // PER-22: $n needs a /regex/ pattern, so the pattern is the field at fault.
         [{ name: 'r', type: 'redirect', match: { url: '*/a/*', method: '*' }, redirect: { destination: 'http://localhost:3000/$1' } }, 'tmUrl'],
-        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A', value: '1' }, { op: 'set', name: 'x-a', value: '2' }], response: [] } }, 'tmHdrReq'],
-        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A' }], response: [] } }, 'tmHdrReq'],
-        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [], response: [{ op: 'set', name: 'X-A' }] } }, 'tmHdrRes'],
+        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A', value: '1' }, { op: 'set', name: 'x-a', value: '2' }], response: [] } }, 'tmHdrReq_2'],
+        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A' }], response: [] } }, 'tmHdrReq_1'],
+        [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [], response: [{ op: 'set', name: 'X-A' }] } }, 'tmHdrRes_1'],
         [{ name: 'h', type: 'headers', match: { url: '*/a*', method: '*' }, headersMod: { request: [], response: [] } }, 'tmHdrReq'],
-        [{ name: 'q', type: 'queryparams', match: { url: '*/a*', method: '*' }, queryParams: { add: [{ key: '', value: '1' }], remove: [] } }, 'tmQpAdd'],
+        [{ name: 'q', type: 'queryparams', match: { url: '*/a*', method: '*' }, queryParams: { add: [{ key: '', value: '1' }], remove: [] } }, 'tmQpAdd_1'],
         [{ name: 'q', type: 'queryparams', match: { url: '*/a*', method: '*' }, queryParams: { add: [], remove: [] } }, 'tmQpAdd']
     ];
 
@@ -102,8 +102,8 @@ describe('PER-77 fieldForError', () => {
         const inResponse = { ...base, headersMod: { request: [], response: [{ op: 'set', name: 'X-Frame-Options', value: 'x' }] } };
         const message = validateRule(inRequest).errors.find((m) => /cannot be modified/.test(m));
         expect(message).toBeTruthy();
-        expect(fieldForError(message, inRequest)).toBe('tmHdrReq');
-        expect(fieldForError(message, inResponse)).toBe('tmHdrRes');
+        expect(fieldForError(message, inRequest)).toBe('tmHdrReq_1');
+        expect(fieldForError(message, inResponse)).toBe('tmHdrRes_1');
     });
 
     test('a message about no single field gets no field, only the summary', () => {

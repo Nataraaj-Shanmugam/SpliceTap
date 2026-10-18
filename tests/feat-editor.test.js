@@ -39,6 +39,11 @@ function mount({ rules = [], settings } = {}) {
         /** Set a field the way a user's input does, firing the events the editor listens to. */
         set(id, value) {
             const el = $(id);
+            // PER-64: a header/query list is rows; its JSON text is behind the "JSON" toggle.
+            if (el.hasAttribute('data-kv-json') && el.hidden) {
+                $(id + 'Json').checked = true;
+                $(id + 'Json').dispatchEvent(new Event('change', { bubbles: true }));
+            }
             if (el.type === 'checkbox') el.checked = !!value;
             else el.value = value;
             el.dispatchEvent(new Event('input', { bubbles: true }));
