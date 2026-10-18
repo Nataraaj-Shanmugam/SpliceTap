@@ -104,6 +104,10 @@ function createInterceptor(options = {}) {
         }
     };
 
+    // EVENTSOURCE: node has no EventSource; a test passes a stand-in for
+    // the native one (see tests/b3-interceptor.test.js).
+    if (options.EventSource) win.EventSource = options.EventSource;
+
     if (withGlobals) {
         // The UMD modules register on globalThis under node; injected.js reads
         // them off `window`, exactly as it does in the MAIN world where the
