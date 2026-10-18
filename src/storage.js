@@ -4,6 +4,27 @@
  * Quota-aware, with all persistence serialized through one mutation chain.
  */
 
+// PER-65: fields that change without the rule being edited.
+const HISTORY_IGNORED_FIELDS = ['hitCount', 'testStatus', 'lastModified', 'created', 'enabled', 'dnrRuleId'];
+
+/**
+ * Structural equality for JSON-shaped values: key order ignored, a key
+ * holding undefined counts as absent (as after a storage round trip).
+ */
+function sameJson(a, b) {
+    if (a === b) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) return a.length === b.length && a.every((value, i) => sameJson(value, b[i]));
+    const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+    const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+    return keysA.length === keysB.length && keysA.every((k) => sameJson(a[k], b[k]));
+}
+
+function byteSize(text) {
+    return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length;
+}
+
 export class SpliceTapStorage {
     constructor() {
         this.storageKeys = {
@@ -13,7 +34,16 @@ export class SpliceTapStorage {
             settings: 'spliceTapSettings',
             metrics: 'spliceTapMetrics',
             chaos: 'spliceTapChaos',
-            dnrCounter: 'spliceTapDnrCounter' // integer counter, allocates chrome.declarativeNetRequest rule ids
+            dnrCounter: 'spliceTapDnrCounter', // integer counter, allocates chrome.declarativeNetRequest rule ids
+            groups: 'spliceTapGroups' // B3-GROUPS: [{ id, name, enabled }]
+        };
+
+        // PER-65: edit history. Kept out of storageKeys so loadAll — run on
+        // every worker wake — never reads up to HISTORY_MAX_BYTES it does not
+        // need. Both are cleared by clearAll (resetAll).
+        this.historyKeys = {
+            history: 'spliceTapRuleHistory', // { [ruleId]: [{ savedAt, rule }] }, newest first
+            deleted: 'spliceTapRuleHistoryDeleted' // { [ruleId]: ms the rule was deleted }
         };
 
         // CQ-5: `notifications` and `autoBackup` were removed — no runtime code
@@ -80,6 +110,7 @@ export class SpliceTapStorage {
 
             return {
                 rules: (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule)),
+                groups: this.normalizeGroups(result[this.storageKeys.groups]),
                 active: result[this.storageKeys.active] !== false,
                 stats: { ...this.defaultStats, ...result[this.storageKeys.stats] },
                 settings: { ...this.defaultSettings, ...result[this.storageKeys.settings] },
@@ -94,6 +125,7 @@ export class SpliceTapStorage {
     getDefaults() {
         return {
             rules: [],
+            groups: [],
             active: true,
             stats: { ...this.defaultStats },
             settings: { ...this.defaultSettings },
@@ -101,7 +133,12 @@ export class SpliceTapStorage {
         };
     }
 
-    async saveRules(rules) {
+    /**
+     * `extra` (B3-GROUPS, PER-65): further keys written in the same set as the
+     * rules — the groups, or the edit history — so a change to both lands
+     * together or not at all.
+     */
+    async saveRules(rules, extra) {
         try {
             // PERF-9: this ran getBytesInUse() before every single save — a
             // scan of all extension storage to answer a question that only
@@ -115,6 +152,7 @@ export class SpliceTapStorage {
             }
 
             await chrome.storage.local.set({
+                ...(extra || {}),
                 [this.storageKeys.rules]: rules
             });
 
@@ -144,6 +182,134 @@ export class SpliceTapStorage {
             console.error('Failed to get rules:', error);
             return [];
         }
+    }
+
+    /**
+     * B3-GROUPS: the stored groups. Anything not shaped like a group is
+     * dropped on the way out, so a hand-edited key cannot make a rule's
+     * effectiveness depend on a malformed entry.
+     */
+    async getGroups() {
+        try {
+            const result = await chrome.storage.local.get(this.storageKeys.groups);
+            return this.normalizeGroups(result[this.storageKeys.groups]);
+        } catch (error) {
+            console.error('Failed to get groups:', error);
+            return [];
+        }
+    }
+
+    normalizeGroups(groups) {
+        if (!Array.isArray(groups)) return [];
+        const seen = new Set();
+        const out = [];
+        for (const group of groups) {
+            if (!group || typeof group !== 'object' || typeof group.id !== 'string' || seen.has(group.id)) continue;
+            seen.add(group.id);
+            out.push({ ...group, enabled: group.enabled === true });
+        }
+        return out;
+    }
+
+    /**
+     * B3-GROUPS: upsert a group (already validated, id already minted).
+     * A group arriving without `enabled` keeps the stored value, or starts on.
+     */
+    async saveGroup(group) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                const index = groups.findIndex((g) => g.id === group.id);
+                const enabled = typeof group.enabled === 'boolean'
+                    ? group.enabled
+                    : (index >= 0 ? groups[index].enabled : true);
+                const saved = { id: group.id, name: group.name, enabled };
+                if (index >= 0) groups[index] = saved;
+                else groups.push(saved);
+                await chrome.storage.local.set({ [this.storageKeys.groups]: groups });
+                return { success: true, group: saved, groups };
+            } catch (error) {
+                console.error('Failed to save group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    async toggleGroup(groupId, enabled) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                const group = groups.find((g) => g.id === groupId);
+                if (!group) return { success: false, error: 'Group not found' };
+                group.enabled = enabled;
+                await chrome.storage.local.set({ [this.storageKeys.groups]: groups });
+                return { success: true, group, groups };
+            } catch (error) {
+                console.error('Failed to toggle group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /**
+     * B3-GROUPS: remove a group. Its rules are ungrouped, or with
+     * `deleteRules` deleted — in the same write as the group, so no reader
+     * sees the rules of a group that is gone (or the reverse).
+     */
+    async deleteGroup(groupId, deleteRules) {
+        return this._serializeMutation(async () => {
+            try {
+                const groups = await this.getGroups();
+                if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
+                const remainingGroups = groups.filter((g) => g.id !== groupId);
+                const stored = await this.getRules();
+                const deletedRuleIds = [];
+                const rules = [];
+                for (const rule of stored) {
+                    if (!rule || rule.groupId !== groupId) {
+                        rules.push(rule);
+                    } else if (deleteRules) {
+                        deletedRuleIds.push(rule.id);
+                    } else {
+                        const ungrouped = { ...rule, lastModified: new Date().toISOString() };
+                        delete ungrouped.groupId;
+                        rules.push(ungrouped);
+                    }
+                }
+                // Ungrouping is not an edit (PER-65); deleted rules keep
+                // their history for the usual 24 hours.
+                const result = await this._writeRules(stored, rules, { [this.storageKeys.groups]: remainingGroups }, { recordChanges: false });
+                return result.success
+                    ? { success: true, deletedRuleIds, groups: remainingGroups }
+                    : result;
+            } catch (error) {
+                console.error('Failed to delete group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /** B3-GROUPS: move a rule into a group, or out of every group (null). */
+    async setRuleGroup(ruleId, groupId) {
+        return this._serializeMutation(async () => {
+            try {
+                if (groupId !== null) {
+                    const groups = await this.getGroups();
+                    if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
+                }
+                const rules = await this.getRules();
+                const rule = rules.find((r) => r && r.id === ruleId);
+                if (!rule) return { success: false, error: 'Rule not found' };
+                if (groupId === null) delete rule.groupId;
+                else rule.groupId = groupId;
+                rule.lastModified = new Date().toISOString();
+                const result = await this.saveRules(rules);
+                return result.success ? { success: true, rule } : result;
+            } catch (error) {
+                console.error('Failed to move rule to group:', error);
+                return { success: false, error: error.message };
+            }
+        });
     }
 
     /**
@@ -211,17 +377,207 @@ export class SpliceTapStorage {
      * from inside the chain and returning the array to write. setRules decides
      * per rule against the stored copy, so that copy must be the one this
      * write replaces, not one a concurrent mutation has since changed.
+     *
+     * B3-GROUPS: `groups`, when an array, replaces the stored groups in the
+     * same write (import in replace mode; a merge import sends the union).
      */
-    async replaceRules(rules) {
+    async replaceRules(rules, groups) {
         return this._serializeMutation(async () => {
-            if (typeof rules !== 'function') return this.saveRules(rules);
             try {
-                const next = await rules(await this.getRules());
+                const extra = Array.isArray(groups) ? { [this.storageKeys.groups]: this.normalizeGroups(groups) } : {};
+                const stored = await this.getRules();
+                const next = typeof rules === 'function' ? await rules(stored) : rules;
                 if (!Array.isArray(next)) return { success: false, error: 'rules array is required' };
-                return await this.saveRules(next);
+                return await this._writeRules(stored, next, extra);
             } catch (error) {
                 console.error('Failed to replace rules:', error);
                 return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /**
+     * Write `next` over `stored` (both inside the mutation chain), with any
+     * `extra` keys in the same set.
+     *
+     * PER-65: the edit history rides the same write. A stored rule that
+     * `next` really changes (see _isHistoryChange) has its previous copy
+     * pushed; a rule `next` leaves out starts its 24-hour grace, and one
+     * that comes back (Undo) ends it. `recordChanges: false` is for writes
+     * that are not edits of a rule's content (a group being deleted).
+     */
+    async _writeRules(stored, next, extra, { recordChanges = true } = {}) {
+        const storedById = new Map();
+        for (const rule of stored || []) {
+            if (rule && typeof rule.id === 'string' && !storedById.has(rule.id)) storedById.set(rule.id, rule);
+        }
+        const nextIds = new Set();
+        const pushes = [];
+        const inserted = [];
+        for (const rule of next) {
+            if (!rule || typeof rule.id !== 'string') continue;
+            nextIds.add(rule.id);
+            const previous = storedById.get(rule.id);
+            if (!previous) inserted.push(rule.id);
+            else if (recordChanges && previous !== rule && this._isHistoryChange(previous, rule)) pushes.push(previous);
+        }
+        const removed = [...storedById.keys()].filter((id) => !nextIds.has(id));
+        if (pushes.length === 0 && removed.length === 0 && inserted.length === 0) return this.saveRules(next, extra);
+
+        const { history, deleted } = await this._readHistory();
+        const now = Date.now();
+        let changed = this._pruneHistory(history, deleted, now, nextIds);
+        for (const id of inserted) {
+            if (Object.prototype.hasOwnProperty.call(deleted, id)) {
+                delete deleted[id];
+                changed = true;
+            }
+        }
+        for (const id of removed) {
+            if (history[id] && !Object.prototype.hasOwnProperty.call(deleted, id)) {
+                deleted[id] = now;
+                changed = true;
+            }
+        }
+        for (const previous of pushes) {
+            this._pushVersion(history, previous, now);
+            changed = true;
+        }
+        if (!changed) return this.saveRules(next, extra);
+        this._trimHistory(history);
+        return this.saveRules(next, {
+            ...(extra || {}),
+            [this.historyKeys.history]: history,
+            [this.historyKeys.deleted]: deleted
+        });
+    }
+
+    // ---- PER-65: edit history ---------------------------------------------
+
+    _historyLimits() {
+        const limits = (globalThis.SpliceTapCommon && globalThis.SpliceTapCommon.LIMITS) || {};
+        return {
+            perRule: limits.HISTORY_PER_RULE || 5,
+            maxBytes: limits.HISTORY_BYTES_MAX || 512000,
+            deletedTtlMs: 24 * 60 * 60 * 1000
+        };
+    }
+
+    /**
+     * PER-65: does `next` change what `previous` does? Runtime-only fields
+     * (hit count, test status, timestamps, the DNR id) never count, and
+     * neither does `enabled` — an on/off switch alone is not an edit.
+     */
+    _isHistoryChange(previous, next) {
+        return !sameJson(this._historyComparable(previous), this._historyComparable(next));
+    }
+
+    _historyComparable(rule) {
+        const copy = { ...this.normalizeRule(rule) };
+        for (const field of HISTORY_IGNORED_FIELDS) delete copy[field];
+        return copy;
+    }
+
+    async _readHistory() {
+        const keys = [this.historyKeys.history, this.historyKeys.deleted];
+        const result = await chrome.storage.local.get(keys);
+        const rawHistory = result[this.historyKeys.history];
+        const rawDeleted = result[this.historyKeys.deleted];
+        const history = {};
+        if (rawHistory && typeof rawHistory === 'object' && !Array.isArray(rawHistory)) {
+            for (const [id, list] of Object.entries(rawHistory)) {
+                if (!Array.isArray(list)) continue;
+                const versions = list.filter((v) => v && typeof v.savedAt === 'string' && v.rule && typeof v.rule === 'object');
+                if (versions.length) history[id] = versions;
+            }
+        }
+        const deleted = {};
+        if (rawDeleted && typeof rawDeleted === 'object' && !Array.isArray(rawDeleted)) {
+            for (const [id, at] of Object.entries(rawDeleted)) {
+                if (typeof at === 'number' && Number.isFinite(at)) deleted[id] = at;
+            }
+        }
+        return { history, deleted };
+    }
+
+    /**
+     * Drop the history of rules deleted more than 24 hours ago. When the
+     * full rule list is known (`liveIds`), history for a rule that is not
+     * in it and was never marked deleted starts its grace now. Returns
+     * whether anything changed.
+     */
+    _pruneHistory(history, deleted, now, liveIds) {
+        const { deletedTtlMs } = this._historyLimits();
+        let changed = false;
+        for (const [id, at] of Object.entries(deleted)) {
+            if (now - at >= deletedTtlMs || !history[id] || (liveIds && liveIds.has(id))) {
+                if (now - at >= deletedTtlMs) delete history[id];
+                delete deleted[id];
+                changed = true;
+            }
+        }
+        if (liveIds) {
+            for (const id of Object.keys(history)) {
+                if (!liveIds.has(id) && !Object.prototype.hasOwnProperty.call(deleted, id)) {
+                    deleted[id] = now;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * Push the copy a write is replacing, newest first. savedAt is when that
+     * copy was saved (its lastModified), kept unique within the rule's list
+     * since it is how restoreRuleVersion names a version.
+     */
+    _pushVersion(history, previous, now) {
+        const list = history[previous.id] || [];
+        let at = Date.parse(previous.lastModified || previous.created || '');
+        if (!Number.isFinite(at)) at = now;
+        while (list.some((v) => v.savedAt === new Date(at).toISOString())) at += 1;
+        const rule = { ...previous };
+        delete rule.hitCount;
+        delete rule.testStatus;
+        history[previous.id] = [{ savedAt: new Date(at).toISOString(), rule }, ...list].slice(0, this._historyLimits().perRule);
+    }
+
+    /** About HISTORY_BYTES_MAX in all: the oldest versions go first. */
+    _trimHistory(history) {
+        const { maxBytes } = this._historyLimits();
+        let total = byteSize(JSON.stringify(history));
+        if (total <= maxBytes) return;
+        const all = [];
+        for (const [id, list] of Object.entries(history)) {
+            for (const version of list) all.push({ id, version, size: byteSize(JSON.stringify(version)) + 1 });
+        }
+        all.sort((a, b) => Date.parse(a.version.savedAt) - Date.parse(b.version.savedAt));
+        for (const item of all) {
+            if (total <= maxBytes) break;
+            const list = history[item.id];
+            list.splice(list.indexOf(item.version), 1);
+            total -= item.size;
+            if (list.length === 0) {
+                delete history[item.id];
+                total -= byteSize(JSON.stringify(item.id)) + 3;
+            }
+        }
+    }
+
+    /**
+     * PER-65: a rule's kept versions, newest first: [{ savedAt, rule }].
+     * Queued on the mutation chain so it sees every write already asked for.
+     */
+    async getRuleHistory(ruleId) {
+        return this._serializeMutation(async () => {
+            try {
+                const { history, deleted } = await this._readHistory();
+                this._pruneHistory(history, deleted, Date.now());
+                return (history[ruleId] || []).map((v) => ({ savedAt: v.savedAt, rule: { ...v.rule } }));
+            } catch (error) {
+                console.error('Failed to read rule history:', error);
+                return [];
             }
         });
     }
@@ -268,6 +624,7 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 const rules = await this.getRules();
+                const stored = rules.slice(); // PER-65: what this write replaces
                 const existingIndex = rules.findIndex(r => r.id === rule.id);
 
                 if (existingIndex >= 0) {
@@ -296,7 +653,7 @@ export class SpliceTapStorage {
                     });
                 }
 
-                const result = await this.saveRules(rules);
+                const result = await this._writeRules(stored, rules);
                 return result.success
                     ? { success: true, rule }
                     : { success: false, error: result.error };
@@ -312,7 +669,8 @@ export class SpliceTapStorage {
             try {
                 const rules = await this.getRules();
                 const filteredRules = rules.filter(r => r.id !== ruleId);
-                return await this.saveRules(filteredRules);
+                // PER-65: its history is kept 24 hours, so Undo still has it.
+                return await this._writeRules(rules, filteredRules);
             } catch (error) {
                 console.error('Failed to delete rule:', error);
                 return { success: false, error: error.message };
