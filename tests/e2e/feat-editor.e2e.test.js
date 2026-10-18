@@ -185,8 +185,8 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
 
             await ed.fill(page, 'tmType', 'requestBody');
             const visible = await ed.visibleFieldIds(page);
-            expect(visible).toEqual(expect.arrayContaining(['tmReqMode', 'tmReqBody', 'tmMatchHeaders', 'tmGraphql']));
-            for (const id of ['tmReqPatch', 'tmBody', 'tmPatch', 'tmCode', 'tmStatus', 'tmResHeaders', 'tmRedirect', 'tmAppliesAll']) {
+            expect(visible).toEqual(expect.arrayContaining(['tmReqMode', 'tmReqBody', 'tmMatchHeadersJson', 'tmGraphql']));
+            for (const id of ['tmReqPatch', 'tmBody', 'tmPatch', 'tmCode', 'tmStatus', 'tmResHeadersJson', 'tmRedirect', 'tmAppliesAll']) {
                 expect(visible).not.toContain(id);
             }
         });
@@ -380,11 +380,11 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
             await pickCode();
             const visible = await ed.visibleFieldIds(page);
             expect(visible).toEqual(expect.arrayContaining(['tmCode', 'tmDelay', 'tmMode']));
-            for (const id of ['tmBody', 'tmPatch', 'tmStatus', 'tmResHeaders']) expect(visible).not.toContain(id);
+            for (const id of ['tmBody', 'tmPatch', 'tmStatus', 'tmResHeadersJson']) expect(visible).not.toContain(id);
 
             await ed.fill(page, 'tmMode', 'static');
             const back = await ed.visibleFieldIds(page);
-            expect(back).toEqual(expect.arrayContaining(['tmBody', 'tmStatus', 'tmResHeaders']));
+            expect(back).toEqual(expect.arrayContaining(['tmBody', 'tmStatus', 'tmResHeadersJson']));
             expect(back).not.toContain('tmCode');
         });
 
