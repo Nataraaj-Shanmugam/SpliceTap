@@ -14,7 +14,7 @@
 
 const { launch, waitFor, sleep, auditA11y } = require('./harness');
 
-const afterMerge = test.failing; // coordinator flips
+const afterMerge = test; // flipped after the batch-3 merge
 
 const POPUP_SIZE = { width: 400, height: 600 };
 

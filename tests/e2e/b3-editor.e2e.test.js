@@ -16,7 +16,7 @@ const HOSTS = ['overlay', 'options'];
 // world the editor runs in. A test that can only pass against the real
 // background is marked with this; it must FAIL here (test.failing passes when
 // it does) and the coordinator flips it to a plain `test` after the merge.
-const afterMerge = test.failing; // coordinator flips
+const afterMerge = test; // flipped after the batch-3 merge
 
 const STUB_SOURCE = `(() => {
     if (globalThis.__b3Stub) return 'already';

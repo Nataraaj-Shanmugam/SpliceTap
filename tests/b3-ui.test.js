@@ -6,7 +6,7 @@
 
 const P = require('../popup/popup-helpers.js');
 
-const afterMerge = test.failing; // coordinator flips
+const afterMerge = test; // flipped after the batch-3 merge
 
 const rule = (id, over = {}) => ({ id, name: `Rule ${id}`, enabled: true, type: 'block', match: { url: `*/${id}*`, method: 'GET' }, ...over });
 const group = (id, enabled = true, name = `Group ${id}`) => ({ id, name, enabled });

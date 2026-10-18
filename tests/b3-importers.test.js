@@ -20,7 +20,7 @@ const resourceOverride = require('../src/importers/resource-override.js');
 const modheader = require('../src/importers/modheader.js');
 const charles = require('../src/importers/charles.js');
 
-const afterMerge = test.failing; // coordinator flips
+const afterMerge = test; // flipped after the batch-3 merge
 void afterMerge;
 
 const fixturePath = (dir, name) => path.join(__dirname, 'fixtures', dir, name);
