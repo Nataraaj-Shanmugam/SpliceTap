@@ -89,11 +89,11 @@ It is **not** a full Requestly replacement. The largest gaps:
 |---|---|---|
 | Enable/disable rules, master switch | ✅ | Plus toggle-all; badge shows count / OFF / REC. |
 | Rule order / precedence | ✅ | First match wins; reordering changes the winner. |
-| Rule groups | ✗ | Ordering only. |
+| Rule groups | ✅ | Named groups switched on and off as a unit, with a filter and "Move to group"; imported from Requestly. Precedence still follows the full list order. |
 | "Test" a rule | ✅ | The editor's **Try a URL** box checks a URL (and optionally method, page and body) against the rule, condition by condition, says whether Chrome's network layer would handle it, and warns when an earlier rule takes precedence. Rows show "Shadowed by …" chips and live hit counts. Requestly instead opens a page and reports whether the rule applied. |
 | Templates | ✅ | Eight (Modify request body added), each verified for its stated purpose. Two were broken (see bugs); the persona review found two more gaps — Redirect to localhost on absolute URLs, CORS Unblock on PUT/DELETE — now fixed (PER-9, PER-24). |
 | Export / import own rules | ✅ | Including v1 files and replace-vs-merge. |
-| Import from Requestly / ModHeader / Charles / Resource Override | ◑ | **Requestly**: converted on import, with a report of skipped and approximated rules. ModHeader, Charles, Resource Override: not yet. |
+| Import from Requestly / ModHeader / Charles / Resource Override | ✅ | All four convert on import (Charles: Rewrite, Map Remote, Block List), each with a report of skipped and approximated rules. |
 | Execution visibility | ✅ | DevTools panel log (redacted) of every mock, block, delay, redirect and request-body rule — with the final status for delays and redirects — plus chaos failures and skipped patches; per-rule hit counts; a "Not applied" marker for rules Chrome refused. Header, query-param and all-request rules appear too once you switch on the opt-in network observer (optional `webRequest` permission), marked "Seen on the network" — like Requestly, SpliceTap infers these by matching the request itself, because Chrome does not report which network rule fired. |
 | Session recording / HAR | ◑ | **HAR export** of the interception log from the DevTools panel, with response bodies from Capture where one matches. No session recording. |
 | Team sync, sharing, workspaces | ✗ | Not planned: SpliceTap stores nothing off-device. |
@@ -151,7 +151,7 @@ in Chrome). `fetch` is unaffected.
 | 6 | **HAR export** of the interception log and captures | Small | **Done** (15 Oct 2026). |
 | 7 | Query param *Remove All*, header *Append* | Small | **Done** (16 Oct 2026); append is response-side only. |
 | 8 | Modify request body (static, merge patch) | Medium | **Done** (15 Oct 2026). |
-| 9 | Rule groups | Medium | Consider. |
+| 9 | Rule groups | Medium | **Done** (18 Oct 2026). |
 | 10 | JavaScript response transforms | — | **Done, opt-in** (15 Oct 2026): off by default; where page CSP forbids it, the request passes through and the log says so. |
 | 11 | Insert Script | — | Not recommended: Web Store review risk. |
 | 12 | Sync, sharing, recording, API client, hosted mocks | — | Not recommended: contradicts local-only, and each is a product of its own. |

@@ -236,12 +236,18 @@ Both live in the popup's **Data** tab.
   moment an OS dialog takes focus, which would discard the import mid-flow
 - Every imported rule is validated, and invalid ones are skipped rather than
   failing the whole batch. Skipped or invalid rules are listed with reasons.
+- **From ModHeader, Resource Override and Charles**: paste a ModHeader profile export, a Resource Override export, or a Charles XML export (Rewrite, Map Remote, Block List) and choose **Convert N … rules**; what can't be expressed is skipped with the reason.
+- **Groups**: when you have groups, export writes `{ version: 2, rules, groups }`; import reads it (and the older array format).
 - **From Requestly**: paste a Requestly export into Import and choose **Convert N Requestly rules**. Redirect, Cancel, Delay, Headers, Query Param, Modify Response (static and code), Modify Request Body (static), User-Agent and Replace rules are converted, with their URL conditions and page, resource-type, method and payload filters; Insert Script, local-file and compressed rules, and code request bodies are skipped, each with the reason, and anything approximated is listed as a warning. Requestly applies every matching rule while SpliceTap applies the first match, so review the order after importing.
 - **Migration**: v1 rule files (no `type` field) load transparently — each rule is normalized to `type: 'mock'` with `response.mode: 'static'`
 
 ### Popup & editor
 - After a Delete, Ctrl+Z or Alt+Z undoes it. Action toasts stay until dismissed.
 - **Move to top** is available in the rule list.
+- **Groups**: the Rules tab has a group bar — create, rename and delete groups (optionally with their rules), switch a whole group on or off, and filter the list by group; each row has **Move to group**. Groups don't change precedence: the first enabled match in the full list still wins. Requestly groups are imported as groups.
+- **History**: each rule keeps its last five versions; restore one from the row's **History** or the editor's **Versions**.
+- Headers, request-header conditions and query parameters are edited as **name/value rows** (with a JSON view for power users).
+- Saving a mock or block that would answer **every request on a site** asks you to confirm with a second Save.
 - A new rule's method defaults to Any (`*`).
 - A blank response body is served empty.
 - Unsaved work in the editor is kept as a draft (per tab, in session storage) and offered back the next time the editor opens — "Restore your unsaved rule?" — so a dev-server reload no longer loses it.
@@ -307,7 +313,7 @@ Supporting pieces:
 - **Content relay** (`content/content.js`): an ISOLATED-world script that syncs rule state between the background worker and the page, and forwards interception-log messages from the interceptor to the background worker.
 
 ### Frames and lifecycle
-- **Frames**: about:blank, srcdoc, blob: and data: frames, and about:blank popups, are intercepted. A request a data: frame makes while its own HTML is still loading may not be.
+- **Frames**: about:blank, srcdoc, blob: and data: frames, and about:blank popups, are intercepted. A data: frame's earliest requests are held briefly until its rules arrive (see Known Limitations).
 - **After installing or updating SpliceTap, reload open tabs.** Until then a tab with no content script ignores rules, and the popup shows a "Reload this tab" banner. A tab left open across an extension update stops mocking.
 
 ### Permissions
@@ -342,13 +348,13 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 |---|---|---|---|
 | Page and frame fetch / XHR | yes | yes | yes |
 | Web Worker, SharedWorker, Service Worker fetch | no | no | yes |
-| EventSource | no | no — Chrome counts it as fetch/XHR, which the network rule leaves to the page | yes |
+| EventSource | mock and delay yes (a mock's body is sent as server-sent events) | yes | yes |
 | navigator.sendBeacon | no | yes, with "all requests" (the call still returns `true`) | no |
 | WebSocket | no | yes, with "all requests" (the handshake fails) | no |
 | `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked | no |
 
 - Mock, delay and request-body rules act on **fetch and XHR only**. Block and redirect reach scripts, styles, images and navigations only when "Also apply to scripts, images, styles and pages" is ticked (see Rule Types).
-- Requests fired by the page **before the first state sync** arrives pass through unmocked.
+- Until a page (or frame) has received its rules, its first fetch, XHR and EventSource requests are **held for up to 300 ms** so they are matched once the rules arrive; after that nothing is held. A synchronous XHR can't wait and passes through.
 - A **delayed XHR** fires `loadstart` when the request actually leaves, after the delay, rather than immediately. `fetch` is unaffected.
 - Rules created from the *CORS Unblock* or *Custom User-Agent* templates before 10 October 2026 used a pattern that missed local ports; recreate them from the template.
 - XHR **patch mode** re-fetches the original response via `fetch(url, { method, headers, body, credentials })` — an approximation of the original XHR request. `credentials` is `include` only when `xhr.withCredentials` is set, otherwise `same-origin`, and the request's headers are forwarded.
@@ -356,7 +362,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - Network-layer log entries are SpliceTap's own match of the request against the rule ("Seen on the network"); Chrome does not say which rule it applied. A headers rule with both request and response operations is logged once, without a status.
 - **Firefox** support is out of scope for this release.
 - Headers a page adds by patching `XMLHttpRequest.prototype.send` are not visible to `match.headers`.
-- A mocked **3xx** is followed for `fetch` (honouring `redirect: 'manual'` and `'error'`), but delivered as-is to XHR.
+- A mocked **3xx** with a `Location` is followed as the browser would — for `fetch` (honouring `redirect: 'manual'` and `'error'`) and for XHR (301/302/303 become GET, 307/308 keep method and body, at most 20 hops; each hop can itself be mocked).
 - A mocked cross-origin `no-cors` fetch is readable, where a real one would be opaque.
 - URL redaction matches parameter names that *contain* words such as `key` or `code`, so harmless names like `keyword` are redacted too.
 - On pages whose CSP restricts Trusted Types policy names, a mocked `responseType: 'document'` holds the response as plain text and the page records one policy violation.

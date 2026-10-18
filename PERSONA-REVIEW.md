@@ -31,9 +31,9 @@ section records what has changed since.
 
 | Status | Count | Items |
 |---|---|---|
-| **Fixed** | 83 | Every High item. Every security, data-integrity and accessibility item. All of PER-1–19, 21–41, 43–46, 48–60, 62, 63, 66–89. (PER-57, 58, 59, 60, 63 and 66 were finished on 16 October 2026: DevTools row actions, per-tab status, shadowing warnings and Try a URL, capture → editor hand-off, restorable drafts, call filters.) |
-| **Partly fixed** (limit documented in README) | 4 | PER-20 (data: frames: a request made while the frame's own HTML is still parsing can beat the state) · PER-42 (a mocked no-cors fetch stays readable; XHR doesn't follow mocked 3xx) · PER-47 (pages that restrict Trusted Types policy names get a plain-text document) · PER-61 (save toast and empty-state buttons; the whole-host prefill is unchanged) |
-| **Not started** (enhancements) | 2 | PER-64 (key/value header editors), PER-65 (edit undo / history) |
+| **Fixed** | 87 | Every High item. Every security, data-integrity and accessibility item. All of PER-1–41, 43–46, 48–89. (PER-57–60, 63 and 66 finished 16 October 2026; PER-20, 61, 64 and 65 on 18 October 2026: early requests held until rules arrive, the whole-site save guard, key/value header editors, edit history.) |
+| **Partly fixed** (browser limits, documented in README) | 2 | PER-42 (XHR now follows mocked 3xx; a mocked cross-origin `no-cors` fetch stays readable, because script cannot construct an opaque Response) · PER-47 (a page whose CSP restricts Trusted Types policy names refuses SpliceTap's policy, so a mocked `document` response holds plain text) |
+| **Not started** | 0 | — |
 
 How the fixes were made and checked:
 

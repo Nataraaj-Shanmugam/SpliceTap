@@ -270,10 +270,12 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
     });
 
     afterMerge('B3-GROUPS: with the real background a grouped rule is stored with its groupId', async () => {
+        // The group must exist before the editor opens, so its select lists it.
+        await h.bg({ type: 'saveGroup', group: { id: 'g1', name: 'Checkout', enabled: true } });
         await openEditor(null);
         await ed.fill(page, 'tmName', 'Grouped');
         await ed.fill(page, 'tmUrl', '*/api/grouped/*');
-        await h.bg({ type: 'saveGroup', group: { id: 'g1', name: 'Checkout', enabled: true } });
+        await ed.fill(page, 'tmGroup', 'g1');
         await ed.click(page, 'tmSave');
         const rules = await waitFor(async () => { const r = await stored(); return r.length === 1 ? r : null; }, { label: 'the rule' });
         expect(rules[0].groupId).toBe('g1');

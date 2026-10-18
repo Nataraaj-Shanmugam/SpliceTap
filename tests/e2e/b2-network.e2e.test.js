@@ -331,7 +331,7 @@ describe('Reach: does an all-request block stop sendBeacon, WebSocket and EventS
         });
     });
 
-    test('an appliesTo:"all" block stops sendBeacon and WebSocket, but NOT EventSource (observed, pinned)', async () => {
+    test('an appliesTo:"all" block stops sendBeacon, WebSocket and EventSource (observed, pinned)', async () => {
         const saved = await h.saveRule({
             id: 'blk-reach', name: 'Block reach', enabled: true, type: 'block', appliesTo: 'all',
             match: { url: '*/reach/*', method: '*' }
@@ -343,13 +343,13 @@ describe('Reach: does an all-request block stop sendBeacon, WebSocket and EventS
         //    returns true — the beacon is queued, then refused off-page.
         //  - WebSocket is a 'websocket' request: DNR blocks the handshake and
         //    the page sees an error event.
-        //  - EventSource is NOT blocked. Chrome classifies it as
-        //    xmlhttprequest (next test), which the DNR rule leaves to the
-        //    interceptor (F1: no request handled twice) — and the interceptor
-        //    patches fetch and XHR only, not EventSource. A docs-visible gap.
+        //  - EventSource is classified by Chrome as xmlhttprequest (next
+        //    test), which the DNR rule leaves to the page — and since batch 3
+        //    the interceptor wraps EventSource, so the block applies there and
+        //    the connection never reaches the server.
         expect(outcome).toEqual({
-            beaconQueued: true, ws: 'error', sse: 'message:hello',
-            serverGotBeacon: false, serverGotWebSocket: false, serverGotEventSource: true
+            beaconQueued: true, ws: 'error', sse: 'error',
+            serverGotBeacon: false, serverGotWebSocket: false, serverGotEventSource: false
         });
     });
 
