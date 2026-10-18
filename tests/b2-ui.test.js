@@ -41,7 +41,7 @@ describe('B2-F6: Requestly import helpers', () => {
     });
 
     test('normalises a converter result and tolerates holes in it', () => {
-        expect(P.normalizeConversion(undefined)).toEqual({ rules: [], skipped: [], warnings: [] });
+        expect(P.normalizeConversion(undefined)).toEqual({ rules: [], skipped: [], warnings: [], groups: [] });
         expect(P.normalizeConversion({
             rules: [{ name: 'x' }, null, 'junk'],
             skipped: [{ name: 'S', reason: 'Script rules are not supported' }, {}, null],
@@ -53,7 +53,8 @@ describe('B2-F6: Requestly import helpers', () => {
                 { name: '', reason: 'not converted' },
                 { name: '', reason: 'not converted' }
             ],
-            warnings: [{ name: 'W', message: 'careful' }]
+            warnings: [{ name: 'W', message: 'careful' }],
+            groups: []
         });
     });
 

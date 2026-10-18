@@ -39,9 +39,16 @@ class SpliceTapPopup {
         this.importReport = null;
         // PER-62: replace-mode import needs a second, confirming click.
         this.replaceArmed = false;
-        // B2-F6: set while the pasted JSON is a Requestly export that the
-        // converter can take: { count } - the number of rules found in it.
-        this.requestlyOffer = null;
+        // B2-F6 / B3-IMPORTERS: set while the pasted text is an export from a
+        // tool a loaded importer can take: { id, label, count, importer,
+        // candidate } - which tool, how many rules, and what to hand convert().
+        this.importOffer = null;
+        // B3-GROUPS: [{ id, name, enabled }] from getRules, and which group the
+        // list is narrowed to ('' = all, 'none' = ungrouped, else a group id).
+        this.groups = [];
+        this.groupFilter = '';
+        // The group the New/Rename form is working on (null = a new group).
+        this.groupEditing = null;
 
         this.init();
     }
@@ -112,6 +119,9 @@ class SpliceTapPopup {
                 this.settings = response.settings || {};
                 // Rules Chrome's network layer refused (ruleId -> reason).
                 this.dnrErrors = response.dnrErrors || {};
+                // B3-GROUPS
+                this.groups = Array.isArray(response.groups) ? response.groups.filter((g) => g && typeof g.id === 'string') : [];
+                this.keepGroupFilterValid();
                 this.filteredRules = [...this.rules];
                 return;
             }
@@ -120,6 +130,8 @@ class SpliceTapPopup {
             // (The popup talks to the background exclusively; it no longer
             // instantiates storage directly.)
             this.rules = [];
+            this.groups = [];
+            this.groupFilter = '';
             this.filteredRules = [];
             this.isActive = true;
             this.stats = { intercepted: 0, rulesCount: 0 };
@@ -127,6 +139,8 @@ class SpliceTapPopup {
             console.error('Error loading data:', error);
             // Use empty state as final fallback
             this.rules = [];
+            this.groups = [];
+            this.groupFilter = '';
             this.filteredRules = [];
             this.isActive = true;
             this.stats = { intercepted: 0, rulesCount: 0 };
@@ -349,10 +363,12 @@ class SpliceTapPopup {
         this.addListener('importMerge', 'change', () => this.updateImportMode());
         this.addListener('importJson', 'input', () => {
             this.disarmReplace();
-            this.scheduleRequestlyCheck();
+            this.scheduleImportCheck();
         });
-        // B2-F6: the action that takes the place of the old "this is a Requestly export" message.
-        this.addListener('importConvertBtn', 'click', () => this.convertRequestly());
+        // B2-F6 / B3-IMPORTERS: the action that takes the place of the old "this is a Requestly export" message.
+        this.addListener('importConvertBtn', 'click', () => this.convertImport());
+        // B3-GROUPS
+        this.setupGroupListeners();
         this.addListener('resetAllBtn', 'click', () => this.togglePanel('resetPanel', 'resetAllBtn'));
         this.addListener('resetCancelBtn', 'click', () => this.togglePanel('resetPanel', 'resetAllBtn', false));
         this.addListener('resetConfirmBtn', 'click', () => this.confirmReset());
@@ -496,12 +512,536 @@ class SpliceTapPopup {
         `;
     }
 
+    // ====================================================================
+    // B3-GROUPS: the group bar, the group name on each row, "Move to group"
+    // ====================================================================
+
+    get helpers() {
+        return window.SpliceTapPopupHelpers;
+    }
+
+    /** A rule acts when it is on and its group (if it has one) is on. */
+    isEffective(rule) {
+        return this.helpers.isEffective(rule, this.groups);
+    }
+
+    /** The rules a group holds (all of them, whether or not they are on). */
+    groupRuleCount(groupId) {
+        return (this.rules || []).filter((r) => r && r.groupId === groupId).length;
+    }
+
+    /** A filter on a group that no longer exists falls back to "all". */
+    keepGroupFilterValid() {
+        if (this.groupFilter && this.groupFilter !== 'none' && !this.groups.some((g) => g.id === this.groupFilter)) {
+            this.groupFilter = '';
+        }
+    }
+
+    /**
+     * Draw the group bar: the filter, the help text and one chip per group.
+     * Called from renderRules(), so it runs after every change to the list;
+     * it only touches the DOM when what it shows has changed, so an unrelated
+     * re-render does not take focus off a chip's switch.
+     */
+    renderGroupBar() {
+        const chips = document.getElementById('groupChips');
+        if (!chips) return;
+        const H = this.helpers;
+        const { counts, ungrouped } = H.groupCounts(this.rules, this.groups);
+        const signature = JSON.stringify([this.groups, Array.from(counts), ungrouped, (this.rules || []).length, this.groupFilter]);
+        if (signature === this._groupBarSignature) return;
+        this._groupBarSignature = signature;
+
+        const active = document.activeElement;
+        const chip = active && active.closest ? active.closest('#groupChips [data-group-id]') : null;
+        const refocus = chip && active.dataset.groupControl
+            ? { id: chip.dataset.groupId, control: active.dataset.groupControl }
+            : null;
+
+        const has = this.groups.length > 0;
+        const help = document.getElementById('groupHelp');
+        if (help) help.hidden = !has;
+        const wrap = document.getElementById('groupFilterWrap');
+        if (wrap) wrap.hidden = !has;
+
+        const select = document.getElementById('groupFilter');
+        if (select) {
+            const total = (this.rules || []).length;
+            const option = (value, label) => `<option value="${this.escapeHtml(value)}">${this.escapeHtml(label)}</option>`;
+            select.innerHTML = option('', `All rules (${total})`)
+                + option('none', `Ungrouped (${ungrouped})`)
+                + this.groups.map((g) => option(g.id, `${g.name} (${counts.get(g.id) || 0})`)).join('');
+            select.value = this.groupFilter;
+        }
+
+        const trash = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m2 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>';
+        const pencil = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+        chips.hidden = !has;
+        chips.innerHTML = this.groups.map((g) => {
+            const name = this.escapeHtml(g.name);
+            const n = counts.get(g.id) || 0;
+            return `<li class="group-chip${g.enabled ? '' : ' is-off'}" data-group-id="${this.escapeHtml(g.id)}">
+                <label class="switch group-switch"><input type="checkbox" data-group-control="toggle" aria-label="Enable group ${name}"${g.enabled ? ' checked' : ''}><span class="switch-track" aria-hidden="true"></span></label>
+                <span class="group-chip-name" title="${name}">${name}</span>
+                <span class="group-chip-count">${n}<span class="visually-hidden"> ${n === 1 ? 'rule' : 'rules'}</span></span>
+                ${g.enabled ? '' : '<span class="group-chip-state">Off</span>'}
+                <button type="button" class="group-chip-btn" data-group-action="rename" data-group-control="rename" title="Rename" aria-label="Rename group ${name}">${pencil}</button>
+                <button type="button" class="group-chip-btn" data-group-action="delete" data-group-control="delete" title="Delete" aria-label="Delete group ${name}">${trash}</button>
+            </li>`;
+        }).join('');
+
+        if (refocus) {
+            const target = Array.from(chips.querySelectorAll('[data-group-id]'))
+                .find((el) => el.dataset.groupId === refocus.id);
+            const control = target && Array.from(target.querySelectorAll('[data-group-control]'))
+                .find((el) => el.dataset.groupControl === refocus.control);
+            if (control) control.focus();
+        }
+    }
+
+    /** The group a chip control belongs to. */
+    groupFromControl(el) {
+        const chip = el && el.closest ? el.closest('[data-group-id]') : null;
+        return chip ? this.groups.find((g) => g.id === chip.dataset.groupId) || null : null;
+    }
+
+    setupGroupListeners() {
+        this.addListener('newGroupBtn', 'click', () => {
+            const form = document.getElementById('groupForm');
+            if (form && !form.hidden && this.groupEditing === null) this.closeGroupForm();
+            else this.openGroupForm(null);
+        });
+        this.addListener('groupForm', 'submit', (e) => {
+            e.preventDefault();
+            this.submitGroupForm();
+        });
+        this.addListener('groupFormCancel', 'click', () => this.closeGroupForm());
+        this.addListener('groupNameInput', 'input', () => this.setGroupNameError(''));
+        this.addListener('groupFilter', 'change', (e) => this.setGroupFilter(e.target.value));
+        this.addListener('groupChips', 'change', (e) => {
+            if (e.target.matches('input[data-group-control="toggle"]')) this.onGroupToggle(e.target);
+        });
+        this.addListener('groupChips', 'click', (e) => {
+            const btn = e.target.closest('[data-group-action]');
+            const group = btn && this.groupFromControl(btn);
+            if (!group) return;
+            if (btn.dataset.groupAction === 'rename') this.openGroupForm(group);
+            else this.openGroupDelete(group);
+        });
+        this.addListener('groupDeleteCancel', 'click', () => this.closeGroupDelete());
+        this.addListener('groupDeleteConfirm', 'click', () => this.confirmGroupDelete());
+        this.addListener('groupDeleteRules', 'change', () => this.updateGroupDeleteText({ announce: true }));
+    }
+
+    /** The group filter changed: narrow (or widen) the list, and say how many rows that is. */
+    setGroupFilter(value) {
+        this.groupFilter = value || '';
+        this.keepGroupFilterValid();
+        this.applySearchFilter();
+        const shown = this.filteredRules.length;
+        this.announce(`Showing ${shown} of ${this.helpers.plural((this.rules || []).length, 'rule')}`);
+    }
+
+    async onGroupToggle(input) {
+        const group = this.groupFromControl(input);
+        if (!group) return;
+        const enabled = input.checked;
+        try {
+            const response = await this.sendMessage({ type: 'toggleGroup', groupId: group.id, enabled });
+            if (!response || !response.success) {
+                input.checked = !enabled;
+                this.showError((response && response.error) || 'Could not change the group');
+                return;
+            }
+            group.enabled = enabled;
+            this.applySearchFilter();
+            this.updateStatus();
+            this.scheduleShadowChips();
+            const n = this.helpers.plural(this.groupRuleCount(group.id), 'rule');
+            this.showNotification(enabled
+                ? `Group "${group.name}" on — its ${n} apply again`
+                : `Group "${group.name}" off — its ${n} are paused`);
+        } catch (error) {
+            console.error('Failed to toggle the group:', error);
+            input.checked = !enabled;
+            this.showError('Could not change the group');
+        }
+    }
+
+    // ---- New / rename ----------------------------------------------------
+
+    setGroupNameError(message) {
+        const input = document.getElementById('groupNameInput');
+        const err = document.getElementById('groupNameError');
+        if (err) {
+            err.textContent = message;
+            err.hidden = !message;
+        }
+        if (input) {
+            if (message) input.setAttribute('aria-invalid', 'true');
+            else input.removeAttribute('aria-invalid');
+        }
+    }
+
+    openGroupForm(group) {
+        const form = document.getElementById('groupForm');
+        const input = document.getElementById('groupNameInput');
+        if (!form || !input) return;
+        this.closeGroupDelete({ restoreFocus: false });
+        this.closeRulePanels();
+        this.groupEditing = group ? group.id : null;
+        const title = document.getElementById('groupFormTitle');
+        if (title) title.textContent = group ? `Rename group "${group.name}"` : 'New group';
+        const save = document.getElementById('groupFormSave');
+        if (save) save.textContent = group ? 'Save name' : 'Create group';
+        input.value = group ? group.name : '';
+        this.setGroupNameError('');
+        form.hidden = false;
+        const trigger = document.getElementById('newGroupBtn');
+        if (trigger) trigger.setAttribute('aria-expanded', 'true');
+        input.focus();
+        input.select();
+    }
+
+    /** Hide the form and hand focus back to what opened it. */
+    closeGroupForm({ restoreFocus = true } = {}) {
+        const form = document.getElementById('groupForm');
+        if (!form || form.hidden) return;
+        const editing = this.groupEditing;
+        form.hidden = true;
+        this.groupEditing = null;
+        const trigger = document.getElementById('newGroupBtn');
+        if (trigger) trigger.setAttribute('aria-expanded', 'false');
+        if (!restoreFocus) return;
+        const rename = editing && Array.from(document.querySelectorAll('#groupChips [data-group-control="rename"]'))
+            .find((el) => this.groupFromControl(el) && this.groupFromControl(el).id === editing);
+        (rename || trigger || document.body).focus();
+    }
+
+    async submitGroupForm() {
+        const input = document.getElementById('groupNameInput');
+        const name = ((input && input.value) || '').trim();
+        const fail = (message) => {
+            this.setGroupNameError(message);
+            this.announce(message, 'error');
+            if (input) input.focus();
+        };
+        if (!name) return fail('Enter a name for the group.');
+        if (name.length > this.helpers.GROUP_NAME_MAX) return fail(`A group name can be at most ${this.helpers.GROUP_NAME_MAX} characters.`);
+        const editingId = this.groupEditing;
+        const clash = this.groups.find((g) => g.id !== editingId && g.name.trim().toLowerCase() === name.toLowerCase());
+        if (clash) return fail(`A group named "${clash.name}" already exists.`);
+
+        const existing = editingId ? this.groups.find((g) => g.id === editingId) : null;
+        const group = existing ? { ...existing, name } : { name, enabled: true };
+        try {
+            const response = await this.sendMessage({ type: 'saveGroup', group });
+            if (!response || !response.success) {
+                fail((response && response.error) || 'Could not save the group.');
+                return;
+            }
+            this.closeGroupForm({ restoreFocus: false });
+            await this.loadData();
+            this.applySearchFilter();
+            const saved = response.group || group;
+            const rename = existing && Array.from(document.querySelectorAll('#groupChips [data-group-control="rename"]'))
+                .find((el) => this.groupFromControl(el) && this.groupFromControl(el).id === existing.id);
+            (rename || document.getElementById('newGroupBtn')).focus();
+            this.showNotification(existing ? `Group renamed to "${saved.name}"` : `Group "${saved.name}" created — use Move to group on a rule to add it`);
+        } catch (error) {
+            console.error('Failed to save the group:', error);
+            fail('Could not save the group.');
+        }
+    }
+
+    // ---- Delete ----------------------------------------------------------
+
+    openGroupDelete(group) {
+        const panel = document.getElementById('groupDeletePanel');
+        if (!panel) return;
+        this.closeGroupForm({ restoreFocus: false });
+        this.closeRulePanels();
+        this.groupDeleting = group.id;
+        const count = this.groupRuleCount(group.id);
+        const row = panel.querySelector('.check-row');
+        if (row) row.hidden = count === 0;
+        const box = document.getElementById('groupDeleteRules');
+        if (box) box.checked = false;
+        const label = document.getElementById('groupDeleteRulesLabel');
+        if (label) label.textContent = `Also delete its ${this.helpers.plural(count, 'rule')}`;
+        this.updateGroupDeleteText();
+        panel.hidden = false;
+        const first = count > 0 ? box : document.getElementById('groupDeleteCancel');
+        if (first) first.focus();
+    }
+
+    /** The question and the confirm button say what is about to happen. */
+    updateGroupDeleteText({ announce = false } = {}) {
+        const group = this.groups.find((g) => g.id === this.groupDeleting);
+        if (!group) return;
+        const count = this.groupRuleCount(group.id);
+        const rules = this.helpers.plural(count, 'rule');
+        const alsoDelete = !!(document.getElementById('groupDeleteRules') || {}).checked && count > 0;
+        const title = document.getElementById('groupDeleteTitle');
+        const text = count === 0
+            ? `Delete group "${group.name}"? It has no rules.`
+            : alsoDelete
+                ? `Delete group "${group.name}" and its ${rules}? The rules are deleted too and this cannot be undone.`
+                : `Delete group "${group.name}"? Its ${rules} stay, ungrouped.`;
+        if (title) title.textContent = text;
+        const confirm = document.getElementById('groupDeleteConfirm');
+        if (confirm) confirm.textContent = alsoDelete ? `Delete group and ${rules}` : 'Delete group';
+        if (announce) this.announce(text);
+    }
+
+    closeGroupDelete({ restoreFocus = true } = {}) {
+        const panel = document.getElementById('groupDeletePanel');
+        if (!panel || panel.hidden) return;
+        const id = this.groupDeleting;
+        panel.hidden = true;
+        this.groupDeleting = null;
+        if (!restoreFocus) return;
+        const del = Array.from(document.querySelectorAll('#groupChips [data-group-control="delete"]'))
+            .find((el) => this.groupFromControl(el) && this.groupFromControl(el).id === id);
+        (del || document.getElementById('newGroupBtn')).focus();
+    }
+
+    async confirmGroupDelete() {
+        const group = this.groups.find((g) => g.id === this.groupDeleting);
+        if (!group) return;
+        const count = this.groupRuleCount(group.id);
+        const deleteRules = !!(document.getElementById('groupDeleteRules') || {}).checked && count > 0;
+        try {
+            const response = await this.sendMessage({ type: 'deleteGroup', groupId: group.id, deleteRules });
+            if (!response || !response.success) {
+                this.showError((response && response.error) || 'Could not delete the group');
+                return;
+            }
+            this.closeGroupDelete({ restoreFocus: false });
+            await this.loadData();
+            this.applySearchFilter();
+            this.updateStatus();
+            this.updateTabCount();
+            this.renderDataSection();
+            const rules = this.helpers.plural(count, 'rule');
+            const after = count === 0 ? '' : (deleteRules ? `; its ${rules} were deleted` : `; its ${rules} are now ungrouped`);
+            (document.getElementById('newGroupBtn') || document.body).focus();
+            this.showNotification(`Deleted group "${group.name}"${after}`);
+        } catch (error) {
+            console.error('Failed to delete the group:', error);
+            this.showError('Could not delete the group');
+        }
+    }
+
+    // ---- Inline panels under a row: Move to group, History -----------------
+
+    /** Close any open row panel (there is only ever one). */
+    closeRulePanels() {
+        document.querySelectorAll('.rule-panel').forEach((panel) => {
+            const card = panel.closest('.rule-card');
+            if (card) {
+                card.classList.remove('has-panel');
+                card.querySelectorAll('.rule-action[aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+            }
+            panel.remove();
+        });
+    }
+
+    /**
+     * Open a panel under a row. The same button again closes it. Returns
+     * { rule, card, panel } or null when it closed (or the row is gone).
+     */
+    openRulePanel(ruleId, kind, trigger) {
+        const rule = this.rules.find((r) => r.id === ruleId);
+        const card = this.findRuleCard(ruleId);
+        if (!rule || !card) return null;
+        const existing = card.querySelector('.rule-panel');
+        const same = !!existing && existing.dataset.panel === kind;
+        this.closeRulePanels();
+        if (same) {
+            if (trigger) trigger.focus();
+            return null;
+        }
+        this.closeGroupForm({ restoreFocus: false });
+        this.closeGroupDelete({ restoreFocus: false });
+        const panel = document.createElement('div');
+        panel.className = 'rule-panel';
+        panel.dataset.panel = kind;
+        panel.setAttribute('role', 'group');
+        // A click inside must not reach the row, which opens the editor.
+        panel.addEventListener('click', (e) => e.stopPropagation());
+        panel.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            e.preventDefault();
+            this.closeRulePanels();
+            if (trigger && trigger.isConnected) trigger.focus();
+        });
+        card.appendChild(panel);
+        card.classList.add('has-panel');
+        if (trigger) trigger.setAttribute('aria-expanded', 'true');
+        return { rule, card, panel };
+    }
+
+    /** The row's button for an action, after a re-render replaced it. */
+    ruleActionButton(ruleId, action) {
+        return Array.from(document.querySelectorAll(`.rule-action[data-action="${action}"]`))
+            .find((el) => el.dataset.ruleId === ruleId) || null;
+    }
+
+    openGroupMover(ruleId, trigger) {
+        const opened = this.openRulePanel(ruleId, 'group', trigger);
+        if (!opened) return;
+        const { rule, panel } = opened;
+        const name = rule.name || 'Unnamed Rule';
+        panel.setAttribute('aria-label', `Move ${name} to a group`);
+        const current = this.helpers.groupOf(rule, this.groups);
+        const options = [`<option value="">No group</option>`]
+            .concat(this.groups.map((g) => `<option value="${this.escapeHtml(g.id)}">${this.escapeHtml(g.name)}</option>`));
+        panel.innerHTML = `
+            <label class="rule-panel-label" for="ruleGroupSelect">Move to group</label>
+            <select id="ruleGroupSelect" class="rule-panel-select">${options.join('')}</select>
+            <div class="rule-panel-actions">
+                <button type="button" class="mini-btn" data-panel-cancel>Cancel</button>
+                <button type="button" class="mini-btn is-primary" data-panel-apply>Move</button>
+            </div>`;
+        const select = panel.querySelector('select');
+        select.value = current ? current.id : '';
+        panel.querySelector('[data-panel-cancel]').addEventListener('click', () => {
+            this.closeRulePanels();
+            if (trigger.isConnected) trigger.focus();
+        });
+        panel.querySelector('[data-panel-apply]').addEventListener('click', () => this.applyRuleGroup(rule.id, select.value || null));
+        select.focus();
+    }
+
+    async applyRuleGroup(ruleId, groupId) {
+        const rule = this.rules.find((r) => r.id === ruleId);
+        if (!rule) return;
+        const before = this.helpers.groupOf(rule, this.groups);
+        if ((before ? before.id : null) === groupId) {
+            this.closeRulePanels();
+            const same = this.ruleActionButton(ruleId, 'group');
+            if (same) same.focus();
+            return;
+        }
+        const visibleIndex = this.filteredRules.findIndex((r) => r.id === ruleId);
+        try {
+            const response = await this.sendMessage({ type: 'setRuleGroup', ruleId, groupId });
+            if (!response || !response.success) {
+                this.showError((response && response.error) || 'Could not move the rule');
+                return;
+            }
+            await this.loadData();
+            this.applySearchFilter();
+            this.updateStatus();
+            this.scheduleShadowChips();
+            const target = this.groups.find((g) => g.id === groupId);
+            const name = rule.name || 'Unnamed Rule';
+            // The row may have left the filtered view; then focus the row that took its place.
+            const button = this.ruleActionButton(ruleId, 'group');
+            if (button) button.focus();
+            else this.restoreListFocus(visibleIndex);
+            this.showNotification(target ? `Moved "${name}" to group "${target.name}"` : `Removed "${name}" from its group`);
+        } catch (error) {
+            console.error('Failed to move the rule:', error);
+            this.showError('Could not move the rule');
+        }
+    }
+
+    // ---- PER-65: version history -------------------------------------------
+
+    async openHistory(ruleId, trigger) {
+        const opened = this.openRulePanel(ruleId, 'history', trigger);
+        if (!opened) return;
+        const { rule, panel } = opened;
+        const name = rule.name || 'Unnamed Rule';
+        panel.setAttribute('aria-label', `Version history of ${name}`);
+        panel.setAttribute('aria-busy', 'true');
+        panel.innerHTML = `<p class="rule-panel-note">Loading versions…</p>`;
+
+        let response = null;
+        try {
+            response = await this.sendMessage({ type: 'getRuleHistory', ruleId });
+        } catch (error) {
+            response = null;
+        }
+        // Closed (or re-rendered) while the answer was on its way.
+        if (!panel.isConnected) return;
+        panel.removeAttribute('aria-busy');
+
+        const close = `<button type="button" class="mini-btn" data-panel-cancel>Close</button>`;
+        if (!response || !response.success || !Array.isArray(response.versions)) {
+            panel.innerHTML = `<p class="rule-panel-note">Version history is not available.</p><div class="rule-panel-actions">${close}</div>`;
+            this.announce('Version history is not available', 'error');
+        } else if (response.versions.length === 0) {
+            panel.innerHTML = `<p class="rule-panel-note">No earlier versions yet. SpliceTap keeps up to 5 each time you change this rule.</p><div class="rule-panel-actions">${close}</div>`;
+            this.announce('No earlier versions of this rule');
+        } else {
+            const now = Date.now();
+            const items = response.versions.map((v, i) => {
+                const age = this.helpers.versionAge(v && v.savedAt, now);
+                const when = new Date(v && v.savedAt);
+                const absolute = Number.isNaN(when.getTime()) ? '' : when.toLocaleString();
+                return `<li class="history-item">
+                    <span class="history-when" title="${this.escapeHtml(absolute)}">${this.escapeHtml(age)}</span>
+                    <span class="history-what">${this.escapeHtml(this.helpers.versionSummary(v && v.rule))}</span>
+                    <button type="button" class="mini-btn" data-history-restore="${i}" aria-label="Restore the version from ${this.escapeHtml(age)} of ${this.escapeHtml(name)}">Restore</button>
+                </li>`;
+            }).join('');
+            panel.innerHTML = `<ul class="history-list" aria-label="Earlier versions, newest first">${items}</ul><div class="rule-panel-actions">${close}</div>`;
+            this.announce(`${this.helpers.plural(response.versions.length, 'earlier version')}, newest first`);
+            panel.querySelectorAll('[data-history-restore]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const version = response.versions[Number(btn.dataset.historyRestore)];
+                    this.restoreVersion(ruleId, version, this.helpers.versionAge(version && version.savedAt, now));
+                });
+            });
+            const first = panel.querySelector('[data-history-restore]');
+            if (first) first.focus();
+        }
+        const closeBtn = panel.querySelector('[data-panel-cancel]');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', () => {
+                this.closeRulePanels();
+                if (trigger.isConnected) trigger.focus();
+            });
+        }
+    }
+
+    async restoreVersion(ruleId, version, age) {
+        const rule = this.rules.find((r) => r.id === ruleId);
+        if (!rule || !version) return;
+        try {
+            const response = await this.sendMessage({ type: 'restoreRuleVersion', ruleId, savedAt: version.savedAt });
+            if (!response || !response.success) {
+                this.showError((response && response.error) || 'Could not restore that version');
+                return;
+            }
+            this.checks.delete(ruleId);
+            await this.loadData();
+            this.applySearchFilter();
+            this.updateStatus();
+            this.scheduleShadowChips();
+            const button = this.ruleActionButton(ruleId, 'history');
+            if (button) button.focus();
+            else this.restoreListFocus(ruleId);
+            const restored = (response.rule && response.rule.name) || rule.name || 'the rule';
+            this.showNotification(`Restored "${restored}" to the version from ${age}`);
+        } catch (error) {
+            console.error('Failed to restore the version:', error);
+            this.showError('Could not restore that version');
+        }
+    }
+
     /**
      * Render rules list
      */
     renderRules() {
         const container = document.getElementById('rulesContainer');
         if (!container) return;
+        // B3-GROUPS: the bar follows the list (counts, filter, chips).
+        this.renderGroupBar();
 
         if (this.filteredRules.length === 0) {
             container.innerHTML = this.getEmptyStateHTML();
@@ -558,7 +1098,9 @@ class SpliceTapPopup {
      * until the rule set changes, so typing in the search box does not ask again.
      */
     shadowSignature() {
-        return (this.rules || []).map((r) => `${r && r.id}:${r && r.enabled ? 1 : 0}:${(r && r.lastModified) || ''}`).join('|');
+        // B3-GROUPS: a group's switch changes which rules are live, so it is part of the signature.
+        const groups = (this.groups || []).map((g) => `${g.id}:${g.enabled ? 1 : 0}`).join(',');
+        return groups + '#' + (this.rules || []).map((r) => `${r && r.id}:${r && r.enabled ? 1 : 0}:${(r && r.groupId) || ''}:${(r && r.lastModified) || ''}`).join('|');
     }
 
     scheduleShadowChips() {
@@ -651,8 +1193,20 @@ class SpliceTapPopup {
             : (KNOWN_METHODS.includes(methodLower) ? `method-${methodLower}` : 'method-other');
         const safeMethod = this.escapeHtml(rawMethod);
 
-        const enabledClass = rule.enabled ? '' : 'disabled';
+        // B3-GROUPS: a rule that is on but sits in a group that is off does not
+        // act, so its row is inactive too - dimmed like a disabled rule and
+        // labelled in words ("Group off"), not by colour alone.
+        const group = this.helpers.groupOf(rule, this.groups);
+        const groupOff = this.helpers.isGroupOff(rule, this.groups);
+        const enabledClass = rule.enabled && !groupOff ? '' : 'disabled';
         const checkedClass = rule.enabled ? 'checked' : '';
+        const safeGroup = group ? this.escapeHtml(group.name) : '';
+        const groupLabel = group
+            ? `<span class="rule-group-label${group.enabled ? '' : ' is-off'}" title="Group: ${safeGroup}${group.enabled ? '' : ' (off)'}"><span class="visually-hidden">Group: </span>${safeGroup}</span>`
+            : '';
+        const groupOffChip = groupOff
+            ? `<span class="group-off-chip">Group off<span class="visually-hidden"> — this rule is on, but its group is switched off, so it does not apply</span></span>`
+            : '';
 
         // Safely escape HTML
         const safeName = this.escapeHtml(rule.name || 'Unnamed Rule');
@@ -705,8 +1259,10 @@ class SpliceTapPopup {
                                  aria-label="Enable ${safeName}"></div>
                             <button type="button" class="rule-name-btn" data-rule-id="${safeId}">${safeName}<span class="visually-hidden">, edit rule</span></button>
                             ${disabledChip}
+                            ${groupOffChip}
                             ${notAppliedChip}
                             ${this.getRuleTypeBadgeHTML(rule)}
+                            ${groupLabel}
                             ${this.getHitCountHTML(rule)}
                         </div>
                         <!-- PER-70: the outcome comes before the URL so a long
@@ -725,6 +1281,12 @@ class SpliceTapPopup {
                     </button>
                     <button class="rule-action" title="Duplicate" data-action="copy" data-rule-id="${safeId}" aria-label="Duplicate ${safeName}">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    ${this.groups.length ? `<button class="rule-action" title="Move to group" data-action="group" data-rule-id="${safeId}" aria-label="Move ${safeName} to a group" aria-expanded="false">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                    </button>` : ''}
+                    <button class="rule-action" title="History" data-action="history" data-rule-id="${safeId}" aria-label="Version history of ${safeName}" aria-expanded="false">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
                     </button>
                     <button class="rule-action" title="Check syntax" data-action="test" data-rule-id="${safeId}" aria-label="Check syntax of ${safeName}">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
@@ -808,7 +1370,8 @@ class SpliceTapPopup {
      * real array), the controls only appear on the unfiltered list.
      */
     getReorderHTML(safeId, safeName, index = 0) {
-        if (this.searchTerm) return '';
+        // B3-GROUPS: a group filter shows a subset, like a search does.
+        if (this.searchTerm || this.groupFilter) return '';
         // PER-59: precedence is position, and a new broad rule far down the list
         // is shadowed by anything above it, so "Move to top" is one press
         // instead of N. Pointless on the row that is already first.
@@ -1112,6 +1675,16 @@ class SpliceTapPopup {
         // A-19: the static markup this replaces (popup.html) uses <h2> to
         // avoid skipping a level after the popup's single <h1> — mirror that
         // here so the heading hierarchy stays correct once JS takes over.
+        // B3-GROUPS: and a group filter that shows nothing says so.
+        if (!searchTerm && this.groupFilter && (this.rules || []).length > 0) {
+            const none = this.groupFilter === 'none';
+            return `
+                <div class="empty-state">
+                    <h2>${none ? 'No ungrouped rules' : 'No rules in this group'}</h2>
+                    <p>${none ? 'Every rule is in a group.' : 'Use Move to group on a rule to add it here.'}</p>
+                </div>
+            `;
+        }
         if (searchTerm) {
             return `
                 <div class="empty-state">
@@ -1165,7 +1738,7 @@ class SpliceTapPopup {
         // Rule cards (click to edit)
         document.querySelectorAll('.rule-card').forEach(card => {
             card.addEventListener('click', (e) => {
-                if (!e.target.closest('.rule-checkbox') && !e.target.closest('.rule-action')) {
+                if (!e.target.closest('.rule-checkbox') && !e.target.closest('.rule-action') && !e.target.closest('.rule-panel')) {
                     this.editRule(card.dataset.ruleId);
                 }
             });
@@ -1211,7 +1784,8 @@ class SpliceTapPopup {
 
                 const card = e.target.closest('.rule-card');
                 if (card) {
-                    card.classList.toggle('disabled', !rule.enabled);
+                    // B3-GROUPS: still inactive when the rule's group is off.
+                    card.classList.toggle('disabled', !this.isEffective(rule));
                     // PER-76: the chip is rendered once with the row, so it was
                     // left behind (or never added) when the switch moved.
                     const chip = card.querySelector('.disabled-chip');
@@ -1263,6 +1837,12 @@ class SpliceTapPopup {
                 break;
             case 'edit':
                 await this.editRule(ruleId);
+                break;
+            case 'group':
+                this.openGroupMover(ruleId, e.target.closest('.rule-action'));
+                break;
+            case 'history':
+                await this.openHistory(ruleId, e.target.closest('.rule-action'));
                 break;
             case 'copy':
                 await this.copyRule(ruleId);
@@ -1669,9 +2249,12 @@ class SpliceTapPopup {
 
     applySearchFilter() {
         const searchTerm = this.searchTerm || '';
+        // B3-GROUPS: the group filter narrows first; the search narrows what is left.
+        this.keepGroupFilterValid();
+        const pool = this.groupFilter ? this.helpers.filterByGroup(this.rules, this.groups, this.groupFilter) : this.rules;
 
         if (!searchTerm) {
-            this.filteredRules = [...this.rules];
+            this.filteredRules = [...pool];
         } else {
             // U-15: search used to only look at name/url/method — extended
             // to the rule type, redirect destination, and the mock response
@@ -1680,7 +2263,7 @@ class SpliceTapPopup {
             // response — was rebuilt for every rule on every keystroke, even
             // though nothing about the rules changed between keystrokes. It is
             // now computed once per rule and cached until the rules do change.
-            this.filteredRules = this.rules.filter(rule => this._searchHaystack(rule).includes(searchTerm));
+            this.filteredRules = pool.filter(rule => this._searchHaystack(rule).includes(searchTerm));
         }
 
         this.renderRules();
@@ -1694,7 +2277,7 @@ class SpliceTapPopup {
         const countEl = document.getElementById('searchResultCount');
         if (!countEl) return;
 
-        if (this.searchTerm) {
+        if (this.searchTerm || this.groupFilter) {
             countEl.hidden = false;
             const total = this.rules.length;
             countEl.textContent = `${this.filteredRules.length} of ${total} rule${total === 1 ? '' : 's'}`;
@@ -1800,7 +2383,8 @@ class SpliceTapPopup {
         
         if (!statusDot || !statusText) return;
         
-        const enabledCount = this.rules.filter(r => r.enabled).length;
+        // B3-GROUPS: only rules that can act count - on, and in a group that is on.
+        const enabledCount = this.rules.filter(r => this.isEffective(r)).length;
 
         // Update body class for CSS styling
         document.body.classList.toggle('is-active', this.isActive && enabledCount > 0);
@@ -2369,6 +2953,12 @@ class SpliceTapPopup {
         const count = (this.rules || []).length;
         const countEl = document.getElementById('exportCount');
         if (countEl) countEl.textContent = String(count);
+        // B3-GROUPS: the export carries the groups too.
+        const groupsEl = document.getElementById('exportGroups');
+        if (groupsEl) {
+            const g = (this.groups || []).length;
+            groupsEl.textContent = g ? ` and ${this.helpers.plural(g, 'group')}` : '';
+        }
 
         const infoEl = document.getElementById('storageInfo');
         if (!infoEl) return;
@@ -2396,10 +2986,13 @@ class SpliceTapPopup {
         // PER-62: hitCount and friends are this browser's own bookkeeping.
         // Exporting them made a shared pack arrive with someone else's traffic
         // counts ("40 hits" on a rule that has never run here).
-        const payload = {
-            exportedAt: new Date().toISOString(),
-            rules: rules.map((rule) => this.stripRuntimeFields(rule))
-        };
+        // B3-GROUPS: { version: 2, rules, groups } once any group exists,
+        // otherwise the format this has always written.
+        const payload = this.helpers.exportPayload(
+            rules.map((rule) => this.stripRuntimeFields(rule)),
+            this.groups,
+            new Date().toISOString()
+        );
         const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
         const a = document.createElement('a');
         a.href = url;
@@ -2472,12 +3065,12 @@ class SpliceTapPopup {
         const warn = document.getElementById('importReplaceWarn');
         const count = (this.rules || []).length;
         const replacing = !!merge && !merge.checked && count > 0;
-        const offer = this.requestlyOffer;
+        const offer = this.importOffer;
 
         this.replaceArmed = 0;
-        // B2-F6: while the pasted JSON is a Requestly export, "Convert N
-        // Requestly rules" is the primary action and the plain Import (which
-        // could only refuse it) steps aside.
+        // B2-F6 / B3-IMPORTERS: while the pasted text is another tool's export,
+        // "Convert N <Tool> rules" is the primary action and the plain Import
+        // (which could only refuse it) steps aside.
         const style = (button, label) => {
             button.textContent = label;
             button.classList.toggle('is-danger', replacing);
@@ -2492,14 +3085,14 @@ class SpliceTapPopup {
             if (offer) {
                 style(convert, replacing
                     ? `Replace all ${count} with ${offer.count} converted`
-                    : window.SpliceTapPopupHelpers.convertLabel(offer.count));
+                    : window.SpliceTapPopupHelpers.convertLabel(offer.count, offer.label));
             }
         }
         const note = document.getElementById('importOffer');
         if (note) {
             note.hidden = !offer;
             note.textContent = offer
-                ? `This looks like a Requestly export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. SpliceTap converts what it can and lists anything it could not.`
+                ? `This looks like a ${offer.label} export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. SpliceTap converts what it can and lists anything it could not.`
                 : '';
         }
         if (warn) {
@@ -2513,43 +3106,74 @@ class SpliceTapPopup {
      * it is a Requestly export, offer to convert it. Nothing here can throw: a
      * half-typed paste is simply not JSON yet.
      */
-    scheduleRequestlyCheck() {
-        clearTimeout(this._requestlyTimer);
-        this._requestlyTimer = setTimeout(() => this.refreshRequestlyOffer({ announce: true }), 150);
+    scheduleImportCheck() {
+        clearTimeout(this._importCheckTimer);
+        this._importCheckTimer = setTimeout(() => this.refreshImportOffer({ announce: true }), 150);
     }
 
-    /** Parse the import box. Returns { parsed } or { error }. */
+    /**
+     * Parse the import box. Returns one of
+     *   { empty: true }
+     *   { parsed, candidates: [parsed] }            JSON
+     *   { xml: true, candidates: [text, document] } markup (Charles exports are XML)
+     *   { error }                                   neither
+     * `candidates` are the forms an importer's detect() is tried with.
+     */
     readImportJson() {
         const ta = document.getElementById('importJson');
         const raw = ((ta && ta.value) || '').trim();
         if (!raw) return { empty: true };
         try {
-            return { parsed: JSON.parse(raw) };
+            const parsed = JSON.parse(raw);
+            return { parsed, candidates: [parsed] };
         } catch (error) {
-            return { error };
+            if (!this.helpers.looksLikeXml(raw)) return { error };
+            // B3-IMPORTERS: Charles exports are XML. An importer gets the text and,
+            // if it parses, the document; a document that does not parse is not offered.
+            const candidates = [raw];
+            try {
+                const doc = new DOMParser().parseFromString(raw, 'text/xml');
+                if (!doc.getElementsByTagName('parsererror').length) candidates.push(doc);
+            } catch (parseError) {
+                // The text alone is still tried.
+            }
+            return { xml: true, raw, candidates };
         }
     }
 
     /**
-     * Decide whether the box holds a Requestly export and show or hide the
-     * "Convert N Requestly rules" action to match. Returns the offer or null.
+     * Decide whether the box holds an export from a tool an importer is
+     * loaded for, and show or hide the "Convert N <Tool> rules" action to
+     * match. Returns the offer or null.
      */
-    refreshRequestlyOffer({ announce = false } = {}) {
-        const helpers = window.SpliceTapPopupHelpers;
+    refreshImportOffer({ announce = false } = {}) {
+        const helpers = this.helpers;
         const read = this.readImportJson();
-        const importer = helpers.requestlyImporter();
         let next = null;
-        if (read.parsed !== undefined && importer && helpers.detectRequestly(importer, read.parsed)) {
-            next = { count: helpers.countRequestlyRules(read.parsed) };
+        if (read.candidates && !(read.parsed !== undefined && helpers.looksNative(read.parsed))) {
+            const hit = helpers.findImporter(helpers.availableImporters(), read.candidates);
+            if (hit) {
+                next = {
+                    id: hit.entry.id,
+                    label: hit.entry.label,
+                    importer: hit.entry.importer,
+                    candidate: hit.candidate,
+                    count: helpers.countImportable(hit.entry, hit.candidate)
+                };
+            }
         }
-        const was = this.requestlyOffer;
+        const was = this.importOffer;
         if (!next && !was) return null;
-        if (next && was && next.count === was.count) return next;
-        this.requestlyOffer = next;
+        if (next && was && next.count === was.count && next.id === was.id) {
+            // Same tool, same size: keep the button, but convert what is in the box now.
+            this.importOffer = next;
+            return next;
+        }
+        this.importOffer = next;
         // A replace confirmation was for the other action; start it over.
         this.updateImportMode();
-        if (next && announce && (!was || was.count !== next.count)) {
-            this.announce(`This looks like a Requestly export with ${next.count} rule${next.count === 1 ? '' : 's'}. Use "${helpers.convertLabel(next.count)}" to import them.`, 'info');
+        if (next && announce) {
+            this.announce(`This looks like a ${next.label} export with ${next.count} rule${next.count === 1 ? '' : 's'}. Use "${helpers.convertLabel(next.count, next.label)}" to import them.`, 'info');
         }
         return next;
     }
@@ -2562,7 +3186,7 @@ class SpliceTapPopup {
     /** First click of a replace-mode import: say what is about to be lost. */
     armReplace(count) {
         // B2-F6: the Convert button is the primary action while it is showing.
-        const btn = document.getElementById(this.requestlyOffer ? 'importConvertBtn' : 'importConfirmBtn');
+        const btn = document.getElementById(this.importOffer ? 'importConvertBtn' : 'importConfirmBtn');
         const warn = document.getElementById('importReplaceWarn');
         const noun = `${count} rule${count === 1 ? '' : 's'}`;
         this.replaceArmed = count;
@@ -2650,7 +3274,22 @@ class SpliceTapPopup {
             return;
         }
         const parsed = read.parsed;
+        // B3-IMPORTERS: markup is only ever for a converter; with none that
+        // recognises it, say so in terms of what was pasted, not "invalid JSON".
+        if (read.xml) {
+            const offered = this.refreshImportOffer({ announce: false });
+            if (offered) {
+                this.focusConvert(offered);
+                return;
+            }
+            this.showError(read.candidates.length < 2
+                ? 'That XML could not be read — is it complete?'
+                : 'That XML is not an export SpliceTap can convert (it reads Charles rewrite, map-remote and block-list exports).');
+            return;
+        }
         const incoming = Array.isArray(parsed) ? parsed : parsed && parsed.rules;
+        // B3-GROUPS: a version 2 export carries its groups beside the rules.
+        const incomingGroups = (parsed && !Array.isArray(parsed) && Array.isArray(parsed.groups)) ? parsed.groups : [];
 
         // A Requestly export (rules with `ruleType` and `pairs`, plus group
         // objects) is well-formed — just not SpliceTap's schema. It used to be
@@ -2660,12 +3299,9 @@ class SpliceTapPopup {
         // converter loaded, the explanation is now the "Convert N Requestly
         // rules" action; this click shows it (the paste already did, if the
         // box saw the input event) and hands focus to it.
-        const offer = this.refreshRequestlyOffer({ announce: false });
+        const offer = this.refreshImportOffer({ announce: false });
         if (offer) {
-            const label = window.SpliceTapPopupHelpers.convertLabel(offer.count);
-            this.announce(`This looks like a Requestly export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. Use "${label}" to import them.`, 'info');
-            const convert = document.getElementById('importConvertBtn');
-            if (convert) convert.focus();
+            this.focusConvert(offer);
             return;
         }
         if (!Array.isArray(incoming) || !incoming.length) {
@@ -2680,55 +3316,65 @@ class SpliceTapPopup {
             return;
         }
 
-        await this.importRules(incoming, { ta });
+        await this.importRules(incoming, { ta, groups: incomingGroups });
+    }
+
+    /** Point the user at the Convert action and say what it will do. */
+    focusConvert(offer) {
+        this.announce(`This looks like a ${offer.label} export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. Use "${this.helpers.convertLabel(offer.count, offer.label)}" to import them.`, 'info');
+        const convert = document.getElementById('importConvertBtn');
+        if (convert) convert.focus();
     }
 
     /**
-     * B2-F6: the "Convert N Requestly rules" action. Runs the converter over
-     * what is in the box now, then imports the result through the same
-     * append-and-dedupe path as any other import; the conversion report
-     * (converted / skipped with reasons / warnings) lands in the persistent
-     * import-report area.
+     * B2-F6 / B3-IMPORTERS: the "Convert N <Tool> rules" action. Runs the
+     * converter over what is in the box now, then imports the result through
+     * the same append-and-dedupe path as any other import; the conversion
+     * report (converted / skipped with reasons / warnings) lands in the
+     * persistent import-report area. Groups the converter returns (Requestly)
+     * are imported with the rules.
      */
-    async convertRequestly() {
+    async convertImport() {
         const ta = document.getElementById('importJson');
-        const helpers = window.SpliceTapPopupHelpers;
-        const importer = helpers.requestlyImporter();
-        const read = this.readImportJson();
-        if (!importer || read.parsed === undefined || !helpers.detectRequestly(importer, read.parsed)) {
+        const helpers = this.helpers;
+        const was = this.importOffer;
+        const offer = this.refreshImportOffer({ announce: false });
+        if (!offer) {
             // The text changed under the button, or the converter is gone.
-            this.refreshRequestlyOffer({ announce: false });
-            this.showError('That is no longer a Requestly export');
+            this.showError(`That is no longer a${was && /^[AEIOU]/i.test(was.label) ? 'n' : ''} ${(was && was.label) || 'Requestly'} export`);
             return;
         }
 
         let result;
         try {
-            result = helpers.normalizeConversion(importer.convert(read.parsed));
+            result = helpers.normalizeConversion(offer.importer.convert(offer.candidate));
         } catch (error) {
             // Handled: the user is told below, so this is a warning, not a crash.
-            console.warn('Requestly conversion failed:', error);
-            this.showError(`Could not convert the Requestly rules: ${error && error.message ? error.message : 'unexpected error'}`);
+            console.warn(`${offer.label} conversion failed:`, error);
+            this.showError(`Could not convert the ${offer.label} rules: ${error && error.message ? error.message : 'unexpected error'}`);
             return;
         }
 
-        const found = helpers.countRequestlyRules(read.parsed);
         const conversion = {
-            total: Math.max(found, result.rules.length + result.skipped.length),
+            tool: offer.label,
+            total: Math.max(offer.count,result.rules.length + result.skipped.length),
             converted: result.rules.length,
             skipped: result.skipped.map((item) => ({ name: item.name, errors: [item.reason], notConverted: true })),
             warnings: result.warnings,
             names: result.rules.map((rule) => rule.name)
         };
-        await this.importRules(result.rules, { ta, conversion });
+        await this.importRules(result.rules, { ta, conversion, groups: result.groups });
     }
 
     /**
      * The shared back half of every import: fresh ids on merge, exact
      * duplicates skipped, the background's own validation, and the report.
-     * `conversion` is set when the rules came out of the Requestly converter.
+     * `conversion` is set when the rules came out of a converter.
+     * B3-GROUPS: `groups` are the groups that came with the file (a version 2
+     * export, or Requestly's). Merge mode appends the ones that are new by id
+     * or name and sends the union; replace mode sends them as the whole set.
      */
-    async importRules(incoming, { ta, conversion = null } = {}) {
+    async importRules(incoming, { ta, conversion = null, groups = [] } = {}) {
         const merge = document.getElementById('importMerge');
         const keepExisting = merge ? merge.checked : true;
 
@@ -2737,9 +3383,11 @@ class SpliceTapPopup {
         // open, and "keep existing" promises not to lose those. Replace mode
         // needs the live count too, for its confirmation.
         let existing = [];
+        let existingGroups = this.groups || [];
         try {
             const fresh = await this.sendMessage({ type: 'getRules' });
             existing = (fresh && fresh.success && Array.isArray(fresh.rules)) ? fresh.rules : (this.rules || []);
+            if (fresh && fresh.success && Array.isArray(fresh.groups)) existingGroups = fresh.groups;
         } catch (error) {
             existing = this.rules || [];
         }
@@ -2761,14 +3409,21 @@ class SpliceTapPopup {
             }
         }
 
+        // B3-GROUPS: which groups the import leaves behind, and where an
+        // incoming group is one the user already has (by id or name) its rules
+        // join that group instead of making a twin.
+        const plan = this.helpers.planGroupImport(existingGroups, groups, { merge: keepExisting });
+        for (const item of plan.skipped) skipped.push(item);
+
         // Fresh ids on merge so imported rules can never collide with, and
         // therefore overwrite, a rule already stored under the same id.
         const prepared = [];
-        for (const rule of incoming) {
-            if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+        for (const original of incoming) {
+            if (!original || typeof original !== 'object' || Array.isArray(original)) {
                 skipped.push({ name: '', errors: ['Not a rule object'] });
                 continue;
             }
+            const rule = this.helpers.carryRuleGroup(original, plan.remap, plan.groups);
             const signature = this.ruleSignature(rule);
             if (known.has(signature)) {
                 skipped.push({ name: rule.name, errors: [`Exact duplicate of "${known.get(signature)}"`], duplicate: true });
@@ -2798,15 +3453,23 @@ class SpliceTapPopup {
         }
 
         try {
-            const response = await this.sendMessage({
+            const message = {
                 type: 'setRules',
                 rules: keepExisting ? [...existing, ...prepared] : prepared
-            });
+            };
+            // B3-GROUPS: replace mode replaces the groups too (an import with
+            // none clears them); merge mode sends the union, and only when the
+            // file brought groups, so a background without groups never sees the key.
+            if (!keepExisting) message.groups = plan.groups;
+            else if (groups.length) message.groups = plan.groups;
+            const response = await this.sendMessage(message);
             if (!response || !response.success) {
                 this.showError(`Import failed${response && response.error ? `: ${response.error}` : ''}`);
                 return;
             }
             this.rules = response.rules || [];
+            if (Array.isArray(response.groups)) this.groups = response.groups;
+            else if (message.groups) this.groups = message.groups;
 
             // PER-27: the background names each rule it refused and why.
             const rejected = this.normalizeRejected(response.rejected);
@@ -2820,7 +3483,8 @@ class SpliceTapPopup {
                 replaced: keepExisting ? 0 : existing.length,
                 ta,
                 dnrWarning: response.dnrWarning,
-                conversion
+                conversion,
+                groupsAdded: plan.added
             });
         } catch (error) {
             console.error('Import failed:', error);
@@ -2829,13 +3493,13 @@ class SpliceTapPopup {
     }
 
     /** Summarise an import: toast it, record the details, refresh the views. */
-    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null }) {
+    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0 }) {
         const duplicates = skipped.filter((item) => item.duplicate).length;
         const notConverted = skipped.filter((item) => item.notConverted).length;
         const invalid = skipped.length - duplicates - notConverted;
         const summary = window.SpliceTapPopupHelpers.importSummary({
-            added, replaced, duplicates, notConverted, invalid,
-            ...(conversion ? { total: conversion.total, converted: conversion.converted } : {})
+            added, replaced, duplicates, notConverted, invalid, groupsAdded,
+            ...(conversion ? { total: conversion.total, converted: conversion.converted, tool: conversion.tool } : {})
         });
 
         // B2-F6: a conversion always leaves a report (what became what, and any
@@ -2862,7 +3526,7 @@ class SpliceTapPopup {
         }
 
         if (ta) ta.value = '';
-        this.refreshRequestlyOffer({ announce: false }); // the box is empty now: no offer
+        this.refreshImportOffer({ announce: false }); // the box is empty now: no offer
         this.togglePanel('importPanel', 'importToggleBtn', false);
         this.updateImportMode();
         this.applySearchFilter();
@@ -3004,10 +3668,22 @@ class SpliceTapPopup {
             // people use to mean "cancel this". Close the innermost open thing
             // first, and only fall through to closing the popup when there is
             // nothing left to dismiss.
-            const openPanel = document.querySelector('.sub-panel:not([hidden])');
+            // B3-GROUPS: only a panel that is actually on screen counts (the
+            // group form lives in the Rules pane, the import panel in Data).
+            const openPanel = Array.from(document.querySelectorAll('.sub-panel:not([hidden])'))
+                .find((el) => el.getClientRects().length > 0);
             if (openPanel) {
-                const trigger = openPanel.id === 'importPanel' ? 'importToggleBtn' : 'resetAllBtn';
-                this.togglePanel(openPanel.id, trigger, false);
+                if (openPanel.id === 'groupForm') this.closeGroupForm();
+                else if (openPanel.id === 'groupDeletePanel') this.closeGroupDelete();
+                else this.togglePanel(openPanel.id, openPanel.id === 'importPanel' ? 'importToggleBtn' : 'resetAllBtn', false);
+                return;
+            }
+            if (document.querySelector('.rule-panel')) {
+                const open = document.querySelector('.rule-panel');
+                const card = open.closest('.rule-card');
+                this.closeRulePanels();
+                const trigger = card && card.querySelector(`.rule-action[data-action="${open.dataset.panel}"]`);
+                if (trigger) trigger.focus();
                 return;
             }
 

@@ -76,9 +76,9 @@
         return requestlyRuleItems(parsed).length;
     }
 
-    /** "Convert 1 Requestly rule" / "Convert 3 Requestly rules". */
-    function convertLabel(count) {
-        return 'Convert ' + count + ' Requestly rule' + (count === 1 ? '' : 's');
+    /** "Convert 1 Requestly rule" / "Convert 3 ModHeader rules". B3-IMPORTERS: any tool's name. */
+    function convertLabel(count, tool) {
+        return 'Convert ' + count + ' ' + (tool || 'Requestly') + ' rule' + (count === 1 ? '' : 's');
     }
 
     /**
@@ -116,7 +116,9 @@
             name: item && item.name ? String(item.name) : '',
             message: item && item.message ? String(item.message) : ''
         })).filter((item) => item.message);
-        return { rules, skipped, warnings };
+        // B3-GROUPS: Requestly groups come back as SpliceTap groups.
+        const groups = (Array.isArray(out.groups) ? out.groups : []).filter((g) => g && typeof g === 'object' && !Array.isArray(g));
+        return { rules, skipped, warnings, groups };
     }
 
     /**
@@ -140,12 +142,15 @@
             const converted = parts.converted !== undefined
                 ? Number(parts.converted) || 0
                 : Math.max(total - notConverted, 0);
-            summary = 'Converted ' + converted + ' of ' + total + ' Requestly rule' + (total === 1 ? '' : 's')
+            summary = 'Converted ' + converted + ' of ' + total + ' ' + (parts.tool || 'Requestly') + ' rule' + (total === 1 ? '' : 's')
                 + ', imported ' + added;
         } else {
             summary = 'Imported ' + added + ' rule' + (added === 1 ? '' : 's');
         }
         if (replaced) summary += ', replacing ' + replaced;
+        // B3-GROUPS: groups that came with the file.
+        const groupsAdded = Number(parts.groupsAdded) || 0;
+        if (groupsAdded) summary += ', added ' + groupsAdded + ' group' + (groupsAdded === 1 ? '' : 's');
         if (left) {
             const bits = [];
             if (notConverted) bits.push(notConverted + ' not converted');
@@ -156,11 +161,248 @@
         return summary;
     }
 
+    // ---- B3-GROUPS: rule groups ------------------------------------------
+
+    const GROUP_NAME_MAX = 60;
+    const GROUP_ID_MAX = 64;
+
+    function mintGroupId() {
+        return 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
+    }
+
+    /** The group a rule belongs to, or null. An unknown groupId counts as ungrouped. */
+    function groupOf(rule, groups) {
+        const id = rule && rule.groupId;
+        if (typeof id !== 'string' || !id) return null;
+        return (Array.isArray(groups) ? groups : []).find((g) => g && g.id === id) || null;
+    }
+
+    /** A rule acts when it is on and is either ungrouped or in a group that is on. */
+    function isEffective(rule, groups) {
+        if (!rule || rule.enabled !== true) return false;
+        const group = groupOf(rule, groups);
+        return !group || group.enabled === true;
+    }
+
+    /** "On, but its group is off": the case the row shows as inactive. */
+    function isGroupOff(rule, groups) {
+        if (!rule || rule.enabled !== true) return false;
+        const group = groupOf(rule, groups);
+        return !!group && group.enabled !== true;
+    }
+
+    /** Rule counts per group id, plus how many rules are ungrouped. */
+    function groupCounts(rules, groups) {
+        const counts = new Map((Array.isArray(groups) ? groups : []).map((g) => [g.id, 0]));
+        let ungrouped = 0;
+        for (const rule of Array.isArray(rules) ? rules : []) {
+            const group = groupOf(rule, groups);
+            if (group) counts.set(group.id, (counts.get(group.id) || 0) + 1);
+            else ungrouped++;
+        }
+        return { counts, ungrouped };
+    }
+
+    /** filter: '' / 'all' = everything, 'none' = ungrouped, otherwise a group id. */
+    function filterByGroup(rules, groups, filter) {
+        const list = Array.isArray(rules) ? rules : [];
+        if (!filter || filter === 'all') return list.slice();
+        if (filter === 'none') return list.filter((r) => !groupOf(r, groups));
+        return list.filter((r) => groupOf(r, groups) && r.groupId === filter);
+    }
+
+    /**
+     * One group from untrusted input: { group } or { error }. Messages open
+     * with "Group", like the schema's.
+     */
+    function sanitizeGroup(raw, mint) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'Group must be an object' };
+        const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+        if (!name) return { error: 'Group name is required', name: '' };
+        if (name.length > GROUP_NAME_MAX) return { error: 'Group name must be at most ' + GROUP_NAME_MAX + ' characters', name };
+        let id = raw.id;
+        if (typeof id !== 'string' || !id || id.length > GROUP_ID_MAX || /[\u0000-\u001f\u007f]/.test(id)) {
+            if (id !== undefined && id !== null && id !== '') return { error: 'Group id must be 1-' + GROUP_ID_MAX + ' characters without control characters', name };
+            id = (mint || mintGroupId)();
+        }
+        return { group: { id, name, enabled: raw.enabled !== false } };
+    }
+
+    /** { groups, skipped:[{name, errors}] } from a list of untrusted groups. */
+    function sanitizeGroups(list, mint) {
+        const groups = [];
+        const skipped = [];
+        const seen = new Set();
+        for (const raw of Array.isArray(list) ? list : []) {
+            const out = sanitizeGroup(raw, mint);
+            if (out.error) {
+                skipped.push({ name: out.name || '', errors: [out.error] });
+            } else if (!seen.has(out.group.id)) {
+                seen.add(out.group.id);
+                groups.push(out.group);
+            }
+        }
+        return { groups, skipped };
+    }
+
+    /**
+     * Work out the groups an import leaves behind.
+     *   merge   - keep `existing`, append the incoming groups that are new by
+     *             id or by (case-insensitive) name. An incoming group that
+     *             matches an existing one is not added; its rules join the
+     *             existing group (`remap` records the id change).
+     *   replace - the incoming groups are the whole set.
+     * Returns { groups, remap, added, skipped }.
+     */
+    function planGroupImport(existing, incoming, { merge = true, mint } = {}) {
+        const clean = sanitizeGroups(incoming, mint);
+        if (!merge) return { groups: clean.groups, remap: {}, added: clean.groups.length, skipped: clean.skipped };
+
+        const groups = (Array.isArray(existing) ? existing : []).filter((g) => g && typeof g === 'object').map((g) => ({ ...g }));
+        const byId = new Map(groups.map((g) => [g.id, g]));
+        const byName = new Map(groups.map((g) => [String(g.name).trim().toLowerCase(), g]));
+        const remap = {};
+        let added = 0;
+        for (const g of clean.groups) {
+            const match = byId.get(g.id) || byName.get(g.name.toLowerCase());
+            if (match) {
+                if (match.id !== g.id) remap[g.id] = match.id;
+                continue;
+            }
+            groups.push(g);
+            byId.set(g.id, g);
+            byName.set(g.name.toLowerCase(), g);
+            added++;
+        }
+        return { groups, remap, added, skipped: clean.skipped };
+    }
+
+    /** The rule with its group id carried over `remap`, or dropped if no such group is left. */
+    function carryRuleGroup(rule, remap, groups) {
+        if (!rule || typeof rule !== 'object' || !('groupId' in rule)) return rule;
+        const next = { ...rule };
+        const mapped = Object.prototype.hasOwnProperty.call(remap || {}, next.groupId) ? remap[next.groupId] : next.groupId;
+        if ((Array.isArray(groups) ? groups : []).some((g) => g.id === mapped)) next.groupId = mapped;
+        else delete next.groupId;
+        return next;
+    }
+
+    /** What Export writes: today's format, or version 2 once any group exists. */
+    function exportPayload(rules, groups, exportedAt) {
+        const list = Array.isArray(groups) ? groups.map((g) => ({ id: g.id, name: g.name, enabled: g.enabled === true })) : [];
+        if (!list.length) return { exportedAt, rules };
+        return { version: 2, exportedAt, rules, groups: list };
+    }
+
+    /** "Auth (3 rules)" style option text for the filter. */
+    function plural(n, word) {
+        return n + ' ' + word + (n === 1 ? '' : 's');
+    }
+
+    // ---- PER-65: a rule's version history --------------------------------
+
+    /** One line describing a stored version of a rule. */
+    function versionSummary(rule) {
+        const r = (rule && typeof rule === 'object') ? rule : {};
+        const url = r.match && r.match.url ? ' · ' + r.match.url : '';
+        return String(r.name || 'Unnamed Rule') + ' — ' + String(r.type || 'mock') + url;
+    }
+
+    /** "3 min ago" for a version's savedAt, or "an unknown time" when it is not a date. */
+    function versionAge(savedAt, now) {
+        const t = Date.parse(savedAt);
+        if (!Number.isFinite(t)) return 'an unknown time';
+        return formatAgo(Math.max(0, Number(now) - t));
+    }
+
+    // ---- B3-IMPORTERS: every converter that loaded -----------------------
+
+    const TOOLS = [
+        { id: 'requestly', label: 'Requestly' },
+        { id: 'modheader', label: 'ModHeader' },
+        { id: 'resourceoverride', label: 'Resource Override' },
+        { id: 'charles', label: 'Charles' }
+    ];
+
+    const normaliseKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    /**
+     * Every importer on window.SpliceTapImporters that has detect() and
+     * convert(), known tools first in the order above. Keys are matched
+     * loosely (resourceOverride, resource-override, ...) because each module
+     * is its own file.
+     */
+    function availableImporters(scope) {
+        const root = scope || global;
+        const registry = root && root.SpliceTapImporters;
+        if (!registry || typeof registry !== 'object') return [];
+        const found = new Map();
+        for (const key of Object.keys(registry)) {
+            const importer = registry[key];
+            if (!importer || typeof importer.detect !== 'function' || typeof importer.convert !== 'function') continue;
+            const id = normaliseKey(key);
+            if (!found.has(id)) found.set(id, { id, label: (TOOLS.find((t) => t.id === id) || { label: key }).label, importer });
+        }
+        const known = TOOLS.map((t) => found.get(t.id)).filter(Boolean);
+        const others = Array.from(found.values()).filter((f) => !TOOLS.some((t) => t.id === f.id));
+        return known.concat(others);
+    }
+
+    /** A SpliceTap file (v2, or rules with a `match` and a `type`) is never offered for conversion. */
+    function looksNative(parsed) {
+        if (!parsed || typeof parsed !== 'object') return false;
+        if (!Array.isArray(parsed) && parsed.version === 2 && Array.isArray(parsed.rules)) return true;
+        const list = Array.isArray(parsed) ? parsed : parsed.rules;
+        return Array.isArray(list) && list.some((r) => r && typeof r === 'object' && !Array.isArray(r)
+            && r.match && typeof r.match === 'object' && typeof r.type === 'string');
+    }
+
+    /** Pasted text that is markup rather than JSON (Charles exports are XML). */
+    function looksLikeXml(text) {
+        return /^\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<[A-Za-z]/.test(String(text || ''));
+    }
+
+    /**
+     * Which importer (if any) takes this input. `candidates` are the forms of
+     * the input to try - the parsed JSON, or for XML the text and the parsed
+     * document. Returns { importer entry, candidate } or null. detect() on
+     * untrusted input never throws out of here.
+     */
+    function findImporter(importers, candidates) {
+        for (const entry of importers) {
+            for (const candidate of candidates) {
+                if (candidate === undefined || candidate === null) continue;
+                try {
+                    if (entry.importer.detect(candidate)) return { entry, candidate };
+                } catch (error) {
+                    // not this tool
+                }
+            }
+        }
+        return null;
+    }
+
+    /** How many rules a file holds, for "Convert N <Tool> rules". */
+    function countImportable(entry, candidate) {
+        if (entry.id === 'requestly') return countRequestlyRules(candidate);
+        try {
+            if (typeof entry.importer.count === 'function') return Number(entry.importer.count(candidate)) || 0;
+            const out = normalizeConversion(entry.importer.convert(candidate));
+            return out.rules.length + out.skipped.length;
+        } catch (error) {
+            return 0;
+        }
+    }
+
     const api = {
         formatAgo, tabStatusText,
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,
-        normalizeConversion, importSummary
+        normalizeConversion, importSummary,
+        GROUP_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
+        sanitizeGroup, sanitizeGroups, planGroupImport, carryRuleGroup, exportPayload, plural,
+        versionSummary, versionAge,
+        availableImporters, looksNative, looksLikeXml, findImporter, countImportable
     };
 
     if (typeof module !== 'undefined' && module.exports) {

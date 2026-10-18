@@ -1882,6 +1882,305 @@ body.theme-light .rules-list {
   }
 }
 
+/* ── B3-GROUPS: the group bar, the group name on a row, row panels ───── */
+.group-bar {
+  padding: 0 16px 8px;
+}
+
+.group-bar-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.group-bar-title {
+  flex: 1;
+  min-width: 56px;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.group-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+}
+
+.group-filter[hidden] {
+  display: none;
+}
+
+.group-filter select,
+.rule-panel-select,
+.group-form input[type="text"] {
+  min-height: 26px;
+  max-width: 150px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.71875rem;
+}
+
+.group-form input[type="text"] {
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin-top: 4px;
+}
+
+.group-filter select:focus-visible,
+.rule-panel-select:focus-visible,
+.group-form input[type="text"]:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+
+.group-help {
+  margin-top: 6px;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.group-help[hidden],
+.group-chips[hidden] {
+  display: none;
+}
+
+.group-chips {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  /* Many groups scroll rather than push the rules off a 560px popup. */
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  font-size: 0.71875rem;
+}
+
+.group-chip-name {
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.group-chip.is-off .group-chip-name {
+  color: var(--text-muted);
+}
+
+.group-chip-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.625rem;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-chip);
+  color: var(--text-muted);
+}
+
+.group-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-chip-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.group-chip-btn:hover {
+  background: var(--bg-chip);
+  color: var(--text-main);
+}
+
+.group-chip-btn:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+
+.group-chip-state,
+.group-off-chip {
+  font-size: 0.59375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+body.theme-light .group-chip-state,
+body.theme-light .group-off-chip {
+  background: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+
+.group-form,
+.group-delete {
+  margin: 8px 0 0;
+}
+
+.group-form-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.group-form-label {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.71875rem;
+  color: var(--text-muted);
+}
+
+.rule-group-label {
+  min-width: 0;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rule-group-label.is-off {
+  border-style: dashed;
+}
+
+/* Move to group / History open under their row. The action strip is centred
+   on the whole row, so while a panel is open it stays level with the title. */
+.rule-card.has-panel {
+  cursor: default;
+}
+
+.rule-card.has-panel .rule-actions {
+  top: 23px;
+}
+
+.rule-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px 10px 14px;
+  border-top: 1px solid var(--hairline);
+  background: var(--bg-card);
+  font-size: 0.71875rem;
+  cursor: default;
+}
+
+.rule-panel-label,
+.rule-panel-note {
+  color: var(--text-muted);
+}
+
+.rule-panel-note {
+  flex-basis: 100%;
+  line-height: 1.5;
+}
+
+.rule-panel-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.history-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-when {
+  flex-shrink: 0;
+  min-width: 64px;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+}
+
+.history-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 400% zoom: the bar and panels stack instead of crowding one line. */
+@media (max-width: 300px) {
+  .group-bar {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .group-filter select {
+    max-width: 100px;
+  }
+
+  .group-chip-name {
+    max-width: 70px;
+  }
+
+  .rule-card.has-panel .rule-actions {
+    top: auto;
+  }
+
+  .history-item {
+    flex-wrap: wrap;
+  }
+}
+
 /* ── Motion / forced colours ────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1968,8 +2267,27 @@ body.theme-light .rules-list {
   .disabled-chip,
   .rule-scope-chip,
   .rule-shadow-chip,
+  .group-chip-state,
+  .group-off-chip,
   .set-note {
     border: 1px solid CanvasText;
+  }
+
+  /* B3-GROUPS: the chips, filter and panels keep a visible edge and focus. */
+  .group-chip,
+  .rule-group-label,
+  .rule-panel,
+  .group-filter select,
+  .rule-panel-select,
+  .group-form input[type="text"] {
+    border-color: CanvasText;
+  }
+
+  .group-filter select:focus-visible,
+  .rule-panel-select:focus-visible,
+  .group-form input[type="text"]:focus-visible,
+  .group-chip-btn:focus-visible {
+    outline-color: Highlight;
   }
 
   .toast {
