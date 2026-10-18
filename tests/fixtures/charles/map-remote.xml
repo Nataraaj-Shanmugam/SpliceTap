@@ -1,0 +1,46 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<?charles serialisation-version='2.0' ?>
+<map>
+  <toolEnabled>true</toolEnabled>
+  <mappings>
+    <mapMapping>
+      <sourceLocation>
+        <protocol>https</protocol>
+        <host>www.example.com</host>
+        <port>443</port>
+      </sourceLocation>
+      <destLocation>
+        <protocol>http</protocol>
+        <host>localhost</host>
+        <port>3000</port>
+      </destLocation>
+      <preserveHostHeader>false</preserveHostHeader>
+      <enabled>true</enabled>
+    </mapMapping>
+    <mapMapping>
+      <sourceLocation>
+        <host>api.example.com</host>
+        <path>/v1/users</path>
+      </sourceLocation>
+      <destLocation>
+        <protocol>https</protocol>
+        <host>staging.example.com</host>
+        <path>/v2/people</path>
+      </destLocation>
+      <preserveHostHeader>true</preserveHostHeader>
+      <enabled>false</enabled>
+    </mapMapping>
+    <mapMapping>
+      <sourceLocation>
+        <host>cdn.example.com</host>
+        <path>/assets/*</path>
+      </sourceLocation>
+      <destLocation>
+        <protocol>https</protocol>
+        <host>localhost</host>
+      </destLocation>
+      <preserveHostHeader>false</preserveHostHeader>
+      <enabled>true</enabled>
+    </mapMapping>
+  </mappings>
+</map>
