@@ -189,7 +189,7 @@ describe('B3-IMPORTERS: the registry', () => {
         require('../src/importers/modheader.js');
         require('../src/importers/resource-override.js');
         require('../src/importers/charles.js');
-        const labels = P.availableImporters(global).map((f) => f.label);
+        const labels = P.availableImporters(globalThis).map((f) => f.label);
         expect(labels).toEqual(expect.arrayContaining(['ModHeader', 'Resource Override', 'Charles']));
     });
 });
