@@ -501,7 +501,7 @@ describe('batch 3: popup groups, history and importers', () => {
                 { id: 'x2', name: 'Imported two', enabled: true, type: 'block', match: { url: '*/imp2*', method: 'GET' }, groupId: 'g2-elsewhere' },
                 { id: 'x3', name: 'Imported three', enabled: true, type: 'block', match: { url: '*/imp3*', method: 'GET' }, groupId: 'missing' }
             ],
-            groups: [{ id: 'gi', name: 'Imported group', enabled: false }, { id: 'g2-elsewhere', name: 'payments', enabled: true }]
+            groups: [{ id: 'gi', name: 'Imported group', enabled: false }, { id: 'g2-elsewhere', name: 'payments', enabled: false }]
         };
 
         test('merge: appends the groups that are new, joins a same-named one, sends the union with setRules', async () => {

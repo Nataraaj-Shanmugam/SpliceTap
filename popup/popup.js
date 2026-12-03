@@ -3414,6 +3414,12 @@ class SpliceTapPopup {
         // join that group instead of making a twin.
         const plan = this.helpers.planGroupImport(existingGroups, groups, { merge: keepExisting });
         for (const item of plan.skipped) skipped.push(item);
+        // BUG-4: a group whose on/off state differs from the same-named one
+        // here is imported as its own group; say so in the report.
+        const groupNotes = (plan.separated || []).map((s) => ({
+            name: s.name,
+            message: `The imported group "${s.name}" is switched ${s.enabled ? 'on' : 'off'} but your existing group of that name is switched ${s.enabled ? 'off' : 'on'}, so its rules were put in a separate group, "${s.into}", which keeps the imported state (they were not added to your existing group).`
+        }));
 
         // Fresh ids on merge so imported rules can never collide with, and
         // therefore overwrite, a rule already stored under the same id.
@@ -3484,7 +3490,8 @@ class SpliceTapPopup {
                 ta,
                 dnrWarning: response.dnrWarning,
                 conversion,
-                groupsAdded: plan.added
+                groupsAdded: plan.added,
+                groupNotes
             });
         } catch (error) {
             console.error('Import failed:', error);
@@ -3493,7 +3500,7 @@ class SpliceTapPopup {
     }
 
     /** Summarise an import: toast it, record the details, refresh the views. */
-    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0 }) {
+    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0, groupNotes = [] }) {
         const duplicates = skipped.filter((item) => item.duplicate).length;
         const notConverted = skipped.filter((item) => item.notConverted).length;
         const invalid = skipped.length - duplicates - notConverted;
@@ -3504,11 +3511,12 @@ class SpliceTapPopup {
 
         // B2-F6: a conversion always leaves a report (what became what, and any
         // warnings), even when nothing was skipped; a plain import only when it skipped something.
-        this.importReport = (skipped.length || conversion)
+        this.importReport = (skipped.length || conversion || groupNotes.length)
             ? {
                 summary,
                 skipped,
-                ...(conversion ? { conversion: true, warnings: conversion.warnings, converted: conversion.names } : {})
+                ...(conversion ? { conversion: true, converted: conversion.names } : {}),
+                ...((conversion || groupNotes.length) ? { warnings: ((conversion && conversion.warnings) || []).concat(groupNotes) } : {})
             }
             : null;
         this.renderImportReport();
