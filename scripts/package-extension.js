@@ -10,7 +10,7 @@
  * successful run would still have shipped them.
  *
  * This script has no dependency on any external tool or npm package — it
- * writes a valid ZIP (stored/uncompressed entries) using only Node's `fs`,
+ * writes a valid, reproducible ZIP (deflated entries, fixed timestamps) using only Node's `fs`,
  * `path`, and `zlib` (for CRC32 by way of `zlib.crc32`, added in Node 20+;
  * falls back to a pure-JS CRC32 table on older Node).
  *
@@ -30,6 +30,8 @@ const { findChromiumTextProblem, isTextFile } = require('./chromium-text');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const nodeCrypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const OUTPUT_DIR = path.join(ROOT, 'dist');
@@ -59,18 +61,53 @@ const crc32 = (() => {
     };
 })();
 
-function toDosTime(date) {
-    return ((date.getHours() & 0x1F) << 11) | ((date.getMinutes() & 0x3F) << 5) | ((date.getSeconds() / 2) & 0x1F);
-}
-function toDosDate(date) {
-    return (((date.getFullYear() - 1980) & 0x7F) << 9) | (((date.getMonth() + 1) & 0xF) << 5) | (date.getDate() & 0x1F);
+// Reproducibility (REL-16): the DOS timestamp never comes from the wall clock
+// or the local timezone. It is SOURCE_DATE_EPOCH if set, else the HEAD commit
+// time, else a fixed constant (1980-01-01 UTC, the DOS epoch), and it is read
+// back with the UTC getters so the same inputs give the same bytes anywhere.
+const DOS_EPOCH_SECONDS = 315532800;
+
+function gitOutput(args) {
+    try {
+        return execFileSync('git', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    } catch (e) {
+        return '';
+    }
 }
 
-/** Build a ZIP archive (stored, i.e. uncompressed entries) from a list of { name, data } */
-function buildZip(entries) {
-    const now = new Date();
-    const dosTime = toDosTime(now);
-    const dosDate = toDosDate(now);
+function resolveEpochSeconds(env = process.env) {
+    const fromEnv = env.SOURCE_DATE_EPOCH;
+    if (fromEnv && /^\d+$/.test(fromEnv)) return Math.max(Number(fromEnv), DOS_EPOCH_SECONDS);
+    const fromGit = gitOutput(['log', '-1', '--format=%ct']);
+    if (/^\d+$/.test(fromGit)) return Math.max(Number(fromGit), DOS_EPOCH_SECONDS);
+    return DOS_EPOCH_SECONDS;
+}
+
+function shortSha() {
+    const sha = gitOutput(['rev-parse', '--short', 'HEAD']);
+    return /^[0-9a-f]{4,40}$/.test(sha) ? sha : '';
+}
+
+function zipFileName(version, sha) {
+    return sha ? `splicetap-v${version}-${sha}.zip` : `splicetap-v${version}.zip`;
+}
+
+function toDosTime(date) {
+    return ((date.getUTCHours() & 0x1F) << 11) | ((date.getUTCMinutes() & 0x3F) << 5) | ((date.getUTCSeconds() / 2) & 0x1F);
+}
+function toDosDate(date) {
+    return (((date.getUTCFullYear() - 1980) & 0x7F) << 9) | (((date.getUTCMonth() + 1) & 0xF) << 5) | (date.getUTCDate() & 0x1F);
+}
+
+/**
+ * Build a ZIP archive from a list of { name, data }. Entries are deflated
+ * (stored only when deflate would not make them smaller) and stamped with
+ * `epochSeconds`, so the same entries always give the same bytes.
+ */
+function buildZip(entries, epochSeconds = DOS_EPOCH_SECONDS) {
+    const stamp = new Date(epochSeconds * 1000);
+    const dosTime = toDosTime(stamp);
+    const dosDate = toDosDate(stamp);
 
     const localParts = [];
     const centralParts = [];
@@ -80,32 +117,36 @@ function buildZip(entries) {
         const nameBuf = Buffer.from(name.replace(/\\/g, '/'), 'utf8');
         const crc = crc32(data);
         const size = data.length;
+        const deflated = zlib.deflateRawSync(data, { level: 9 });
+        const useDeflate = deflated.length < size;
+        const payload = useDeflate ? deflated : data;
+        const method = useDeflate ? 8 : 0;
 
         const localHeader = Buffer.alloc(30);
         localHeader.writeUInt32LE(0x04034b50, 0);
         localHeader.writeUInt16LE(20, 4);   // version needed
         localHeader.writeUInt16LE(0, 6);    // flags
-        localHeader.writeUInt16LE(0, 8);    // compression: stored
+        localHeader.writeUInt16LE(method, 8); // compression: 8 deflate, 0 stored
         localHeader.writeUInt16LE(dosTime, 10);
         localHeader.writeUInt16LE(dosDate, 12);
         localHeader.writeUInt32LE(crc, 14);
-        localHeader.writeUInt32LE(size, 18); // compressed size
+        localHeader.writeUInt32LE(payload.length, 18); // compressed size
         localHeader.writeUInt32LE(size, 22); // uncompressed size
         localHeader.writeUInt16LE(nameBuf.length, 26);
         localHeader.writeUInt16LE(0, 28);   // extra field length
 
-        localParts.push(localHeader, nameBuf, data);
+        localParts.push(localHeader, nameBuf, payload);
 
         const centralHeader = Buffer.alloc(46);
         centralHeader.writeUInt32LE(0x02014b50, 0);
         centralHeader.writeUInt16LE(20, 4);  // version made by
         centralHeader.writeUInt16LE(20, 6);  // version needed
         centralHeader.writeUInt16LE(0, 8);   // flags
-        centralHeader.writeUInt16LE(0, 10);  // compression: stored
+        centralHeader.writeUInt16LE(method, 10); // compression
         centralHeader.writeUInt16LE(dosTime, 12);
         centralHeader.writeUInt16LE(dosDate, 14);
         centralHeader.writeUInt32LE(crc, 16);
-        centralHeader.writeUInt32LE(size, 20);
+        centralHeader.writeUInt32LE(payload.length, 20);
         centralHeader.writeUInt32LE(size, 24);
         centralHeader.writeUInt16LE(nameBuf.length, 28);
         centralHeader.writeUInt16LE(0, 30);  // extra field length
@@ -117,7 +158,7 @@ function buildZip(entries) {
 
         centralParts.push(centralHeader, nameBuf);
 
-        offset += localHeader.length + nameBuf.length + data.length;
+        offset += localHeader.length + nameBuf.length + payload.length;
     }
 
     const centralDirectory = Buffer.concat(centralParts);
@@ -305,14 +346,21 @@ function main() {
     for (const e of entries) console.log('  ' + e.name);
     console.log(`\n${entries.length} files, ${entries.reduce((n, e) => n + e.data.length, 0)} bytes uncompressed.`);
 
-    // Name the artifact after the manifest version so an upload can never be
-    // confused with a previous build sitting in the same folder.
-    const outputZip = path.join(OUTPUT_DIR, `splicetap-v${manifest.version}.zip`);
+    // Name the artifact after the manifest version and the commit, so an
+    // upload can never be confused with a previous build in the same folder,
+    // and clear stale zips so dist/ only ever holds this build.
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+    for (const f of fs.readdirSync(OUTPUT_DIR)) {
+        if (/^splicetap-.*\.zip(\.sha256)?$/.test(f)) fs.rmSync(path.join(OUTPUT_DIR, f));
+    }
+    const outputZip = path.join(OUTPUT_DIR, zipFileName(manifest.version, shortSha()));
 
-    const zipBuffer = buildZip(entries);
+    const zipBuffer = buildZip(entries, resolveEpochSeconds());
     fs.writeFileSync(outputZip, zipBuffer);
+    const digest = nodeCrypto.createHash('sha256').update(zipBuffer).digest('hex');
+    fs.writeFileSync(`${outputZip}.sha256`, `${digest}  ${path.basename(outputZip)}\n`);
     console.log(`\nWrote ${outputZip} (${zipBuffer.length} bytes).`);
+    console.log(`sha256 ${digest}`);
 }
 
 // Run only when invoked directly, so tests and the manifest validator can
@@ -321,4 +369,4 @@ if (require.main === module) {
     main();
 }
 
-module.exports = { buildAllowlist, ROOT };
+module.exports = { buildAllowlist, buildZip, resolveEpochSeconds, zipFileName, ROOT };
