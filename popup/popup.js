@@ -97,7 +97,6 @@ class SpliceTapPopup {
 
             // Animate popup entrance
             document.body.classList.add('loaded');
-            console.log('SpliceTap popup initialized');
         } catch (error) {
             console.error('Failed to initialize popup:', error);
             this.showError('Failed to load extension data');

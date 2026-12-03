@@ -51,8 +51,6 @@
                 return;
             }
 
-            console.log('SpliceTap DevTools panel created successfully');
-
             if (!panel) {
                 return;
             }
@@ -63,7 +61,6 @@
             // missing.
             if (panel.onShown && typeof panel.onShown.addListener === 'function') {
                 panel.onShown.addListener(function(panelWindow) {
-                    console.log('SpliceTap panel shown');
                     if (panelWindow) {
                         lastPanelWindow = panelWindow;
                     }
@@ -73,7 +70,6 @@
 
             if (panel.onHidden && typeof panel.onHidden.addListener === 'function') {
                 panel.onHidden.addListener(function() {
-                    console.log('SpliceTap panel hidden');
                     notifyPanel(lastPanelWindow, '__spliceTapPanelHidden');
                 });
             }
