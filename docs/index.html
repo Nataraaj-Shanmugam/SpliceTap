@@ -11,7 +11,7 @@
     <meta name="author" content="Nataraaj Shanmugam">
     <meta property="og:title" content="SpliceTap - Mock Any API, Right in Your Browser">
     <meta property="og:description"
-        content="Tap into your app's network traffic and reroute it. Six rule types, GraphQL-aware matching, and a live DevTools log — all local, all private.">
+        content="Tap into your app's network traffic and reroute it. Seven rule types, GraphQL-aware matching, and a live DevTools log — all local, all private.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://nataraaj-shanmugam.github.io/SpliceTap/">
     <title>SpliceTap - Mock Any API, Right in Your Browser</title>
@@ -1102,7 +1102,7 @@
     <section class="stats">
         <div class="stats-container">
             <div class="stat-item">
-                <div class="stat-number">6</div>
+                <div class="stat-number">7</div>
                 <div class="stat-label">Rule Types</div>
             </div>
             <div class="stat-item">
@@ -1110,8 +1110,8 @@
                 <div class="stat-label">Dynamic Placeholders</div>
             </div>
             <div class="stat-item">
-                <div class="stat-number">8.5K</div>
-                <div class="stat-label">Lines of Code</div>
+                <div class="stat-number">4</div>
+                <div class="stat-label">Importers</div>
             </div>
             <div class="stat-item">
                 <div class="stat-number">0</div>
@@ -1287,7 +1287,7 @@
         <div class="container">
             <div class="section-header reveal">
                 <span class="section-label">How It Works</span>
-                <h2>Four Steps, About Thirty Seconds</h2>
+                <h2>Four Steps, No Setup</h2>
                 <p>No config files, no restart, no rebuilding your app</p>
             </div>
 
@@ -1325,9 +1325,10 @@
         <div class="container">
             <div class="section-header reveal">
                 <span class="section-label">Rule Types</span>
-                <h2>Six Ways to Bend a Request</h2>
-                <p>Four are handled in-page by intercepting <code>fetch</code> and <code>XMLHttpRequest</code>; two
-                    are real network-layer edits made by the browser itself</p>
+                <h2>Seven Ways to Bend a Request</h2>
+                <p>Five are handled in-page by intercepting <code>fetch</code> and <code>XMLHttpRequest</code>; two
+                    are real network-layer edits made by the browser itself. Block and redirect can also reach
+                    scripts, styles, images and page navigations through the network layer.</p>
             </div>
 
             <div class="types-grid">
@@ -1343,8 +1344,9 @@
                     <span class="type-name">block</span>
                     <h4>Fail the request</h4>
                     <p><code>fetch</code> rejects and XHR fires <code>error</code> with status 0 — exactly what a
-                        real network failure looks like to your code.</p>
-                    <span class="type-engine">In-page interceptor</span>
+                        real network failure looks like to your code. With "all requests" on (the default for new
+                        rules) it also blocks scripts, styles, images and navigations.</p>
+                    <span class="type-engine">In-page interceptor + network layer</span>
                 </div>
 
                 <div class="type-card reveal">
@@ -1359,8 +1361,9 @@
                     <span class="type-name">redirect</span>
                     <h4>Send it elsewhere</h4>
                     <p>Rewrite the URL before it leaves. Regex patterns support <code>$1</code>–<code>$9</code>
-                        captures, so prod can point at localhost.</p>
-                    <span class="type-engine">In-page interceptor</span>
+                        captures, so prod can point at localhost. With "all requests" on it also redirects scripts, styles, images and
+                        navigations.</p>
+                    <span class="type-engine">In-page interceptor + network layer</span>
                 </div>
 
                 <div class="type-card reveal">
@@ -1378,7 +1381,23 @@
                         modes you can't set in the UI.</p>
                     <span class="type-engine">declarativeNetRequest</span>
                 </div>
+
+                <div class="type-card reveal">
+                    <span class="type-name">requestBody</span>
+                    <h4>Rewrite what you send</h4>
+                    <p>Replace the outgoing body of a <code>fetch</code> or XHR request, or merge-patch a JSON body,
+                        before it leaves the page.</p>
+                    <span class="type-engine">In-page interceptor</span>
+                </div>
             </div>
+
+            <p style="text-align: center; margin-top: 2rem;">
+                Already have rules elsewhere? Import and convert exports from <strong>Requestly, ModHeader,
+                    Charles and Resource Override</strong>. Organise rules into <strong>groups</strong> you can switch
+                on and off together, step back through each rule's <strong>edit history</strong> (the last five
+                versions), and use <strong>Try a URL</strong> in the editor to see exactly which conditions a request
+                does or doesn't meet.
+            </p>
         </div>
     </section>
 
@@ -1524,7 +1543,7 @@
     <section class="cta-section">
         <div class="container">
             <h2>Stop Waiting on the Backend</h2>
-            <p>Install SpliceTap and mock your first endpoint in about thirty seconds.</p>
+            <p>Install SpliceTap and mock your first endpoint without touching your backend.</p>
             <div class="cta-buttons" style="justify-content: center;">
                 <a href="https://github.com/Nataraaj-Shanmugam/SpliceTap" class="btn btn-primary" target="_blank"
                     rel="noopener">
@@ -1590,8 +1609,8 @@
                                 rel="noopener">GitHub Repository</a></li>
                         <li><a href="https://github.com/Nataraaj-Shanmugam/SpliceTap/issues" target="_blank"
                                 rel="noopener">Report Issues</a></li>
-                        <li><a href="https://github.com/Nataraaj-Shanmugam/SpliceTap/releases" target="_blank"
-                                rel="noopener">Releases</a></li>
+                        <li><a href="https://github.com/Nataraaj-Shanmugam/SpliceTap#installation" target="_blank"
+                                rel="noopener">Installation</a></li>
                         <li><a href="privacy.html">Privacy Policy</a></li>
                     </ul>
                 </div>
@@ -1601,8 +1620,6 @@
                     <ul>
                         <li><a href="https://github.com/Nataraaj-Shanmugam" target="_blank" rel="noopener">GitHub
                                 Profile</a></li>
-                        <li><a href="https://github.com/Nataraaj-Shanmugam/SpliceTap/discussions" target="_blank"
-                                rel="noopener">Discussions</a></li>
                         <li><a href="https://github.com/Nataraaj-Shanmugam/SpliceTap/blob/master/LICENSE"
                                 target="_blank" rel="noopener">MIT License</a></li>
                     </ul>
