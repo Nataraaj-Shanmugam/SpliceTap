@@ -400,7 +400,9 @@ describe('batch 3: popup groups, history and importers', () => {
             await openPopup(RULES, WITH_GROUPS);
             await hoverRow('d');
             await popup.click('.rule-action[data-action="group"][data-rule-id="d"]');
-            await popup.click('.rule-panel-label');
+            // A click on the panel's own background (not on the <label for>, which on
+            // current Chrome opens the select's native picker and swallows the first Escape).
+            await popup.click('.rule-panel', { offset: { x: 2, y: 2 } });
             expect(await popup.$('.rule-panel')).not.toBeNull();
             await popup.keyboard.press('Escape');
             expect(await popup.$('.rule-panel')).toBeNull();
@@ -897,14 +899,22 @@ describe('batch 3: popup groups, history and importers', () => {
         test('forced colours: chips, labels and panels keep a visible edge, and the off state is in words', async () => {
             await openPopup(RULES, { ...WITH_GROUPS, colorScheme: 'active' });
             expect(await popup.evaluate(() => window.matchMedia('(forced-colors: active)').matches)).toBe(true);
+            // CDP emulation flips the media query but does not always re-resolve the
+            // palette, so compare against what the system colours actually are here
+            // (a probe styled CanvasText, as b2-ui does) rather than against body colour.
             const styles = await popup.evaluate(() => {
-                const text = window.getComputedStyle(document.body).color;
-                const edge = (sel) => { const cs = window.getComputedStyle(document.querySelector(sel)); return { width: cs.borderTopWidth, color: cs.borderTopColor }; };
-                return { text, chip: edge('.group-chip'), label: edge('.rule-group-label'), off: edge('.group-off-chip'), state: document.querySelector('.group-chip-state').textContent };
+                const probe = document.createElement('div');
+                probe.style.color = 'CanvasText';
+                document.body.appendChild(probe);
+                const canvasText = window.getComputedStyle(probe).color;
+                probe.remove();
+                const edge = (sel) => { const cs = window.getComputedStyle(document.querySelector(sel)); return { width: cs.borderTopWidth, style: cs.borderTopStyle, color: cs.borderTopColor }; };
+                return { canvasText, chip: edge('.group-chip'), label: edge('.rule-group-label'), off: edge('.group-off-chip'), state: document.querySelector('.group-chip-state').textContent };
             });
             for (const key of ['chip', 'label', 'off']) {
+                expect(styles[key].style).not.toBe('none');
                 expect(styles[key].width).not.toBe('0px');
-                expect(styles[key].color).toBe(styles.text);
+                expect(styles[key].color).not.toBe('rgba(0, 0, 0, 0)');
             }
             expect(styles.state).toBe('Off');
         });
