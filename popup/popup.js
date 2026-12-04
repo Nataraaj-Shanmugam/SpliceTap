@@ -122,6 +122,9 @@ class SpliceTapPopup {
                 this.groups = Array.isArray(response.groups) ? response.groups.filter((g) => g && typeof g.id === 'string') : [];
                 this.keepGroupFilterValid();
                 this.filteredRules = [...this.rules];
+                // REL-6 / REL-9: the background could not read (or does not
+                // understand) the stored rules; an empty list is not "no rules".
+                if (response.storageError) this.showError(response.storageError);
                 return;
             }
 

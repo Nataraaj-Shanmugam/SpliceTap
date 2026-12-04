@@ -25,6 +25,20 @@ function byteSize(text) {
     return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length;
 }
 
+/**
+ * REL-9: the shape of what is stored. Bump it when a stored key changes
+ * meaning, and add the step that brings older data forward to MIGRATIONS.
+ * 3: groups (B3-GROUPS) and edit history (PER-65) — the first stamped value.
+ */
+export const SCHEMA_VERSION = 3;
+
+/**
+ * REL-9: from-version -> async (storage) => void, run in order on load for
+ * stored data older than SCHEMA_VERSION. Data from before the stamp has no
+ * version; nothing it holds needs rewriting, so it is only stamped.
+ */
+const MIGRATIONS = {};
+
 export class SpliceTapStorage {
     constructor() {
         this.storageKeys = {
@@ -35,7 +49,8 @@ export class SpliceTapStorage {
             metrics: 'spliceTapMetrics',
             chaos: 'spliceTapChaos',
             dnrCounter: 'spliceTapDnrCounter', // integer counter, allocates chrome.declarativeNetRequest rule ids
-            groups: 'spliceTapGroups' // B3-GROUPS: [{ id, name, enabled }]
+            groups: 'spliceTapGroups', // B3-GROUPS: [{ id, name, enabled }]
+            schemaVersion: 'spliceTapSchemaVersion' // REL-9: an integer, SCHEMA_VERSION when written
         };
 
         // PER-65: edit history. Kept out of storageKeys so loadAll — run on
@@ -114,12 +129,37 @@ export class SpliceTapStorage {
                 active: result[this.storageKeys.active] !== false,
                 stats: { ...this.defaultStats, ...result[this.storageKeys.stats] },
                 settings: { ...this.defaultSettings, ...result[this.storageKeys.settings] },
-                metrics: result[this.storageKeys.metrics] || {}
+                metrics: result[this.storageKeys.metrics] || {},
+                // REL-9: undefined for data written before the version was stamped.
+                schemaVersion: Number.isInteger(result[this.storageKeys.schemaVersion]) ? result[this.storageKeys.schemaVersion] : undefined
             };
         } catch (error) {
+            // REL-6: booting from defaults here meant zero rules, and the
+            // next sync withdrew every network rule Chrome held. The caller
+            // keeps what is applied and tries again.
             console.error('Failed to load data from storage:', error);
-            return this.getDefaults();
+            throw error;
         }
+    }
+
+    /**
+     * REL-9: bring stored data written by an older version forward, then
+     * stamp it. Resolves { from, to, newer }: `newer` when a later SpliceTap
+     * wrote it — this build must not apply or rewrite what it does not
+     * understand (for instance a later version's group states).
+     */
+    async migrate(stored) {
+        if (Number.isInteger(stored) && stored > SCHEMA_VERSION) {
+            return { from: stored, to: stored, newer: true };
+        }
+        if (stored === SCHEMA_VERSION) return { from: stored, to: stored, newer: false };
+        return this._serializeMutation(async () => {
+            for (let v = Number.isInteger(stored) ? stored : 0; v < SCHEMA_VERSION; v++) {
+                if (typeof MIGRATIONS[v] === 'function') await MIGRATIONS[v](this);
+            }
+            await chrome.storage.local.set({ [this.storageKeys.schemaVersion]: SCHEMA_VERSION });
+            return { from: Number.isInteger(stored) ? stored : null, to: SCHEMA_VERSION, newer: false };
+        });
     }
 
     getDefaults() {
@@ -166,7 +206,9 @@ export class SpliceTapStorage {
             console.error('Failed to save rules:', error);
             
             // Handle quota exceeded error
-            if (error.message && error.message.includes('QUOTA_BYTES')) {
+            // REL-14: Chrome has worded this "QUOTA_BYTES quota exceeded" and,
+            // since, "Resource::kQuotaBytes quota exceeded".
+            if (error && /quota/i.test(String(error.message || ''))) {
                 return { success: false, error: 'Storage quota exceeded. Please delete some rules or clear old data.' };
             }
             
@@ -174,10 +216,21 @@ export class SpliceTapStorage {
         }
     }
 
+    /**
+     * REL-6: the stored rules, or a throw when they cannot be read. Every
+     * read-modify-write uses this: one failed read used to come back as [],
+     * and the change was then written over it — stored [a, b] became [c]
+     * while the caller was told it succeeded.
+     */
+    async readRules() {
+        const result = await chrome.storage.local.get(this.storageKeys.rules);
+        return (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule));
+    }
+
+    /** For display only: [] when the rules cannot be read. Never write what this returns. */
     async getRules() {
         try {
-            const result = await chrome.storage.local.get(this.storageKeys.rules);
-            return (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule));
+            return await this.readRules();
         } catch (error) {
             console.error('Failed to get rules:', error);
             return [];
@@ -191,12 +244,17 @@ export class SpliceTapStorage {
      */
     async getGroups() {
         try {
-            const result = await chrome.storage.local.get(this.storageKeys.groups);
-            return this.normalizeGroups(result[this.storageKeys.groups]);
+            return await this.readGroups();
         } catch (error) {
             console.error('Failed to get groups:', error);
             return [];
         }
+    }
+
+    /** REL-6: as readRules, for the groups. */
+    async readGroups() {
+        const result = await chrome.storage.local.get(this.storageKeys.groups);
+        return this.normalizeGroups(result[this.storageKeys.groups]);
     }
 
     normalizeGroups(groups) {
@@ -218,7 +276,7 @@ export class SpliceTapStorage {
     async saveGroup(group) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 const index = groups.findIndex((g) => g.id === group.id);
                 const enabled = typeof group.enabled === 'boolean'
                     ? group.enabled
@@ -238,7 +296,7 @@ export class SpliceTapStorage {
     async toggleGroup(groupId, enabled) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 const group = groups.find((g) => g.id === groupId);
                 if (!group) return { success: false, error: 'Group not found' };
                 group.enabled = enabled;
@@ -259,10 +317,10 @@ export class SpliceTapStorage {
     async deleteGroup(groupId, deleteRules) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
                 const remainingGroups = groups.filter((g) => g.id !== groupId);
-                const stored = await this.getRules();
+                const stored = await this.readRules();
                 const deletedRuleIds = [];
                 const rules = [];
                 for (const rule of stored) {
@@ -294,10 +352,10 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 if (groupId !== null) {
-                    const groups = await this.getGroups();
+                    const groups = await this.readGroups();
                     if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
                 }
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const rule = rules.find((r) => r && r.id === ruleId);
                 if (!rule) return { success: false, error: 'Rule not found' };
                 if (groupId === null) delete rule.groupId;
@@ -385,7 +443,7 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 const extra = Array.isArray(groups) ? { [this.storageKeys.groups]: this.normalizeGroups(groups) } : {};
-                const stored = await this.getRules();
+                const stored = await this.readRules();
                 const next = typeof rules === 'function' ? await rules(stored) : rules;
                 if (!Array.isArray(next)) return { success: false, error: 'rules array is required' };
                 return await this._writeRules(stored, next, extra);
@@ -602,7 +660,7 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 const counts = (typeof countsFor === 'function' ? countsFor() : countsFor) || {};
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 let changed = false;
                 for (const rule of rules) {
                     if (!rule || !Object.prototype.hasOwnProperty.call(counts, rule.id)) continue;
@@ -623,7 +681,7 @@ export class SpliceTapStorage {
     async saveRule(rule) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const stored = rules.slice(); // PER-65: what this write replaces
                 const existingIndex = rules.findIndex(r => r.id === rule.id);
 
@@ -667,7 +725,7 @@ export class SpliceTapStorage {
     async deleteRule(ruleId) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const filteredRules = rules.filter(r => r.id !== ruleId);
                 // PER-65: its history is kept 24 hours, so Undo still has it.
                 return await this._writeRules(rules, filteredRules);
@@ -681,7 +739,7 @@ export class SpliceTapStorage {
     async toggleRule(ruleId, enabled) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const rule = rules.find(r => r.id === ruleId);
 
                 if (!rule) {

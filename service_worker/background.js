@@ -6,7 +6,7 @@
  * to support dynamic responses and chaos mode in Manifest V3 without blocking permissions.
  */
 
-import { SpliceTapStorage } from '../src/storage.js';
+import { SpliceTapStorage, SCHEMA_VERSION } from '../src/storage.js';
 // UMD shared modules: side-effect import, then read the API off globalThis —
 // the same pattern injected.js uses via `window.SpliceTapMatcher`. Order
 // matters: ES modules evaluate in import order, and rule-schema reads common
@@ -170,7 +170,6 @@ class SpliceTapBackground {
         this.setupNetworkObserver();
 
         this.ready = this.loadStoredData()
-            .then(() => console.log('SpliceTap background service worker initialized (Config Mode)'))
             .catch((error) => console.error('Failed to initialize background service worker:', error))
             .then(() => this._drainObserverPending())
             .then(() => this._syncCodeResponses(true));
@@ -182,6 +181,7 @@ class SpliceTapBackground {
      * nothing changed (the user may have just allowed user scripts).
      */
     _syncCodeResponses(force) {
+        if (this._loadError) return Promise.resolve(this.codeResponses); // REL-6: leave what is registered
         const run = async () => {
             try {
                 const outcome = await syncCodeResponses({
@@ -379,9 +379,11 @@ class SpliceTapBackground {
             }
         }
 
-        const fresh = await this.storage.getRules();
+        // REL-6: a failed read throws here, to the handler, rather than
+        // replacing the rules in memory (and then everywhere) with [].
+        const fresh = await this.storage.readRules();
         // B3-GROUPS: groups change alongside rules (deleteGroup, setRules).
-        this.groups = await this.storage.getGroups();
+        this.groups = await this.storage.readGroups();
 
         if (pending.size) {
             for (const rule of fresh) {
@@ -471,6 +473,17 @@ class SpliceTapBackground {
     async loadStoredData() {
         try {
             const data = await this.storage.loadAll();
+            // REL-9: data a later SpliceTap wrote is not applied or changed
+            // by this one; older data is brought forward and stamped.
+            const schema = await this.storage.migrate(data.schemaVersion);
+            if (schema.newer) {
+                const error = new Error(`Your rules were saved by a newer version of SpliceTap (data version ${schema.from}; this one understands ${SCHEMA_VERSION}). Update SpliceTap to use them; nothing was applied or changed.`);
+                error.schemaNewer = true;
+                throw error;
+            }
+            this._loadError = null;
+            this._schemaNewer = false;
+            this._loadRetries = 0;
             this.isActive = data.active;
             this.rules = data.rules || [];
             this.groups = data.groups || [];
@@ -502,13 +515,31 @@ class SpliceTapBackground {
             await this._syncThenBroadcast();
         } catch (error) {
             console.error('Failed to load stored data:', error);
-            // Initialize with defaults on error
+            // REL-6: nothing was read, so nothing is applied from it. The
+            // in-memory state is empty, but network rules, tab state and
+            // user scripts are left as Chrome holds them (see _loadError's
+            // checks) until a load succeeds: on the next message, or the
+            // retry scheduled here.
+            this._loadError = (error && error.message) || String(error);
+            this._schemaNewer = !!(error && error.schemaNewer);
             this.isActive = true;
             this.rules = [];
             this.groups = [];
             this.stats = { intercepted: 0, lastReset: new Date().toISOString() };
             this.settings = {};
+            if (!this._schemaNewer) this._scheduleLoadRetry();
         }
+    }
+
+    /** REL-6: try the load again, backing off to once a minute. */
+    _scheduleLoadRetry() {
+        if (this._loadRetryTimer) return;
+        const attempt = (this._loadRetries = (this._loadRetries || 0) + 1);
+        const delay = Math.min(60000, 1000 * 2 ** Math.min(attempt - 1, 6));
+        this._loadRetryTimer = setTimeout(() => {
+            this._loadRetryTimer = null;
+            if (this._loadError) this.loadStoredData();
+        }, delay);
     }
 
     setupMessageHandlers() {
@@ -525,6 +556,19 @@ class SpliceTapBackground {
 
     async handleMessage(request, sender) {
         try {
+            // REL-6: the stored state could not be read at start-up; try again
+            // now, before anything reads or changes it.
+            if (this._loadError) {
+                await this.ready;
+                if (this._loadError && !this._schemaNewer) await this.loadStoredData();
+                // REL-6 / REL-9: until the stored state is read (and
+                // understood), only reads are answered; a change would be
+                // made against state this worker does not have.
+                const type = request && request.type;
+                if (this._loadError && !(typeof type === 'string' && /^get/.test(type))) {
+                    return { success: false, error: this._loadError };
+                }
+            }
             // PER-6: any frame of any page runs a content script, so a
             // compromised renderer (or PER-1) could otherwise reach setRules,
             // resetAll, getCaptures and the rest. Content scripts get the
@@ -555,6 +599,8 @@ class SpliceTapBackground {
                     return {
                         success: true,
                         version: this.stateVersion,
+                        // REL-6 / REL-9: why the list is empty, when it is.
+                        ...(this._loadError ? { storageError: this._loadError } : {}),
                         rules: interceptorOnly ? this._interceptorRules() : this.rules,
                         // B3-GROUPS: for the rule lists and the editors; the
                         // interceptor has already been sent only rules in force.
@@ -1021,6 +1067,8 @@ class SpliceTapBackground {
      * getRules can tell the popup which specific rule is not being applied.
      */
     async _syncNetworkRules() {
+        // REL-6: rules that were never read must not replace the ones Chrome holds.
+        if (this._loadError) return 'SpliceTap could not read its stored rules, so the network rules were left as they are.';
         const outcome = await syncDnrRules(this.rules, this.isActive, this.groups); // B3-GROUPS
         this.dnrRejected = new Map((outcome.rejected || []).map((r) => [r.id, r.error]));
         return outcome.success ? undefined : outcome.error;
@@ -1797,11 +1845,13 @@ class SpliceTapBackground {
         // Every state change funnels through here, so this is the one place the
         // badge needs to be refreshed from — and (F2) the network observer's
         // candidate lists.
+        if (this._loadError) return Promise.resolve(); // REL-6: tabs keep what they have
         this.updateBadge();
         this._refreshNetworkObserver();
-        this._syncCodeResponses(); // SWS-4
         this._bumpStateVersion();
-        return this._sendStateToTabs();
+        const sent = this._sendStateToTabs();
+        this._syncCodeResponses(); // SWS-4, after the tabs are on their way
+        return sent;
     }
 
     async _sendStateToTabs() {
@@ -1921,10 +1971,10 @@ class SpliceTapBackground {
                 // already points at the toolbar, and the popup's empty state
                 // carries the getting-started copy.
                 this.updateBadge();
-            } else if (details.reason === 'update') {
-                console.log('SpliceTap updated to version', chrome.runtime.getManifest().version);
-                // Could trigger migration here if needed
             }
+            // REL-9: an update needs nothing here — stored data is migrated
+            // on every load (loadStoredData), which also covers a worker that
+            // wakes before this event arrives.
         });
 
         // Handle tab updates - broadcast state to newly loaded pages

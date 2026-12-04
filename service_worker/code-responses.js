@@ -83,13 +83,14 @@ export function codeSignature(wanted) {
  * re-registered (unchanged: true).
  */
 export async function syncCodeResponses({ rules, active, settings, isEffective, lastSignature }) {
-    if (!(await userScriptsAvailable())) return { available: false, registered: 0, signature: null };
-    const api = chrome.userScripts;
     const wanted = wantedCodeRules({ rules, active, settings, isEffective });
     const signature = codeSignature(wanted);
-    if (lastSignature !== undefined && lastSignature !== null && lastSignature === signature) {
+    // Every state change asks; an unchanged one costs no call into Chrome.
+    if (lastSignature !== undefined && lastSignature !== null && lastSignature === signature && chrome.userScripts) {
         return { available: true, registered: wanted.length, signature, unchanged: true };
     }
+    if (!(await userScriptsAvailable())) return { available: false, registered: 0, signature: null };
+    const api = chrome.userScripts;
     try {
         const existing = await api.getScripts({ ids: [CODE_SCRIPT_ID] });
         if (existing && existing.length) await api.unregister({ ids: [CODE_SCRIPT_ID] });

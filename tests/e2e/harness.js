@@ -272,6 +272,39 @@ async function launch(options = {}) {
         return response;
     }
 
+    /**
+     * Wait until `page`'s relay (top frame) has applied state that holds
+     * every rule in `ruleIds` — or, with `absent: true`, none of them. A
+     * rule change reaches tabs after the background has answered the change
+     * (PER-31 sends to tabs without waiting), so a test that requests right
+     * after a save waits here first rather than racing the broadcast.
+     */
+    async function waitForRulesInPage(page, ruleIds, { absent = false, timeout = 5000 } = {}) {
+        const ids = Array.isArray(ruleIds) ? ruleIds : [ruleIds];
+        const cdp = await page.createCDPSession();
+        try {
+            const contexts = [];
+            cdp.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
+            await cdp.send('Runtime.enable');
+            const { frameTree } = await cdp.send('Page.getFrameTree');
+            const ctx = contexts.find((c) => c.auxData && c.auxData.type === 'isolated'
+                && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(extensionId));
+            if (!ctx) throw new Error('content-script world not found');
+            const expression = `(() => {
+                const s = window.__spliceTapAppliedState;
+                const have = new Set(((s && s.rules) || []).map((r) => r && r.id));
+                const want = ${JSON.stringify(ids)};
+                return ${absent ? 'want.every((id) => !have.has(id))' : 'want.every((id) => have.has(id))'};
+            })()`;
+            await waitFor(async () => {
+                const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true });
+                return result.value === true;
+            }, { timeout, label: `rules ${ids.join(', ')} ${absent ? 'gone from' : 'in'} the page` });
+        } finally {
+            await cdp.detach().catch(() => {});
+        }
+    }
+
     /** Open a page on the test origin, with the content scripts loaded. */
     async function openPage(pathname = '/page') {
         const page = await browser.newPage();
@@ -319,6 +352,7 @@ async function launch(options = {}) {
 
     return {
         browser, worker, control, extensionId, extUrl, baseUrl, requests, errors, allErrors, startupErrors, initialPages, record,
+        waitForRulesInPage,
         bg, extensionEval, reset, saveRule, openPage, openOverlay, close,
         workerRunning, waitForWorkerIdleExit
     };
