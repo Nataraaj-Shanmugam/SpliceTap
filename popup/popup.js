@@ -3026,7 +3026,7 @@ class SpliceTapPopup {
      * counters). Two rules with the same fingerprint are exact duplicates.
      */
     ruleSignature(rule) {
-        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
+        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'contentModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
         const canon = (value) => {
             if (Array.isArray(value)) return value.map(canon);
             if (value && typeof value === 'object') {

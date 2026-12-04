@@ -1153,6 +1153,7 @@ class SpliceTapBackground {
         delete rule.hitCount;
         delete rule.testStatus;
         delete rule.lastModified;
+        delete rule.contentModified;
         const current = this._ruleById(request.ruleId);
         if (current) {
             rule.enabled = current.enabled;
