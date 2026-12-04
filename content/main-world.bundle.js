@@ -1991,7 +1991,10 @@
     // over the document. Nothing is compiled in the page.
 
     const CODE_OFF_NOTE = 'Code responses are turned off in Settings';
-    const CODE_UNAVAILABLE_NOTE = "Code responses need Chrome's \u201cAllow User Scripts\u201d for SpliceTap (chrome://extensions \u2192 SpliceTap \u2192 Details)";
+    // Chrome 120-137 has no per-extension switch: Developer mode allows user
+    // scripts. Before 135 a page open when it was turned on needs a reload
+    // (no userScripts.execute to reach it).
+    const CODE_UNAVAILABLE_NOTE = "Code responses need Chrome's \u201cAllow User Scripts\u201d for SpliceTap (chrome://extensions \u2192 SpliceTap \u2192 Details; Developer mode before Chrome 138). Before Chrome 135, reload pages that were open when you turned it on";
     const CODE_STALE_NOTE = 'This code response changed after the page loaded; reload the page to use it';
     const CODE_THREW_NOTE = 'Code response threw: ';
     const CODE_INVALID_NOTE = CODE_THREW_NOTE + 'SyntaxError: the code does not parse; open the rule to fix it';

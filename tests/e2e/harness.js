@@ -23,6 +23,7 @@
 const http = require('http');
 const path = require('path');
 const puppeteer = require('puppeteer');
+const { execFileSync } = require('child_process');
 
 const EXTENSION_PATH = path.resolve(__dirname, '..', '..');
 
@@ -181,15 +182,47 @@ async function allowUserScripts(browser, extensionId) {
     }
 }
 
+// Puppeteer's `enableExtensions` loads through the CDP method
+// Extensions.loadUnpacked, which older Chrome lacks: on the manifest's
+// minimum, 120, the launch rejects and the suite hangs. Below 137 the
+// harness loads with the command-line flags instead (Chrome for Testing
+// honours them in every version; branded Chrome dropped them in 137).
+let chromeMajorCache;
+function chromeMajor() {
+    if (chromeMajorCache !== undefined) return chromeMajorCache;
+    chromeMajorCache = null;
+    try {
+        const exe = process.env.PUPPETEER_EXECUTABLE_PATH || puppeteer.executablePath();
+        const out = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 15000 });
+        const match = /(\d+)\.\d+\.\d+\.\d+/.exec(out);
+        if (match) chromeMajorCache = Number(match[1]);
+    } catch (e) {
+        // Unknown: keep the default loader.
+    }
+    return chromeMajorCache;
+}
+
+function extensionLaunchOptions(extensionPath) {
+    const major = chromeMajor();
+    if (major !== null && major < 137) {
+        return {
+            ignoreDefaultArgs: ['--disable-extensions'],
+            args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`]
+        };
+    }
+    return { enableExtensions: [extensionPath], args: [] };
+}
+
 async function launch(options = {}) {
     const extensionPath = options.extensionPath || EXTENSION_PATH;
     const { server, requests, baseUrl } = await startServer();
 
+    const loader = extensionLaunchOptions(extensionPath);
     const browser = await puppeteer.launch({
         headless: true,
         pipe: true,
-        enableExtensions: [extensionPath],
-        args: ['--no-first-run', '--no-default-browser-check']
+        ...loader,
+        args: ['--no-first-run', '--no-default-browser-check', ...loader.args]
     });
 
     const swTarget = await browser.waitForTarget(

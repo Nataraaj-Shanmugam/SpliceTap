@@ -48,6 +48,7 @@ describe('SWS-4: code responses through chrome.userScripts', () => {
             return list.length ? list : null;
         }, { label: 'the pass-through note' });
         expect(entries[0].note).toMatch(/Allow User Scripts/);
+        expect(entries[0].note).toMatch(/Developer mode before Chrome 138/);
 
         const popup = await h.browser.newPage();
         try {
@@ -60,10 +61,23 @@ describe('SWS-4: code responses through chrome.userScripts', () => {
         }
     });
 
-    test('once allowed: the open page is served without a reload, and never hears the code', async () => {
+    test('once allowed: the open page is served (without a reload from Chrome 135), and never hears the code', async () => {
         await allowUserScripts(h.browser, h.extensionId);
         const status = await h.bg({ type: 'getCodeResponsesStatus' });
         expect(status).toMatchObject({ success: true, available: true, registered: 1 });
+
+        // userScripts.execute, which reaches pages already open, is Chrome 135+;
+        // before it, the user reloads (the note says so).
+        const major = Number((/Chrome\/(\d+)/.exec(await h.browser.version()) || [])[1]);
+        if (major < 135) {
+            await page.reload({ waitUntil: 'load' });
+            await page.evaluate(() => {
+                window.__heard = [];
+                for (const type of ['__splicetap_code_ping__', '__splicetap_code_run__', '__splicetap_code_result__']) {
+                    document.addEventListener(type, (e) => window.__heard.push(type + ' ' + JSON.stringify(e.detail)), true);
+                }
+            });
+        }
 
         const served = await waitFor(async () => {
             const res = await pageFetch(page, '/api/us-code', { method: 'POST', body: 'x' });
