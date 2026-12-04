@@ -369,6 +369,35 @@
         </div>
       </section>
 
+      <!-- REL-8: SpliceTap has no telemetry, so a report from the person who
+           hit the problem is the only failure signal. The version is shown,
+           the diagnostics are copied only on request and carry no URLs, rule
+           names, bodies, headers or captures, and the issue link is a
+           template with nothing of the user's in it. -->
+      <section class="set-group" aria-labelledby="setAbout">
+        <h2 class="set-label" id="setAbout">About and support</h2>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title">Version</span>
+            <span class="set-desc" id="aboutVersion">…</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="diagTitle">Copy diagnostics</span>
+            <span class="set-desc" id="diagDesc">Copies the version, Chrome version, rule counts by type and which settings are on. No URLs, rule names, bodies, headers or captures.</span>
+          </div>
+          <button type="button" class="mini-btn" id="copyDiagBtn" aria-labelledby="diagTitle" aria-describedby="diagDesc">Copy</button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="bugTitle">Report a bug</span>
+            <span class="set-desc" id="bugDesc">Opens a new GitHub issue with a template. Nothing from your rules is added; paste the diagnostics only if you choose to.</span>
+          </div>
+          <a class="mini-btn" id="reportBugLink" href="https://github.com/Nataraaj-Shanmugam/SpliceTap/issues/new" target="_blank" rel="noopener noreferrer" aria-labelledby="bugTitle" aria-describedby="bugDesc">Report</a>
+        </div>
+      </section>
+
     </div>
 
     <!-- Footer Actions — Rules tab only (these actions don't apply to Settings) -->

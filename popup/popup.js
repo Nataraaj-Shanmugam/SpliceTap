@@ -320,6 +320,8 @@ class SpliceTapPopup {
             this.applyTheme();
             this.saveSettings();
         });
+        // REL-8
+        this.addListener('copyDiagBtn', 'click', () => this.copyDiagnostics());
         this.addListener('debugMode', 'change', (e) => {
             this.settings.debugMode = e.target.checked;
             this.saveSettings();
@@ -2502,6 +2504,78 @@ class SpliceTapPopup {
         this.updateCodeWarning();
 
         this.refreshObserveToggle();
+        this.renderAbout();
+    }
+
+    // ── REL-8: version, diagnostics, bug report ────────────────────────────
+
+    /**
+     * The build id is read, never made up: build.json's `sha` if the build
+     * ships one, else the manifest's version_name. Without either, only the
+     * version is shown.
+     */
+    async loadBuildInfo() {
+        if (this._buildInfo) return this._buildInfo;
+        const manifest = chrome.runtime.getManifest();
+        let buildJson = null;
+        try {
+            const response = await fetch(chrome.runtime.getURL('build.json'));
+            if (response.ok) buildJson = await response.json();
+        } catch (error) {
+            buildJson = null; // no build.json in this build: not an error
+        }
+        this._buildInfo = {
+            version: manifest.version,
+            build: this.helpers.buildLabel(manifest, buildJson)
+        };
+        return this._buildInfo;
+    }
+
+    async renderAbout() {
+        const versionEl = document.getElementById('aboutVersion');
+        if (!versionEl) return;
+        const info = await this.loadBuildInfo();
+        versionEl.textContent = this.helpers.versionText(info.version, info.build);
+        const link = document.getElementById('reportBugLink');
+        if (link) link.href = this.helpers.bugReportUrl({ ...info, userAgent: window.navigator.userAgent });
+    }
+
+    /** Copy redacted diagnostics (counts and switches only) to the clipboard. */
+    async copyDiagnostics() {
+        const info = await this.loadBuildInfo();
+        const text = JSON.stringify(this.helpers.buildDiagnostics({
+            ...info,
+            userAgent: window.navigator.userAgent,
+            rules: this.rules,
+            groups: this.groups,
+            settings: this.settings,
+            active: this.isActive
+        }), null, 2);
+        try {
+            await window.navigator.clipboard.writeText(text);
+            this.announce('Diagnostics copied to the clipboard');
+            this.showNotification('Diagnostics copied');
+        } catch (error) {
+            // The clipboard API can refuse (no focus, policy): select-and-copy fallback.
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.setAttribute('aria-hidden', 'true');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            area.remove();
+            const button = document.getElementById('copyDiagBtn');
+            if (button) button.focus();
+            if (ok) {
+                this.announce('Diagnostics copied to the clipboard');
+                this.showNotification('Diagnostics copied');
+            } else {
+                this.showError('Could not copy diagnostics');
+            }
+        }
     }
 
     // ── F2: header, query-param and all-request rules in the log ───────────
