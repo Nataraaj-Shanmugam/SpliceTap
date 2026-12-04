@@ -6,6 +6,8 @@
  */
 
 const { createInterceptor } = require('./helpers/injected-harness');
+const matcher = require('../src/matcher.js');
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 function redirectRule(status, location, url = '*/api/start*') {
@@ -247,3 +249,51 @@ describe('SWS-6: the page cannot detect the interceptor', () => {
 
 // ---------------------------------------------------------------------------
 
+describe('SWS-7: overlapping alternation under a quantifier is refused', () => {
+    const { isCatastrophicRegex, matchUrl } = matcher;
+
+    test('the exact pattern from the finding', () => {
+        expect(isCatastrophicRegex('\\/users\\/\\d+\\/(x|x)+$')).toBe(true);
+    });
+
+    test.each([
+        '(x|x)+$',
+        '(a|a?)+$',
+        '(a|ab)*c',
+        '(\\d|\\d\\d)+$',
+        '(a+|a)+$',
+        '(\\w|\\d)+$',
+        '^\\/v1\\/\\w+\\/(?:id|id)*$',
+        '\\/orders\\/[0-9]+\\/(ab|ab|c)+$',
+        '(a*)*b',
+        '(a+)+b'
+    ])('refuses %s', (body) => {
+        expect(isCatastrophicRegex(body)).toBe(true);
+    });
+
+    test.each([
+        '^\\/api\\/(users|orders)\\/\\d+$',
+        '(png|jpg|gif)+$',
+        '(foo|bar)*baz',
+        '(?:x|y)+$',
+        '\\/users\\/\\d+\\/(posts|comments)(\\/\\d+)?$',
+        '(jpg|jpeg)+$',
+        '^https:\\/\\/api\\.example\\.com\\/v[12]\\/.*$'
+    ])('accepts %s', (body) => {
+        expect(isCatastrophicRegex(body)).toBe(false);
+    });
+
+    test('the finding\'s pattern never runs: it matches nothing, fast', () => {
+        const started = Date.now();
+        const url = 'https://example.test/users/12/' + 'x'.repeat(40) + '!';
+        expect(matchUrl(url, '/\\/users\\/\\d+\\/(x|x)+$/')).toBe(false);
+        expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    test('a regex is not run on a URL beyond the length cap', () => {
+        const long = 'https://example.test/api/' + 'a'.repeat(9000);
+        expect(matchUrl('https://example.test/api/ok', '/api/')).toBe(true);
+        expect(matchUrl(long, '/api/')).toBe(false);
+        expect(matchUrl('https://example.test/api/ok', '/\\/api\\/ok$/')).toBe(true);
+    });
+});
