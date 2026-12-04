@@ -32,6 +32,9 @@ const OBSERVER_PHASES = ['beforeRequest', 'sendHeaders', 'headersReceived'];
 const OBSERVER_EVENTS = { beforeRequest: 'onBeforeRequest', sendHeaders: 'onSendHeaders', headersReceived: 'onHeadersReceived' };
 // Events that woke the worker before its rules loaded, replayed once they have.
 const OBSERVER_PENDING_MAX = 50;
+// SWS-7: the observer matches URLs the page chose; a regex pattern is not run on
+// one longer than this (the matcher has its own, larger, cap).
+const OBSERVER_REGEX_URL_MAX = 2048;
 // Request ids already logged per rule: a redirect re-runs the listeners
 // under the same id, and the rule must not count twice.
 const OBSERVER_SEEN_MAX = 500;
@@ -2255,6 +2258,7 @@ function observedUrlMatches(url, pattern) {
  */
 function networkUrlForm(url, pattern) {
     if (typeof url !== 'string' || !pattern) return null;
+    if (url.length > OBSERVER_REGEX_URL_MAX && RuleSchema.isRegexPattern(pattern)) return null;
     if (matchUrl(url, pattern)) return url;
     if (pattern[0] !== '/' || RuleSchema.isRegexPattern(pattern) || pattern.indexOf('*') === -1) return null;
     const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(url);

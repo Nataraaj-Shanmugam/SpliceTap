@@ -551,7 +551,7 @@ describe('F4: code responses on fetch', () => {
         expect(res.statusText).toBe('OK');
         expect(res.headers.get('content-type')).toBe('application/json');
         expect(res.headers.get('x-splicetap')).toBe('true');
-        expect(res.headers.get('x-splicetap-rule')).toBe('Code rule');
+        expect(res.headers.get('x-splicetap-rule')).toMatch(/^[0-9a-f]{8}$/); // SWS-6: opaque, not the name
         expect(res.url).toBe(CODE_URL);
         expect(await res.json()).toEqual({ greeting: 'hi', list: [1, 2] });
         expect(h.passthroughCalls).toHaveLength(0);

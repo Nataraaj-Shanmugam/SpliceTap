@@ -381,6 +381,7 @@
     // findMatchingRule raises the cap to the size of the rule set it is
     // scanning: the number of patterns that can be live is bounded by the
     // rules, so the memory stays bounded too.
+    const MAX_REGEX_URL_LENGTH = 8192;
     const PATTERN_CACHE_MIN = 500;
     let patternCacheMax = PATTERN_CACHE_MIN;
     const patternCache = new Map();
@@ -631,10 +632,200 @@
         return units;
     }
 
+    // SWS-7: the probe measures; this reads. A repeated part behind
+    // non-literal text (\/users\/\d+\/(x|x)+$) is never reached by the probe,
+    // and (x|x)+ then costs ~125 ms at 24 characters, x4 per two more. Any
+    // quantified group (+, *, {n,} or {n,m>1}) whose alternatives can match
+    // the same text is refused: two branches that are the same, that overlap
+    // atom by atom up to the shorter one's end ((a|ab)*) or up to a repeated
+    // atom ((a+|a)+), or an optional branch beside another ((a|a?)+). An
+    // atom is a literal, an escape, '.', or a [class]; two atoms overlap when
+    // some sample character matches both. A nested group is opaque (left to
+    // the probe), so a legitimate (png|jpg|gif)+ or (foo|bar)*baz passes.
+    const OVERLAP_SAMPLE = 'aAbBzZ09_-./ :?=&%~#\t\n';
+
+    function matchingParen(body, open) {
+        let depth = 0;
+        for (let i = open; i < body.length; i++) {
+            const c = body[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < body.length && body[i] !== ']'; i++) if (body[i] === '\\') i++;
+                continue;
+            }
+            if (c === '(') depth++;
+            else if (c === ')' && --depth === 0) return i;
+        }
+        return -1;
+    }
+
+    // The quantifier at body[i], if any: { min0, repeats, end }.
+    function readQuantifier(body, i) {
+        const c = body[i];
+        let result = null;
+        if (c === '*') result = { min0: true, repeats: true, end: i + 1 };
+        else if (c === '+') result = { min0: false, repeats: true, end: i + 1 };
+        else if (c === '?') result = { min0: true, repeats: false, end: i + 1 };
+        else if (c === '{' && isBraceQuantifier(body, i)) {
+            const close = stringIndexOf(body, '}', i);
+            const inner = stringSlice(body, i + 1, close);
+            const comma = stringIndexOf(inner, ',');
+            const min = comma === -1 ? inner : stringSlice(inner, 0, comma);
+            const max = comma === -1 ? inner : stringSlice(inner, comma + 1);
+            result = { min0: +min === 0, repeats: max === '' || +max > 1, end: close + 1 };
+        }
+        if (result && body[result.end] === '?') result.end++; // lazy
+        return result;
+    }
+
+    // A branch as atoms; null when it holds something this does not read.
+    function tokenizeBranch(branch) {
+        const tokens = newList();
+        let i = 0;
+        while (i < branch.length) {
+            const c = branch[i];
+            let text;
+            let opaque = false;
+            if (c === '\\') {
+                const next = branch[i + 1];
+                if (next === undefined) return null;
+                if (next === 'u' || next === 'x' || next === 'p' || next === 'P' || next === 'k' || next === 'c' ||
+                    isDigit(next) || next === 'b' || next === 'B') {
+                    return null;
+                }
+                text = c + next;
+                i += 2;
+            } else if (c === '[') {
+                let j = i + 1;
+                for (; j < branch.length && branch[j] !== ']'; j++) if (branch[j] === '\\') j++;
+                if (j >= branch.length) return null;
+                text = stringSlice(branch, i, j + 1);
+                i = j + 1;
+            } else if (c === '(') {
+                const close = matchingParen(branch, i);
+                if (close === -1) return null;
+                text = '';
+                opaque = true;
+                i = close + 1;
+            } else if (c === '^' || c === '$' || c === '|' || c === '*' || c === '+' || c === '?') {
+                return null;
+            } else {
+                text = c;
+                i++;
+            }
+            const q = readQuantifier(branch, i);
+            if (q) i = q.end;
+            listPush(tokens, { text, opaque, min0: !!q && q.min0, repeats: !!q && q.repeats });
+        }
+        return tokens;
+    }
+
+    function atomsOverlap(a, b) {
+        if (a.opaque || b.opaque) return false;
+        if (a.text === b.text) return true;
+        let ra;
+        let rb;
+        try {
+            ra = new NativeRegExp('^(?:' + a.text + ')$', 'is');
+            rb = new NativeRegExp('^(?:' + b.text + ')$', 'is');
+        } catch (error) {
+            return false;
+        }
+        for (let i = 0; i < OVERLAP_SAMPLE.length; i++) {
+            const ch = OVERLAP_SAMPLE[i];
+            if (regexExec(ra, ch) !== null && regexExec(rb, ch) !== null) return true;
+        }
+        return false;
+    }
+
+    function branchesAmbiguous(x, y) {
+        const shorter = mathMin(x.length, y.length);
+        for (let i = 0; i < shorter; i++) {
+            if (!atomsOverlap(x[i], y[i])) return false;
+            if (x[i].repeats || y[i].repeats) return true;
+        }
+        return true;
+    }
+
+    function splitAlternatives(inner) {
+        const branches = newList();
+        let depth = 0;
+        let from = 0;
+        for (let i = 0; i < inner.length; i++) {
+            const c = inner[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < inner.length && inner[i] !== ']'; i++) if (inner[i] === '\\') i++;
+                continue;
+            }
+            if (c === '(') depth++;
+            else if (c === ')') depth--;
+            else if (c === '|' && depth === 0) {
+                listPush(branches, stringSlice(inner, from, i));
+                from = i + 1;
+            }
+        }
+        listPush(branches, stringSlice(inner, from));
+        return branches;
+    }
+
+    function hasOverlappingAlternation(body) {
+        for (let i = 0; i < body.length; i++) {
+            const c = body[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < body.length && body[i] !== ']'; i++) if (body[i] === '\\') i++;
+                continue;
+            }
+            if (c !== '(') continue;
+            const close = matchingParen(body, i);
+            if (close === -1) return false;
+            const q = readQuantifier(body, close + 1);
+            let innerStart = i + 1;
+            let lookaround = false;
+            if (body[innerStart] === '?') {
+                const kind = body[innerStart + 1];
+                if (kind === ':') {
+                    innerStart += 2;
+                } else if (kind === '<' && body[innerStart + 2] !== '=' && body[innerStart + 2] !== '!') {
+                    const gt = stringIndexOf(body, '>', innerStart);
+                    innerStart = gt === -1 ? close : gt + 1;
+                } else {
+                    lookaround = true;
+                }
+            }
+            if (q && q.repeats && !lookaround) {
+                const branches = splitAlternatives(stringSlice(body, innerStart, close));
+                if (branches.length > 1) {
+                    const parsed = newList();
+                    for (let b = 0; b < branches.length; b++) listPush(parsed, tokenizeBranch(branches[b]));
+                    for (let a = 0; a < parsed.length; a++) {
+                        if (!parsed[a]) continue;
+                        let nullable = true;
+                        for (let t = 0; t < parsed[a].length; t++) if (!parsed[a][t].min0) nullable = false;
+                        if (nullable) return true;
+                        for (let b = a + 1; b < parsed.length; b++) {
+                            if (parsed[b] && branchesAmbiguous(parsed[a], parsed[b])) return true;
+                        }
+                    }
+                }
+            }
+            // Groups nested inside are visited as the walk continues from i + 1.
+        }
+        return false;
+    }
+
     function isCatastrophicRegex(regexBody) {
         let re;
         try {
             re = new NativeRegExp(regexBody, 'i');
+        } catch (error) {
+            return true;
+        }
+
+        // SWS-7: the structural check first; a failure of it fails closed.
+        try {
+            if (hasOverlappingAlternation(regexBody)) return true;
         } catch (error) {
             return true;
         }
@@ -782,6 +973,9 @@
         if (compiled.kind === 'any') return true;
 
         if (compiled.kind === 'regex') {
+            // SWS-7: a regex is never run on an absurdly long URL (a page or
+            // the network observer can hand the matcher any length).
+            if (url.length > MAX_REGEX_URL_LENGTH) return false;
             return regexExec(compiled.regex, url) !== null;
         }
 
@@ -1641,6 +1835,9 @@
     const mapGet = Map.prototype.get;
     const mapSet = Map.prototype.set;
     const mapDelete = Map.prototype.delete;
+    const NativeWeakMap = WeakMap; // SWS-6
+    const weakMapGet = WeakMap.prototype.get;
+    const weakMapSet = WeakMap.prototype.set;
 
     // Contract B (PER-2 residual): a page can also reach rule data through
     // prototypes it hooks before its first request — a getter on
@@ -1661,7 +1858,6 @@
     const regexpExec = RegExp.prototype.exec;
     const NativeRegExp = RegExp;
     const SymbolIterator = Symbol.iterator;
-    const encodeURIComponentNative = encodeURIComponent;
     const eventDispatch = document.dispatchEvent; // EventTarget.prototype's, before any page script
     const NativeCustomEvent = CustomEvent;
     const customEventDetail = (Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail') || {}).get;
@@ -1764,19 +1960,38 @@
     // XMLHttpRequest.prototype — an inherited read-only property blocks the
     // assignment — so every override was skipped and nothing was mocked.
     function defineOwn(target, name, value) {
+        if (typeof value === 'function') maskNative(value, name);
         defineProperty(target, name, { __proto__: null, value, writable: true, enumerable: false, configurable: true });
     }
 
-    // Protect against double injection. Non-enumerable so a page scanning
-    // `Object.keys(window)` / `for...in` doesn't trivially discover it (S-9).
-    if (window.__SPLICETAP_INITIALIZED__) return;
-    try {
-        Object.defineProperty(window, '__SPLICETAP_INITIALIZED__', {
-            value: true, enumerable: false, configurable: true
-        });
-    } catch (e) {
-        window.__SPLICETAP_INITIALIZED__ = true;
+    // SWS-6: no window flag. A page can read `window.__SPLICETAP_INITIALIZED__`
+    // (or any property this file leaves on a shared object) to detect the
+    // extension. Chrome injects the main-world bundle once per frame, so a
+    // second load in one realm does not happen in practice; the one guard
+    // that remains is the registry below, a binding in this scope.
+
+    // SWS-6: the functions this file installs read as native from
+    // Function.prototype.toString (`function fetch() { [native code] }`).
+    // The registry is a WeakMap in this closure; the replacement toString is
+    // itself registered, so asking it about itself reads native too.
+    const functionToString = Function.prototype.toString;
+    const nativeSources = new NativeWeakMap();
+    function maskNative(fn, name) {
+        try {
+            reflectApply(weakMapSet, nativeSources, [fn, 'function ' + (name === undefined ? fn.name : name) + '() { [native code] }']);
+        } catch (e) { /* leave it */ }
+        return fn;
     }
+    const maskedToString = function toString() {
+        const masked = reflectApply(weakMapGet, nativeSources, [this]);
+        return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+    };
+    maskNative(maskedToString);
+    try {
+        defineProperty(Function.prototype, 'toString', {
+            __proto__: null, value: maskedToString, writable: true, enumerable: false, configurable: true
+        });
+    } catch (e) { /* a frozen Function.prototype: functions keep their source */ }
 
     // SEC-2: these were fixed, guessable names. Because a MAIN-world script
     // shares the page's realm, ANY page script — or any third-party iframe on
@@ -1860,7 +2075,7 @@
                 return;
             }
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             let settled = false;
@@ -1869,7 +2084,7 @@
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
@@ -2340,26 +2555,27 @@
         return !orphaned;
     }
 
-    // PER-12: a header value must be a ByteString. A rule name with any
-    // character above U+00FF made `new Headers()` throw, and the fallback
-    // then dropped every header the mock set. Printable ASCII is sent as is;
-    // anything else is percent-encoded (decodeURIComponent restores it).
-    const PRINTABLE_ASCII = /^[\x20-\x7E]*$/;
-    function ruleMarker(name) {
-        const value = name === undefined || name === null ? '' : String(name);
-        if (matches(PRINTABLE_ASCII, value)) return value;
-        try {
-            return encodeURIComponentNative(value);
-        } catch (e) {
-            // A lone surrogate cannot be encoded.
-            let out = '';
-            for (let i = 0; i < value.length; i++) out += value[i] >= ' ' && value[i] <= '~' ? value[i] : '?';
-            return out;
+    // SWS-6: the response header names no rule — a page (or a third-party
+    // script) could read the rule names of every mocked call. It carries an
+    // opaque 8-hex-digit hash of the rule's id (FNV-1a), which still tells
+    // two rules apart; the rule name stays in the extension.
+    function ruleMarker(rule) {
+        const value = String(rule && rule.id !== undefined && rule.id !== null ? rule.id : (rule && rule.name));
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
         }
+        let out = (hash >>> 0).toString(16);
+        while (out.length < 8) out = '0' + out;
+        return out;
     }
 
     // Helper: an AbortError matching what native fetch throws (Q-13).
-    function abortError() {
+    // BUG-6: a signal that carries a reason (abort(reason), AbortSignal.timeout)
+    // rejects with exactly that reason, as native fetch does.
+    function abortError(signal) {
+        if (signal && signal.reason !== undefined) return signal.reason;
         try {
             return new DOMException('The user aborted a request.', 'AbortError');
         } catch (e) {
@@ -2373,7 +2589,7 @@
     function sleepAbortable(ms, signal) {
         return new Promise((resolve, reject) => {
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             const timer = setTimeout(() => {
@@ -2382,7 +2598,7 @@
             }, ms);
             function onAbort() {
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             }
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -2978,7 +3194,8 @@
             return Promise.reject(new TypeError('Failed to fetch'));
         }
 
-        const init = isRequestObj ? await requestInit(resource) : objectAssign({}, config || {});
+        // BUG-3: a Request's fields first, the page's init over them (as fetch does).
+        const init = isRequestObj ? copyRequestInit(await requestInit(resource), config || {}) : objectAssign({}, config || {});
         init.method = method;
         if ((status === 303 && method !== 'HEAD') || ((status === 301 || status === 302) && method === 'POST')) {
             init.method = 'GET';
@@ -3324,7 +3541,7 @@
         out.statusText = status === 200 ? 'OK' : '';
         out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
         out.headers['x-splicetap'] = 'true';
-        out.headers['x-splicetap-rule'] = ruleMarker(rule.name);
+        out.headers['x-splicetap-rule'] = ruleMarker(rule);
         out.text = typeof text === 'string' ? text : '';
         return out;
     }
@@ -3397,6 +3614,7 @@
             return out;
         }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
+        maskNative(spliceTapFetch);
         window.fetch = spliceTapFetch;
 
         /** EARLY: a fetch made before the first state, held for it. */
@@ -3430,7 +3648,7 @@
             // real originalFetch calls below already honor it themselves).
             const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // 1. Chaos Mode Check — network requests only (PER-48).
@@ -3600,12 +3818,12 @@
                     await sleepAbortable(cfg.delay, signal);
                 }
                 if (signal && signal.aborted) {
-                    return Promise.reject(abortError());
+                    return Promise.reject(abortError(signal));
                 }
 
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched ${method} ${url} (Rule: ${rule.name})`);
                 logInterception(rule, url, method, served.status, timing());
@@ -3646,7 +3864,7 @@
                 await sleepAbortable(cfg.delay, signal);
             }
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // PER-42: a 3xx mock follows the request's redirect mode, as a
@@ -3675,7 +3893,7 @@
             }
 
             headerObj['x-splicetap'] = 'true';
-            headerObj['x-splicetap-rule'] = ruleMarker(rule.name);
+            headerObj['x-splicetap-rule'] = ruleMarker(rule);
 
             logInterception(rule, url, method, status, timing());
 
@@ -3716,6 +3934,7 @@
             return xhr;
         };
 
+        maskNative(XMLHttpRequestWrapper);
         installXHRWrapper(XMLHttpRequestWrapper);
     }
 
@@ -3788,6 +4007,8 @@
         // EARLY: send() is waiting for the first state (holding), since
         // heldSince; `held` marks the request it then sent.
         let holding = false;
+        // BUG-12: true once `loadstart` has been fired for the current request.
+        let startFired = false;
         let heldSince = 0;
         // BUG-1: send() was called and the native object may not know it yet
         // (held, delayed or answered here): setRequestHeader() now throws, as
@@ -3817,7 +4038,7 @@
         function buildMockHeaders(userHeaders, rule) {
             const merged = withDefaultContentType(userHeaders);
             merged['x-splicetap'] = 'true';
-            merged['x-splicetap-rule'] = ruleMarker(rule.name); // PER-12: same value as fetch
+            merged['x-splicetap-rule'] = ruleMarker(rule); // PER-12: same value as fetch
             return merged;
         }
 
@@ -3964,6 +4185,7 @@
             isMocked = true;
             requestBody = body === undefined ? null : body;
             if (!requestIsAsync) return;
+            startFired = true;
             fireProgress(xhr, 'loadstart', 0, 0, false);
             startUpload(body);
         }
@@ -3977,6 +4199,14 @@
          */
         function failRequest(type) {
             clearTimers();
+            // BUG-12: a request held (before the first state, or by a delay
+            // rule) and failed before it left has not yet announced its
+            // start; the spec fires loadstart from send(), before any abort,
+            // timeout or error.
+            if (requestIsAsync && !startFired) {
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             mockDone = true;
             mockResponseHeaders = objectCreate(null);
             const responseType = xhr.responseType || '';
@@ -4494,7 +4724,7 @@
                 // PER-41: without the real body's length and encoding.
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
@@ -4611,6 +4841,7 @@
             pendingRedirect = null;
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
+            startFired = false;
             sendFlag = false;
             heldSince = 0;
             held = false;

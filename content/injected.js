@@ -63,6 +63,9 @@
     const mapGet = Map.prototype.get;
     const mapSet = Map.prototype.set;
     const mapDelete = Map.prototype.delete;
+    const NativeWeakMap = WeakMap; // SWS-6
+    const weakMapGet = WeakMap.prototype.get;
+    const weakMapSet = WeakMap.prototype.set;
 
     // Contract B (PER-2 residual): a page can also reach rule data through
     // prototypes it hooks before its first request — a getter on
@@ -83,7 +86,6 @@
     const regexpExec = RegExp.prototype.exec;
     const NativeRegExp = RegExp;
     const SymbolIterator = Symbol.iterator;
-    const encodeURIComponentNative = encodeURIComponent;
     const eventDispatch = document.dispatchEvent; // EventTarget.prototype's, before any page script
     const NativeCustomEvent = CustomEvent;
     const customEventDetail = (Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail') || {}).get;
@@ -186,19 +188,38 @@
     // XMLHttpRequest.prototype — an inherited read-only property blocks the
     // assignment — so every override was skipped and nothing was mocked.
     function defineOwn(target, name, value) {
+        if (typeof value === 'function') maskNative(value, name);
         defineProperty(target, name, { __proto__: null, value, writable: true, enumerable: false, configurable: true });
     }
 
-    // Protect against double injection. Non-enumerable so a page scanning
-    // `Object.keys(window)` / `for...in` doesn't trivially discover it (S-9).
-    if (window.__SPLICETAP_INITIALIZED__) return;
-    try {
-        Object.defineProperty(window, '__SPLICETAP_INITIALIZED__', {
-            value: true, enumerable: false, configurable: true
-        });
-    } catch (e) {
-        window.__SPLICETAP_INITIALIZED__ = true;
+    // SWS-6: no window flag. A page can read `window.__SPLICETAP_INITIALIZED__`
+    // (or any property this file leaves on a shared object) to detect the
+    // extension. Chrome injects the main-world bundle once per frame, so a
+    // second load in one realm does not happen in practice; the one guard
+    // that remains is the registry below, a binding in this scope.
+
+    // SWS-6: the functions this file installs read as native from
+    // Function.prototype.toString (`function fetch() { [native code] }`).
+    // The registry is a WeakMap in this closure; the replacement toString is
+    // itself registered, so asking it about itself reads native too.
+    const functionToString = Function.prototype.toString;
+    const nativeSources = new NativeWeakMap();
+    function maskNative(fn, name) {
+        try {
+            reflectApply(weakMapSet, nativeSources, [fn, 'function ' + (name === undefined ? fn.name : name) + '() { [native code] }']);
+        } catch (e) { /* leave it */ }
+        return fn;
     }
+    const maskedToString = function toString() {
+        const masked = reflectApply(weakMapGet, nativeSources, [this]);
+        return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+    };
+    maskNative(maskedToString);
+    try {
+        defineProperty(Function.prototype, 'toString', {
+            __proto__: null, value: maskedToString, writable: true, enumerable: false, configurable: true
+        });
+    } catch (e) { /* a frozen Function.prototype: functions keep their source */ }
 
     // SEC-2: these were fixed, guessable names. Because a MAIN-world script
     // shares the page's realm, ANY page script — or any third-party iframe on
@@ -282,7 +303,7 @@
                 return;
             }
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             let settled = false;
@@ -291,7 +312,7 @@
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
@@ -762,26 +783,27 @@
         return !orphaned;
     }
 
-    // PER-12: a header value must be a ByteString. A rule name with any
-    // character above U+00FF made `new Headers()` throw, and the fallback
-    // then dropped every header the mock set. Printable ASCII is sent as is;
-    // anything else is percent-encoded (decodeURIComponent restores it).
-    const PRINTABLE_ASCII = /^[\x20-\x7E]*$/;
-    function ruleMarker(name) {
-        const value = name === undefined || name === null ? '' : String(name);
-        if (matches(PRINTABLE_ASCII, value)) return value;
-        try {
-            return encodeURIComponentNative(value);
-        } catch (e) {
-            // A lone surrogate cannot be encoded.
-            let out = '';
-            for (let i = 0; i < value.length; i++) out += value[i] >= ' ' && value[i] <= '~' ? value[i] : '?';
-            return out;
+    // SWS-6: the response header names no rule — a page (or a third-party
+    // script) could read the rule names of every mocked call. It carries an
+    // opaque 8-hex-digit hash of the rule's id (FNV-1a), which still tells
+    // two rules apart; the rule name stays in the extension.
+    function ruleMarker(rule) {
+        const value = String(rule && rule.id !== undefined && rule.id !== null ? rule.id : (rule && rule.name));
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
         }
+        let out = (hash >>> 0).toString(16);
+        while (out.length < 8) out = '0' + out;
+        return out;
     }
 
     // Helper: an AbortError matching what native fetch throws (Q-13).
-    function abortError() {
+    // BUG-6: a signal that carries a reason (abort(reason), AbortSignal.timeout)
+    // rejects with exactly that reason, as native fetch does.
+    function abortError(signal) {
+        if (signal && signal.reason !== undefined) return signal.reason;
         try {
             return new DOMException('The user aborted a request.', 'AbortError');
         } catch (e) {
@@ -795,7 +817,7 @@
     function sleepAbortable(ms, signal) {
         return new Promise((resolve, reject) => {
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             const timer = setTimeout(() => {
@@ -804,7 +826,7 @@
             }, ms);
             function onAbort() {
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             }
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -1400,7 +1422,8 @@
             return Promise.reject(new TypeError('Failed to fetch'));
         }
 
-        const init = isRequestObj ? await requestInit(resource) : objectAssign({}, config || {});
+        // BUG-3: a Request's fields first, the page's init over them (as fetch does).
+        const init = isRequestObj ? copyRequestInit(await requestInit(resource), config || {}) : objectAssign({}, config || {});
         init.method = method;
         if ((status === 303 && method !== 'HEAD') || ((status === 301 || status === 302) && method === 'POST')) {
             init.method = 'GET';
@@ -1746,7 +1769,7 @@
         out.statusText = status === 200 ? 'OK' : '';
         out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
         out.headers['x-splicetap'] = 'true';
-        out.headers['x-splicetap-rule'] = ruleMarker(rule.name);
+        out.headers['x-splicetap-rule'] = ruleMarker(rule);
         out.text = typeof text === 'string' ? text : '';
         return out;
     }
@@ -1819,6 +1842,7 @@
             return out;
         }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
+        maskNative(spliceTapFetch);
         window.fetch = spliceTapFetch;
 
         /** EARLY: a fetch made before the first state, held for it. */
@@ -1852,7 +1876,7 @@
             // real originalFetch calls below already honor it themselves).
             const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // 1. Chaos Mode Check — network requests only (PER-48).
@@ -2022,12 +2046,12 @@
                     await sleepAbortable(cfg.delay, signal);
                 }
                 if (signal && signal.aborted) {
-                    return Promise.reject(abortError());
+                    return Promise.reject(abortError(signal));
                 }
 
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched ${method} ${url} (Rule: ${rule.name})`);
                 logInterception(rule, url, method, served.status, timing());
@@ -2068,7 +2092,7 @@
                 await sleepAbortable(cfg.delay, signal);
             }
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // PER-42: a 3xx mock follows the request's redirect mode, as a
@@ -2097,7 +2121,7 @@
             }
 
             headerObj['x-splicetap'] = 'true';
-            headerObj['x-splicetap-rule'] = ruleMarker(rule.name);
+            headerObj['x-splicetap-rule'] = ruleMarker(rule);
 
             logInterception(rule, url, method, status, timing());
 
@@ -2138,6 +2162,7 @@
             return xhr;
         };
 
+        maskNative(XMLHttpRequestWrapper);
         installXHRWrapper(XMLHttpRequestWrapper);
     }
 
@@ -2210,6 +2235,8 @@
         // EARLY: send() is waiting for the first state (holding), since
         // heldSince; `held` marks the request it then sent.
         let holding = false;
+        // BUG-12: true once `loadstart` has been fired for the current request.
+        let startFired = false;
         let heldSince = 0;
         // BUG-1: send() was called and the native object may not know it yet
         // (held, delayed or answered here): setRequestHeader() now throws, as
@@ -2239,7 +2266,7 @@
         function buildMockHeaders(userHeaders, rule) {
             const merged = withDefaultContentType(userHeaders);
             merged['x-splicetap'] = 'true';
-            merged['x-splicetap-rule'] = ruleMarker(rule.name); // PER-12: same value as fetch
+            merged['x-splicetap-rule'] = ruleMarker(rule); // PER-12: same value as fetch
             return merged;
         }
 
@@ -2386,6 +2413,7 @@
             isMocked = true;
             requestBody = body === undefined ? null : body;
             if (!requestIsAsync) return;
+            startFired = true;
             fireProgress(xhr, 'loadstart', 0, 0, false);
             startUpload(body);
         }
@@ -2399,6 +2427,14 @@
          */
         function failRequest(type) {
             clearTimers();
+            // BUG-12: a request held (before the first state, or by a delay
+            // rule) and failed before it left has not yet announced its
+            // start; the spec fires loadstart from send(), before any abort,
+            // timeout or error.
+            if (requestIsAsync && !startFired) {
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             mockDone = true;
             mockResponseHeaders = objectCreate(null);
             const responseType = xhr.responseType || '';
@@ -2916,7 +2952,7 @@
                 // PER-41: without the real body's length and encoding.
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
@@ -3033,6 +3069,7 @@
             pendingRedirect = null;
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
+            startFired = false;
             sendFlag = false;
             heldSince = 0;
             held = false;
