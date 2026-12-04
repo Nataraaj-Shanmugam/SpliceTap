@@ -46,6 +46,32 @@
     const CAPTURE_EVENT = '__splicetap_capture__:' + nonce;
     const PING_EVENT = '__splicetap_ping__:' + nonce;             // PER-32
     const DEACTIVATE_EVENT = '__splicetap_deactivate__:' + nonce; // PER-32
+    // SWS-1: the interceptor's per-request question and this relay's answer.
+    const QUERY_EVENT = '__splicetap_query__:' + nonce;
+    const ANSWER_EVENT = '__splicetap_answer__:' + nonce;
+
+    // SWS-1: the rules stay here, in the isolated world. The interceptor is
+    // sent a summary and asks, per request, which rule decides it; see
+    // src/rule-oracle.js. The answer is computed for this frame's own host,
+    // whatever host a query claims.
+    const oracleApi = window.SpliceTapRuleOracle;
+    const oracle = oracleApi && window.SpliceTapMatcher
+        ? oracleApi.createRuleOracle(window.SpliceTapMatcher, { pageHost: oracleApi.frameHost(window) })
+        : null;
+
+    // dispatchEvent is synchronous across worlds: the interceptor reads the
+    // answer the moment its own dispatch of the query returns.
+    document.addEventListener(QUERY_EVENT, (event) => {
+        const query = event && event.detail;
+        if (!oracle || !query || typeof query !== 'object' || typeof query.seq !== 'number') return;
+        let result = null;
+        try {
+            result = oracle.answer(query);
+        } catch (e) {
+            result = null;
+        }
+        document.dispatchEvent(new CustomEvent(ANSWER_EVENT, { detail: { seq: query.seq, result } }));
+    }, true);
 
     // Manifest injection order across worlds is not something to bet the
     // feature on, so the handshake works whichever script runs first:
@@ -85,14 +111,6 @@
     } else {
         document.addEventListener('__splicetap_ready__', onInjectedReady, true);
     }
-
-    // Rule types the interceptor (content/injected.js) actually consults.
-    // Must mirror src/matcher.js's INTERCEPTOR_TYPES, plus F3's 'requestBody',
-    // which the interceptor applies in a pass of its own before those.
-    // 'headers'/'queryparams' are DNR-backed and are never read by the
-    // interceptor, so we don't pay to clone them into the MAIN world of every
-    // frame (P-8).
-    const INTERCEPTOR_RULE_TYPES = ['mock', 'block', 'delay', 'redirect', 'requestBody'];
 
     // State
     let stateRequestTimeout = null;
@@ -212,18 +230,16 @@
             appliedVersion = state.version;
         }
 
-        const filteredRules = state.rules.filter((rule) =>
-            rule && INTERCEPTOR_RULE_TYPES.indexOf(rule.type || 'mock') !== -1
-        );
-
-        const detail = {
-            active: state.active,
-            rules: filteredRules,
-            settings: state.settings || {}
-        };
-        document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
+        // SWS-1: only interceptor rules (P-8) are kept, and only here; the
+        // interceptor gets the summary.
+        const isInterceptorRule = oracleApi ? oracleApi.isInterceptorRule : () => false;
+        const rules = state.rules.filter(isInterceptorRule);
+        const summary = oracle ? oracle.setRules(rules) : { hasRules: false };
+        const settings = state.settings || {};
+        const detail = Object.assign({ active: state.active, settings }, summary);
+        appliedState = { active: state.active, rules, settings, version: state.version };
         forwardedAny = true;
-        appliedState = { ...detail, version: state.version };
+        document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
     }
 
     // EARLY: whether the interceptor has had any state from this relay.
@@ -237,7 +253,7 @@
      */
     function releaseInterceptor() {
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, {
-            detail: { active: false, rules: [], settings: {} }
+            detail: { active: false, hasRules: false, settings: {} }
         }));
     }
 

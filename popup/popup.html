@@ -353,6 +353,13 @@
           </label>
         </div>
         <p class="set-note is-warn" id="codeWarn" hidden>Code rules now run JavaScript in the pages they match.</p>
+        <!-- SWS-4: code responses run through Chrome's User Scripts API, which
+             Chrome opens only once the user allows it for SpliceTap. -->
+        <p class="set-note is-warn" id="codeUserScripts" role="status" hidden>
+          Chrome holds code responses back until you turn on <strong>Allow User Scripts</strong> for SpliceTap
+          (on Chrome before 138: <strong>Developer mode</strong>).
+          <button type="button" class="set-note-action" id="openExtensionDetails">Open SpliceTap&rsquo;s details</button>
+        </p>
       </section>
 
       <section class="set-group" aria-labelledby="setDebug">
@@ -366,6 +373,35 @@
             <input type="checkbox" id="debugMode">
             <span class="switch-track" aria-hidden="true"></span>
           </label>
+        </div>
+      </section>
+
+      <!-- REL-8: SpliceTap has no telemetry, so a report from the person who
+           hit the problem is the only failure signal. The version is shown,
+           the diagnostics are copied only on request and carry no URLs, rule
+           names, bodies, headers or captures, and the issue link is a
+           template with nothing of the user's in it. -->
+      <section class="set-group" aria-labelledby="setAbout">
+        <h2 class="set-label" id="setAbout">About and support</h2>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title">Version</span>
+            <span class="set-desc" id="aboutVersion">…</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="diagTitle">Copy diagnostics</span>
+            <span class="set-desc" id="diagDesc">Copies the version, Chrome version, rule counts by type and which settings are on. No URLs, rule names, bodies, headers or captures.</span>
+          </div>
+          <button type="button" class="mini-btn" id="copyDiagBtn" aria-labelledby="diagTitle" aria-describedby="diagDesc">Copy</button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="bugTitle">Report a bug</span>
+            <span class="set-desc" id="bugDesc">Opens a new GitHub issue with a template. Nothing from your rules is added; paste the diagnostics only if you choose to.</span>
+          </div>
+          <a class="mini-btn" id="reportBugLink" href="https://github.com/Nataraaj-Shanmugam/SpliceTap/issues/new" target="_blank" rel="noopener noreferrer" aria-labelledby="bugTitle" aria-describedby="bugDesc">Report</a>
         </div>
       </section>
 

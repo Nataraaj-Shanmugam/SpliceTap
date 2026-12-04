@@ -17,6 +17,8 @@ const dnr = require('../service_worker/dnr');
 
 const BACKGROUND = path.resolve(__dirname, '..', 'service_worker', 'background.js');
 const EXTENSION_PAGE = { id: 'test-extension-id', url: 'chrome-extension://test-extension-id/popup/popup.html' };
+// SWS-2: the in-page editor — the extension's embed page, framed in tab `id`.
+const EMBED = (id) => ({ id: 'test-extension-id', tab: { id }, frameId: 7, url: 'chrome-extension://test-extension-id/options/embed.html' });
 const quietConsole = Object.assign({}, console, { log() {}, error() {}, warn() {} });
 
 let restoreChrome = null;
@@ -408,12 +410,13 @@ function recordingExplain() {
 }
 
 describe('B2-F10: explainMatch — who may ask', () => {
-    test('an extension page and the top frame\'s content script may; a subframe may not', async () => {
+    test('an extension page may, the framed in-page editor included; no content script may (SWS-5)', async () => {
         const { send } = await setup({ initial: { spliceTapRules: [mock()] } });
+        const refused = { success: false, error: 'This request is not available to web pages' };
         expect((await send({ type: 'explainMatch', ruleId: 'm' })).success).toBe(true);
-        expect((await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 0, url: 'https://a.test/' })).success).toBe(true);
-        const sub = await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 3, url: 'https://a.test/frame' });
-        expect(sub).toEqual({ success: false, error: 'This request is not available to web pages' });
+        expect((await send({ type: 'explainMatch', ruleId: 'm' }, EMBED(1))).success).toBe(true);
+        expect(await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 0, url: 'https://a.test/' })).toEqual(refused);
+        expect(await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 3, url: 'https://a.test/frame' })).toEqual(refused);
     });
 
     test('an unknown rule id, or no rule at all, is an error', async () => {
@@ -591,6 +594,51 @@ describe('B2-F10: explainMatch — shadowedBy', () => {
         expect(await shadows(rules, { ruleId: 't' })).toEqual(['q1']);
     });
 
+    // BUG-7: Chrome's winner is by DNR priority (all-request block/redirect:
+    // 100000 - list index; query rule: 1), then action type; not by list order.
+    describe('BUG-7: network winner follows the generated DNR priority', () => {
+        const img = { resourceTypes: ['image'] };
+        const q = (over = {}) => queryRule({ match: { url: '*/api/*', method: '*', ...img }, ...over });
+        const blk = (over = {}) => blockAll({ match: { url: '*/api/*', method: '*', ...img }, ...over });
+        const redir = (over = {}) => blockAll({
+            type: 'redirect', redirect: { destination: 'https://example.test/other' }, match: { url: '*/api/*', method: '*', ...img }, ...over
+        });
+
+        test('a later all-request block shadows an earlier query rule (list order says the opposite)', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), blk({ id: 'b1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual(['b1']);
+        });
+
+        test('an earlier query rule does not shadow a later all-request block', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), blk({ id: 'b1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'b1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('a later all-request redirect still beats a query rule', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), redir({ id: 'r1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual(['r1']);
+            expect(await shadows(rules, { ruleId: 'r1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('between two all-request rules the earlier index has the higher priority', async () => {
+            const rules = [blk({ id: 'b1', dnrRuleId: 11 }), blk({ id: 'b2', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'b2', resourceType: 'image' })).toEqual(['b1']);
+            expect(await shadows(rules, { ruleId: 'b1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('two query rules share priority 1 and the action type: list order breaks the tie', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), q({ id: 'q2', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q2', resourceType: 'image' })).toEqual(['q1']);
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('a rule not yet saved is judged at the end of the list', async () => {
+            const rules = [blk({ id: 'b1', dnrRuleId: 11 })];
+            expect(await shadows(rules, { rule: q({ id: undefined, dnrRuleId: undefined }), resourceType: 'image' })).toEqual(['b1']);
+            expect(await shadows(rules, { rule: blk({ id: undefined, dnrRuleId: undefined }), resourceType: 'image' })).toEqual(['b1']);
+        });
+    });
+
     test('an all-request block is a page rule for fetch/XHR and a network rule for an image', async () => {
         const rules = [
             mock({ id: 'm1' }),
@@ -622,43 +670,41 @@ describe('B2-F10: explainMatch — shadowedBy', () => {
 // ---- PER-63: editor drafts --------------------------------------------------------------
 
 describe('PER-63: editor drafts', () => {
-    const tab = (id, frameId = 0) => ({ tab: { id }, frameId, url: 'https://a.test/page' });
+    // SWS-2: the in-page editor is the framed embed page, an extension page
+    // that names its tab; a page's content script gets no draft at all.
+    const tab = (id) => EMBED(id);
+    const page = (id, frameId = 0) => ({ tab: { id }, frameId, url: 'https://a.test/page' });
     const draft = (name = 'Unsaved', extra = {}) => ({ rule: { name, type: 'mock', match: { url: '*/api/*', method: '*' } }, ...extra });
+    const sendIn = (send, message, id) => send({ ...message, tabId: id }, tab(id));
 
-    test('a content script saves, reads and clears its own tab\'s draft, in session storage', async () => {
+    test('the in-page editor saves, reads and clears its tab\'s draft, in session storage', async () => {
         const { mock, send } = await setup();
-        expect((await send({ type: 'saveEditorDraft', draft: draft() }, tab(5))).success).toBe(true);
+        expect((await sendIn(send, { type: 'saveEditorDraft', draft: draft() }, 5)).success).toBe(true);
         expect(mock.rawSession.spliceTapDrafts['5'].draft).toEqual(draft());
         expect(mock.raw.spliceTapDrafts).toBeUndefined(); // never local storage
 
-        const got = await send({ type: 'getEditorDraft' }, tab(5));
+        const got = await sendIn(send, { type: 'getEditorDraft' }, 5);
         expect(got).toMatchObject({ success: true, draft: draft() });
         expect(typeof got.savedAt).toBe('number');
 
-        expect((await send({ type: 'clearEditorDraft' }, tab(5))).success).toBe(true);
-        expect((await send({ type: 'getEditorDraft' }, tab(5))).draft).toBeNull();
+        expect((await sendIn(send, { type: 'clearEditorDraft' }, 5)).success).toBe(true);
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 5)).draft).toBeNull();
     });
 
-    test('a page cannot reach another tab\'s draft by naming its id', async () => {
+    test('a page\'s content script is refused all three, in any frame, whatever tab it names', async () => {
         const { send } = await setup();
-        await send({ type: 'saveEditorDraft', draft: draft('Tab 5') }, tab(5));
-        expect((await send({ type: 'getEditorDraft', tabId: 5 }, tab(6))).draft).toBeNull();
-        await send({ type: 'saveEditorDraft', draft: draft('From 6'), tabId: 5 }, tab(6));
-        await send({ type: 'clearEditorDraft', tabId: 5 }, tab(6));
-        expect((await send({ type: 'getEditorDraft' }, tab(5))).draft.rule.name).toBe('Tab 5');
-        expect((await send({ type: 'getEditorDraft' }, tab(6))).draft).toBeNull(); // cleared its own
-    });
-
-    test('a subframe is refused all three', async () => {
-        const { send } = await setup();
-        for (const type of ['saveEditorDraft', 'getEditorDraft', 'clearEditorDraft']) {
-            expect(await send({ type, draft: draft() }, tab(5, 2))).toEqual({ success: false, error: 'This request is not available to web pages' });
+        await sendIn(send, { type: 'saveEditorDraft', draft: draft('Tab 5') }, 5);
+        for (const frameId of [0, 2]) {
+            for (const type of ['saveEditorDraft', 'getEditorDraft', 'clearEditorDraft']) {
+                expect(await send({ type, draft: draft(), tabId: 5 }, page(5, frameId))).toEqual({ success: false, error: 'This request is not available to web pages' });
+            }
         }
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 5)).draft.rule.name).toBe('Tab 5');
     });
 
     test('extension pages name the tab, or "options"; anything else is refused', async () => {
         const { send } = await setup();
-        await send({ type: 'saveEditorDraft', draft: draft('Overlay') }, tab(9));
+        await sendIn(send, { type: 'saveEditorDraft', draft: draft('Overlay') }, 9);
         expect((await send({ type: 'getEditorDraft', tabId: 9 })).draft.rule.name).toBe('Overlay');
         await send({ type: 'saveEditorDraft', tabId: 'options', draft: draft('Options') });
         expect((await send({ type: 'getEditorDraft', tabId: 'options' })).draft.rule.name).toBe('Options');
@@ -669,15 +715,15 @@ describe('PER-63: editor drafts', () => {
 
     test('a draft over 200 KB is refused, and the stored one kept', async () => {
         const { send } = await setup();
-        await send({ type: 'saveEditorDraft', draft: draft('Small') }, tab(5));
-        const big = await send({ type: 'saveEditorDraft', draft: draft('Big', { body: 'x'.repeat(200 * 1024) }) }, tab(5));
+        await sendIn(send, { type: 'saveEditorDraft', draft: draft('Small') }, 5);
+        const big = await sendIn(send, { type: 'saveEditorDraft', draft: draft('Big', { body: 'x'.repeat(200 * 1024) }) }, 5);
         expect(big.success).toBe(false);
         expect(big.error).toMatch(/200 KB/);
         // Bytes, not characters: 70k three-byte characters is over the cap.
-        expect((await send({ type: 'saveEditorDraft', draft: draft('Wide', { body: '€'.repeat(70 * 1024) }) }, tab(5))).success).toBe(false);
-        expect((await send({ type: 'getEditorDraft' }, tab(5))).draft.rule.name).toBe('Small');
-        expect((await send({ type: 'saveEditorDraft', draft: 'text' }, tab(5))).success).toBe(false);
-        expect((await send({ type: 'saveEditorDraft', draft: [1] }, tab(5))).success).toBe(false);
+        expect((await sendIn(send, { type: 'saveEditorDraft', draft: draft('Wide', { body: '€'.repeat(70 * 1024) }) }, 5)).success).toBe(false);
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 5)).draft.rule.name).toBe('Small');
+        expect((await sendIn(send, { type: 'saveEditorDraft', draft: 'text' }, 5)).success).toBe(false);
+        expect((await sendIn(send, { type: 'saveEditorDraft', draft: [1] }, 5)).success).toBe(false);
     });
 
     test('a draft expires after 24 hours', async () => {
@@ -690,9 +736,9 @@ describe('PER-63: editor drafts', () => {
                 }
             }
         });
-        expect((await send({ type: 'getEditorDraft' }, tab(5))).draft).toBeNull();
-        expect((await send({ type: 'getEditorDraft' }, tab(6))).draft.rule.name).toBe('Fresh');
-        await send({ type: 'saveEditorDraft', draft: draft('New') }, tab(7));
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 5)).draft).toBeNull();
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 6)).draft.rule.name).toBe('Fresh');
+        await sendIn(send, { type: 'saveEditorDraft', draft: draft('New') }, 7);
         expect(Object.keys(mock.rawSession.spliceTapDrafts).sort()).toEqual(['6', '7']);
     });
 
@@ -703,7 +749,7 @@ describe('PER-63: editor drafts', () => {
         Date.now = () => ++clock;
         try {
             // Saved from high tab ids to low: the oldest drafts have the highest ids.
-            for (let id = 30; id >= 9; id--) await send({ type: 'saveEditorDraft', draft: draft('T' + id) }, tab(id));
+            for (let id = 30; id >= 9; id--) await sendIn(send, { type: 'saveEditorDraft', draft: draft('T' + id) }, id);
         } finally {
             Date.now = realNow;
         }
@@ -715,14 +761,14 @@ describe('PER-63: editor drafts', () => {
 
         mock.events.onTabRemoved._emit(9);
         await new Promise((r) => setTimeout(r, 20));
-        expect((await send({ type: 'getEditorDraft' }, tab(9))).draft).toBeNull();
-        expect((await send({ type: 'getEditorDraft' }, tab(10))).draft.rule.name).toBe('T10');
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 9)).draft).toBeNull();
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 10)).draft.rule.name).toBe('T10');
     });
 
     test('"Delete all SpliceTap data" removes drafts too', async () => {
         const { send } = await setup();
-        await send({ type: 'saveEditorDraft', draft: draft() }, tab(5));
+        await sendIn(send, { type: 'saveEditorDraft', draft: draft() }, 5);
         await send({ type: 'resetAll' });
-        expect((await send({ type: 'getEditorDraft' }, tab(5))).draft).toBeNull();
+        expect((await sendIn(send, { type: 'getEditorDraft' }, 5)).draft).toBeNull();
     });
 });

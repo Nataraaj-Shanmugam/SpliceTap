@@ -253,6 +253,14 @@ describe('F3: request-body rules on fetch', () => {
         expect(JSON.parse((await lastSent(h)).body)).toEqual({ via: 'PATCH' });
     });
 
+    /** A body's type and content, for comparing a snapshot with the page's original. */
+    async function describeBody(b) {
+        if (b instanceof FormData) return ['FormData', [...b.entries()]];
+        if (b instanceof URLSearchParams) return ['URLSearchParams', b.toString()];
+        if (b instanceof Blob) return ['Blob', b.type, await b.text()];
+        return [typeof b, b];
+    }
+
     const skips = [
         ['not JSON', 'plain text', 'Request body not patched — the body is not valid JSON'],
         ['a JSON array', '[1,2]', 'Request body not patched — the body is not a JSON object (array)'],
@@ -269,8 +277,12 @@ describe('F3: request-body rules on fetch', () => {
             const init = { method: 'POST', body };
             await h.fetch('https://example.test/api/submit', init);
             await settleLogs();
-            // Passed through exactly as the page called it.
-            expect(h.passthroughCalls[0][1]).toBe(init);
+            // Passed through as the page called it. BUG-1: as a snapshot taken
+            // at the call — the same method and body, in a copy the page can
+            // no longer change.
+            const sent = h.passthroughCalls[0][1];
+            expect(sent.method).toBe('POST');
+            expect(await describeBody(sent.body)).toEqual(await describeBody(body));
             expect(logged).toEqual([expect.objectContaining({ ruleId: 'rb1', ruleType: 'requestBody', note, finalStatus: 200 })]);
         });
     }
@@ -539,7 +551,7 @@ describe('F4: code responses on fetch', () => {
         expect(res.statusText).toBe('OK');
         expect(res.headers.get('content-type')).toBe('application/json');
         expect(res.headers.get('x-splicetap')).toBe('true');
-        expect(res.headers.get('x-splicetap-rule')).toBe('Code rule');
+        expect(res.headers.get('x-splicetap-rule')).toMatch(/^[0-9a-f]{8}$/); // SWS-6: opaque, not the name
         expect(res.url).toBe(CODE_URL);
         expect(await res.json()).toEqual({ greeting: 'hi', list: [1, 2] });
         expect(h.passthroughCalls).toHaveLength(0);
@@ -658,13 +670,18 @@ describe('F4: code responses on fetch', () => {
         }
     });
 
-    test('code that does not parse passes through, with the parser\'s message', async () => {
-        const h = withRules([codeRule('return {;')], CODE_ON);
+    test('code that does not parse passes through, with a SyntaxError note', async () => {
+        // SWS-4: the code is registered as a user script of its own; one that
+        // does not parse never defines its function, and the bridge tells
+        // that apart from code this page has not been given.
+        const h = withRules([codeRule('return {;'), codeRule('return "fine";', { id: 'c2', match: { url: '*/api/fine*', method: '*' } })], CODE_ON);
         const logged = h.collect(h.channels.log);
         const res = await h.fetch(CODE_URL);
         expect(await res.json()).toEqual({ origin: true });
         await settleLogs();
-        expect(logged[0].note).toMatch(/^Code response threw: .*(Unexpected|token)/i);
+        expect(logged[0].note).toBe('Code response threw: SyntaxError: the code does not parse; open the rule to fix it');
+        // The other rule's code still runs.
+        expect(await (await h.fetch('https://example.test/api/fine')).text()).toBe('fine');
     });
 
     test('the code runs in strict mode', async () => {

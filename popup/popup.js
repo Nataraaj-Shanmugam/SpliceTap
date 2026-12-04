@@ -97,7 +97,6 @@ class SpliceTapPopup {
 
             // Animate popup entrance
             document.body.classList.add('loaded');
-            console.log('SpliceTap popup initialized');
         } catch (error) {
             console.error('Failed to initialize popup:', error);
             this.showError('Failed to load extension data');
@@ -123,6 +122,9 @@ class SpliceTapPopup {
                 this.groups = Array.isArray(response.groups) ? response.groups.filter((g) => g && typeof g.id === 'string') : [];
                 this.keepGroupFilterValid();
                 this.filteredRules = [...this.rules];
+                // REL-6 / REL-9: the background could not read (or does not
+                // understand) the stored rules; an empty list is not "no rules".
+                if (response.storageError) this.showError(response.storageError);
                 return;
             }
 
@@ -320,6 +322,8 @@ class SpliceTapPopup {
             this.applyTheme();
             this.saveSettings();
         });
+        // REL-8
+        this.addListener('copyDiagBtn', 'click', () => this.copyDiagnostics());
         this.addListener('debugMode', 'change', (e) => {
             this.settings.debugMode = e.target.checked;
             this.saveSettings();
@@ -329,6 +333,7 @@ class SpliceTapPopup {
         this.addListener('observeNetworkRules', 'change', (e) => this.onObserveToggle(e.target));
         // F4
         this.addListener('allowCodeResponses', 'change', (e) => this.onCodeResponsesToggle(e.target));
+        this.addListener('openExtensionDetails', 'click', () => this.openExtensionDetails()); // SWS-4
         this.addListener('chaosModeEnabled', 'change', (e) => {
             if (!this.settings.chaosMode) this.settings.chaosMode = {};
             this.settings.chaosMode.enabled = e.target.checked;
@@ -1891,6 +1896,19 @@ class SpliceTapPopup {
     }
 
     /**
+     * SWS-2: what the editor opens with goes to the background as a one-shot
+     * session for this tab; the tab's overlay is sent only the token, frames
+     * the editor page, and that page claims the session. Resolves the
+     * overlay's answer; rejects like tabs.sendMessage when the tab has no
+     * content script to receive it.
+     */
+    async sendEditorSession(tabId, payload) {
+        const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId, payload });
+        if (!session || !session.success || !session.token) return { success: false };
+        return chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
+    }
+
+    /**
      * Ask the active tab's content script to show the in-page rule editor.
      * Resolves { opened } — or { needsReload, tabId } when the tab is an
      * ordinary web page that has no content script to ask (PER-32).
@@ -1910,11 +1928,7 @@ class SpliceTapPopup {
                 prefillUrl = undefined;
             }
 
-            const response = await chrome.tabs.sendMessage(tab.id, {
-                type: 'openRuleOverlay',
-                prefillUrl,
-                ...payload
-            });
+            const response = await this.sendEditorSession(tab.id, { prefillUrl, ...payload });
 
             return { opened: !!(response && response.success) };
         } catch (error) {
@@ -2493,6 +2507,73 @@ class SpliceTapPopup {
         this.updateCodeWarning();
 
         this.refreshObserveToggle();
+        this.renderAbout();
+    }
+
+    // ── REL-8: version, diagnostics, bug report ────────────────────────────
+
+    /**
+     * The build id is read, never made up: the manifest's version_name when
+     * it says more than the version. Without one, only the version is shown.
+     */
+    async loadBuildInfo() {
+        if (this._buildInfo) return this._buildInfo;
+        const manifest = chrome.runtime.getManifest();
+        // build.json is deliberately not fetched: a build without it would
+        // log a failed request in every popup. A build that stamps a commit id
+        // into the manifest's version_name shows it, shortened.
+        this._buildInfo = {
+            version: manifest.version,
+            build: this.helpers.buildLabel(manifest, null)
+        };
+        return this._buildInfo;
+    }
+
+    async renderAbout() {
+        const versionEl = document.getElementById('aboutVersion');
+        if (!versionEl) return;
+        const info = await this.loadBuildInfo();
+        versionEl.textContent = this.helpers.versionText(info.version, info.build);
+        const link = document.getElementById('reportBugLink');
+        if (link) link.href = this.helpers.bugReportUrl({ ...info, userAgent: window.navigator.userAgent });
+    }
+
+    /** Copy redacted diagnostics (counts and switches only) to the clipboard. */
+    async copyDiagnostics() {
+        const info = await this.loadBuildInfo();
+        const text = JSON.stringify(this.helpers.buildDiagnostics({
+            ...info,
+            userAgent: window.navigator.userAgent,
+            rules: this.rules,
+            groups: this.groups,
+            settings: this.settings,
+            active: this.isActive
+        }), null, 2);
+        try {
+            await window.navigator.clipboard.writeText(text);
+            this.announce('Diagnostics copied to the clipboard');
+            this.showNotification('Diagnostics copied');
+        } catch (error) {
+            // The clipboard API can refuse (no focus, policy): select-and-copy fallback.
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.setAttribute('aria-hidden', 'true');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            area.remove();
+            const button = document.getElementById('copyDiagBtn');
+            if (button) button.focus();
+            if (ok) {
+                this.announce('Diagnostics copied to the clipboard');
+                this.showNotification('Diagnostics copied');
+            } else {
+                this.showError('Could not copy diagnostics');
+            }
+        }
     }
 
     // ── F2: header, query-param and all-request rules in the log ───────────
@@ -2624,8 +2705,38 @@ class SpliceTapPopup {
 
     /** The one-line warning shows exactly while code responses are allowed. */
     updateCodeWarning() {
+        const on = !!(this.settings && this.settings.allowCodeResponses);
         const warning = document.getElementById('codeWarn');
-        if (warning) warning.hidden = !(this.settings && this.settings.allowCodeResponses);
+        if (warning) warning.hidden = !on;
+        this.updateUserScriptsNote(on);
+    }
+
+    /**
+     * SWS-4: code responses run as a user script, which Chrome allows only
+     * once the user turns on "Allow User Scripts" for SpliceTap. While code
+     * responses are on and that is still off, say so, with the way there.
+     */
+    async updateUserScriptsNote(on) {
+        const note = document.getElementById('codeUserScripts');
+        if (!note) return;
+        const seq = (this._userScriptsSeq = (this._userScriptsSeq || 0) + 1);
+        if (!on) {
+            note.hidden = true;
+            return;
+        }
+        let available = true;
+        try {
+            const status = await chrome.runtime.sendMessage({ type: 'getCodeResponsesStatus' });
+            available = !(status && status.success && status.available === false);
+        } catch (error) {
+            available = true; // unknown: say nothing rather than something wrong
+        }
+        if (seq !== this._userScriptsSeq) return;
+        note.hidden = available;
+    }
+
+    openExtensionDetails() {
+        chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
     }
 
     async onCodeResponsesToggle(input) {
@@ -2803,9 +2914,7 @@ class SpliceTapPopup {
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (tab && typeof tab.id === 'number' && /^https?:/i.test(tab.url || '')) {
-                const response = await chrome.tabs.sendMessage(tab.id, {
-                    type: 'openRuleOverlay', mode: 'edit', rule, referenceBody
-                });
+                const response = await this.sendEditorSession(tab.id, { mode: 'edit', rule, referenceBody });
                 opened = !!(response && response.success);
             }
         } catch (error) {
@@ -3019,7 +3128,7 @@ class SpliceTapPopup {
      * counters). Two rules with the same fingerprint are exact duplicates.
      */
     ruleSignature(rule) {
-        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
+        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'contentModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
         const canon = (value) => {
             if (Array.isArray(value)) return value.map(canon);
             if (value && typeof value === 'object') {
@@ -3414,6 +3523,12 @@ class SpliceTapPopup {
         // join that group instead of making a twin.
         const plan = this.helpers.planGroupImport(existingGroups, groups, { merge: keepExisting });
         for (const item of plan.skipped) skipped.push(item);
+        // BUG-4: a group whose on/off state differs from the same-named one
+        // here is imported as its own group; say so in the report.
+        const groupNotes = (plan.separated || []).map((s) => ({
+            name: s.name,
+            message: `The imported group "${s.name}" is switched ${s.enabled ? 'on' : 'off'} but your existing group of that name is switched ${s.enabled ? 'off' : 'on'}, so its rules were put in a separate group, "${s.into}", which keeps the imported state (they were not added to your existing group).`
+        }));
 
         // Fresh ids on merge so imported rules can never collide with, and
         // therefore overwrite, a rule already stored under the same id.
@@ -3484,7 +3599,8 @@ class SpliceTapPopup {
                 ta,
                 dnrWarning: response.dnrWarning,
                 conversion,
-                groupsAdded: plan.added
+                groupsAdded: plan.added,
+                groupNotes
             });
         } catch (error) {
             console.error('Import failed:', error);
@@ -3493,7 +3609,7 @@ class SpliceTapPopup {
     }
 
     /** Summarise an import: toast it, record the details, refresh the views. */
-    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0 }) {
+    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0, groupNotes = [] }) {
         const duplicates = skipped.filter((item) => item.duplicate).length;
         const notConverted = skipped.filter((item) => item.notConverted).length;
         const invalid = skipped.length - duplicates - notConverted;
@@ -3504,11 +3620,12 @@ class SpliceTapPopup {
 
         // B2-F6: a conversion always leaves a report (what became what, and any
         // warnings), even when nothing was skipped; a plain import only when it skipped something.
-        this.importReport = (skipped.length || conversion)
+        this.importReport = (skipped.length || conversion || groupNotes.length)
             ? {
                 summary,
                 skipped,
-                ...(conversion ? { conversion: true, warnings: conversion.warnings, converted: conversion.names } : {})
+                ...(conversion ? { conversion: true, converted: conversion.names } : {}),
+                ...((conversion || groupNotes.length) ? { warnings: ((conversion && conversion.warnings) || []).concat(groupNotes) } : {})
             }
             : null;
         this.renderImportReport();

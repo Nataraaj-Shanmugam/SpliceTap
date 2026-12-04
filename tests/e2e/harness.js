@@ -23,6 +23,7 @@
 const http = require('http');
 const path = require('path');
 const puppeteer = require('puppeteer');
+const { execFileSync } = require('child_process');
 
 const EXTENSION_PATH = path.resolve(__dirname, '..', '..');
 
@@ -155,15 +156,76 @@ function startServer() {
     });
 }
 
+/**
+ * SWS-4: turn on "Allow User Scripts" for the extension, as the user does on
+ * its chrome://extensions details page (Chrome 138+), or Developer mode,
+ * which gated the API before that.
+ */
+async function allowUserScripts(browser, extensionId) {
+    const page = await browser.newPage();
+    try {
+        await page.goto(`chrome://extensions/?id=${extensionId}`, { waitUntil: 'load' });
+        const outcome = await page.evaluate(async (id) => {
+            const dp = chrome.developerPrivate;
+            const info = await dp.getExtensionInfo(id);
+            if (info && info.userScriptsAccess) {
+                await dp.updateExtensionConfiguration({ extensionId: id, userScriptsAccess: true });
+                return (await dp.getExtensionInfo(id)).userScriptsAccess.isActive ? 'toggle' : 'toggle-failed';
+            }
+            await dp.updateProfileConfiguration({ inDeveloperMode: true });
+            return 'developer-mode';
+        }, extensionId);
+        if (/failed/.test(outcome)) throw new Error(`could not allow user scripts (${outcome})`);
+        return outcome;
+    } finally {
+        await page.close();
+    }
+}
+
+// Puppeteer's `enableExtensions` loads through the CDP method
+// Extensions.loadUnpacked, which older Chrome lacks: on the manifest's
+// minimum, 120, the launch rejects and the suite hangs. Below 137 the
+// harness loads with the command-line flags instead (Chrome for Testing
+// honours them in every version; branded Chrome dropped them in 137).
+let chromeMajorCache;
+function chromeMajor() {
+    if (chromeMajorCache !== undefined) return chromeMajorCache;
+    chromeMajorCache = null;
+    try {
+        const exe = process.env.PUPPETEER_EXECUTABLE_PATH || puppeteer.executablePath();
+        const out = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 15000 });
+        const match = /(\d+)\.\d+\.\d+\.\d+/.exec(out);
+        if (match) chromeMajorCache = Number(match[1]);
+    } catch (e) {
+        // Unknown: keep the default loader.
+    }
+    return chromeMajorCache;
+}
+
+function extensionLaunchOptions(extensionPath) {
+    const major = chromeMajor();
+    if (major !== null && major < 137) {
+        return {
+            ignoreDefaultArgs: ['--disable-extensions'],
+            args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`]
+        };
+    }
+    return { enableExtensions: [extensionPath], args: [] };
+}
+
 async function launch(options = {}) {
     const extensionPath = options.extensionPath || EXTENSION_PATH;
     const { server, requests, baseUrl } = await startServer();
 
+    const loader = extensionLaunchOptions(extensionPath);
     const browser = await puppeteer.launch({
-        headless: true,
+        // SPLICETAP_E2E_HEADFUL=1 (under xvfb-run in CI): Chrome 120's
+        // headless mode does not route mouse input into the in-page editor's
+        // frame, though a real display does; the overlay-host tests click.
+        headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
-        enableExtensions: [extensionPath],
-        args: ['--no-first-run', '--no-default-browser-check']
+        ...loader,
+        args: ['--no-first-run', '--no-default-browser-check', ...loader.args]
     });
 
     const swTarget = await browser.waitForTarget(
@@ -203,6 +265,11 @@ async function launch(options = {}) {
     await new Promise((r) => setTimeout(r, 500));
     const initialPages = (await browser.pages()).map((p) => p.url());
 
+    // SWS-4: code responses run through chrome.userScripts, which Chrome opens
+    // only once the user allows user scripts for the extension. A test of the
+    // state before that launches with userScripts:false.
+    if (options.userScripts !== false) await allowUserScripts(browser, extensionId);
+
     // Control page: a real extension page, used as the sender for background
     // messages. popup.html is the natural choice — it is the surface that
     // sends these messages in production.
@@ -241,6 +308,39 @@ async function launch(options = {}) {
         return response;
     }
 
+    /**
+     * Wait until `page`'s relay (top frame) has applied state that holds
+     * every rule in `ruleIds` — or, with `absent: true`, none of them. A
+     * rule change reaches tabs after the background has answered the change
+     * (PER-31 sends to tabs without waiting), so a test that requests right
+     * after a save waits here first rather than racing the broadcast.
+     */
+    async function waitForRulesInPage(page, ruleIds, { absent = false, timeout = 5000 } = {}) {
+        const ids = Array.isArray(ruleIds) ? ruleIds : [ruleIds];
+        const cdp = await page.createCDPSession();
+        try {
+            const contexts = [];
+            cdp.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
+            await cdp.send('Runtime.enable');
+            const { frameTree } = await cdp.send('Page.getFrameTree');
+            const ctx = contexts.find((c) => c.auxData && c.auxData.type === 'isolated'
+                && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(extensionId));
+            if (!ctx) throw new Error('content-script world not found');
+            const expression = `(() => {
+                const s = window.__spliceTapAppliedState;
+                const have = new Set(((s && s.rules) || []).map((r) => r && r.id));
+                const want = ${JSON.stringify(ids)};
+                return ${absent ? 'want.every((id) => !have.has(id))' : 'want.every((id) => have.has(id))'};
+            })()`;
+            await waitFor(async () => {
+                const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true });
+                return result.value === true;
+            }, { timeout, label: `rules ${ids.join(', ')} ${absent ? 'gone from' : 'in'} the page` });
+        } finally {
+            await cdp.detach().catch(() => {});
+        }
+    }
+
     /** Open a page on the test origin, with the content scripts loaded. */
     async function openPage(pathname = '/page') {
         const page = await browser.newPage();
@@ -259,7 +359,10 @@ async function launch(options = {}) {
             const tabs = await chrome.tabs.query({});
             const tab = tabs.find((t) => t.url === url);
             if (!tab) return { success: false, error: 'tab not found' };
-            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', ...p });
+            // SWS-2: as the popup does — a session for the tab, then its token.
+            const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId: tab.id, payload: p });
+            if (!session || !session.token) return { success: false, error: 'no session', session };
+            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
         }, pageUrl, payload);
         if (!response || !response.success) {
             throw new Error('openRuleOverlay failed: ' + JSON.stringify(response));
@@ -284,7 +387,9 @@ async function launch(options = {}) {
     }
 
     return {
+        chromeMajor: chromeMajor(),
         browser, worker, control, extensionId, extUrl, baseUrl, requests, errors, allErrors, startupErrors, initialPages, record,
+        waitForRulesInPage,
         bg, extensionEval, reset, saveRule, openPage, openOverlay, close,
         workerRunning, waitForWorkerIdleExit
     };
@@ -399,4 +504,4 @@ async function waitFor(fn, { timeout = 5000, interval = 100, label = 'condition'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { launch, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };
+module.exports = { launch, allowUserScripts, chromeMajor, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };

@@ -89,8 +89,9 @@ describe('B3-GROUPS: getRules and storage', () => {
         const { send } = await setup({ initial: { spliceTapGroups: [group('g1')] } });
         expect((await send({ type: 'getRules', scope: 'interceptor' })).groups).toBeUndefined();
         expect((await send({ type: 'getRules' }, contentScript(3))).groups).toBeUndefined();
-        // The top frame hosts the in-page editor, which offers the groups.
-        expect((await send({ type: 'getRules' }, contentScript(0))).groups).toEqual([group('g1')]);
+        // SWS-5: nor the top frame's; the in-page editor is an extension page.
+        expect((await send({ type: 'getRules' }, contentScript(0))).groups).toBeUndefined();
+        expect((await send({ type: 'getRules' })).groups).toEqual([group('g1')]);
     });
 
     test('malformed stored groups are dropped, repeated ids keep the first', async () => {
@@ -657,6 +658,52 @@ describe('PER-65: deleted rules, Undo and resetAll', () => {
         expect(mock.raw[HISTORY]).toBeUndefined();
         expect(mock.raw[DELETED]).toBeUndefined();
         expect(await versionsOf(send, 'a')).toEqual([]);
+    });
+});
+
+describe('BUG-11: a version\'s saved-at is when its content was saved', () => {
+    test('an on/off switch or group move after the save does not become the version time', async () => {
+        const { send } = await setup({
+            initial: {
+                spliceTapGroups: [group('g')],
+                spliceTapRules: [mockRule('a', { lastModified: '2026-02-05T00:00:00.000Z', contentModified: '2026-01-15T00:00:00.000Z' })]
+            }
+        });
+        await send({ type: 'toggleRule', ruleId: 'a', enabled: false });
+        await send({ type: 'setRuleGroup', ruleId: 'a', groupId: 'g' });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited', enabled: false, groupId: 'g' }) });
+        expect((await versionsOf(send, 'a')).map((v) => v.savedAt)).toEqual(['2026-01-15T00:00:00.000Z']);
+    });
+
+    test('a rule stored before contentModified existed keeps its lastModified as the content time once switched', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapRules: [mockRule('a', { lastModified: '2026-02-01T00:00:00.000Z' })] }
+        });
+        await send({ type: 'toggleRule', ruleId: 'a', enabled: false });
+        expect(mock.raw.spliceTapRules[0].contentModified).toBe('2026-02-01T00:00:00.000Z');
+        expect(mock.raw.spliceTapRules[0].lastModified).not.toBe('2026-02-01T00:00:00.000Z');
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited', enabled: false }) });
+        expect((await versionsOf(send, 'a')).map((v) => v.savedAt)).toEqual(['2026-02-01T00:00:00.000Z']);
+    });
+
+    test('a save that changes content stamps contentModified; one that does not keeps it', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapRules: [mockRule('a', { lastModified: '2026-02-01T00:00:00.000Z', contentModified: '2026-01-15T00:00:00.000Z' })] }
+        });
+        await send({ type: 'saveRule', rule: mockRule('a') }); // same content
+        expect(mock.raw.spliceTapRules[0].contentModified).toBe('2026-01-15T00:00:00.000Z');
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        expect(Date.parse(mock.raw.spliceTapRules[0].contentModified)).toBeGreaterThan(Date.parse('2026-02-01T00:00:00.000Z'));
+    });
+
+    test('a restored rule gets a fresh content time, not the version\'s', async () => {
+        const { mock, send } = await setup({
+            initial: { spliceTapRules: [mockRule('a', { lastModified: '2026-02-01T00:00:00.000Z' })] }
+        });
+        await send({ type: 'saveRule', rule: mockRule('a', { name: 'Edited' }) });
+        await send({ type: 'restoreRuleVersion', ruleId: 'a', savedAt: '2026-02-01T00:00:00.000Z' });
+        expect(mock.raw.spliceTapRules[0].name).toBe('Rule a');
+        expect(Date.parse(mock.raw.spliceTapRules[0].contentModified)).toBeGreaterThan(Date.parse('2026-02-01T00:00:00.000Z'));
     });
 });
 

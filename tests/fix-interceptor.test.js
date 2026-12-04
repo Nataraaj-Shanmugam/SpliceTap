@@ -79,6 +79,9 @@ function bootBoth({ order = 'injected-first', rules = [mockRule()] } = {}) {
 
     const relayWindow = eventTarget();
     relayWindow.location = { href: 'https://example.test/page' };
+    // SWS-1: the relay's world loads the matcher and the rule oracle first.
+    relayWindow.SpliceTapMatcher = require('../src/matcher.js');
+    relayWindow.SpliceTapRuleOracle = require('../src/rule-oracle.js');
     const sent = [];
     const chrome = {
         runtime: {
@@ -337,7 +340,7 @@ describe('PER-11: redirecting a fetch(Request) with a body', () => {
     });
 });
 
-describe('PER-12: header values outside Latin-1', () => {
+describe('PER-12 / SWS-6: the rule marker header is opaque, whatever the rule name', () => {
     const name = 'Bestellungen – 429';
     const rule429 = (overrides = {}) => mockRule({
         name,
@@ -345,7 +348,7 @@ describe('PER-12: header values outside Latin-1', () => {
         ...overrides
     });
 
-    test('a non-ASCII rule name keeps every header and is percent-encoded', async () => {
+    test('a non-ASCII rule name keeps every header and is not exposed', async () => {
         const h = createInterceptor();
         h.syncState({ rules: [rule429()] });
         const response = await h.fetch('https://example.test/api/users');
@@ -353,14 +356,18 @@ describe('PER-12: header values outside Latin-1', () => {
         expect(response.headers.get('content-type')).toBe('text/plain');
         expect(response.headers.get('retry-after')).toBe('30');
         expect(response.headers.get('x-splicetap')).toBe('true');
-        expect(decodeURIComponent(response.headers.get('x-splicetap-rule'))).toBe(name);
+        expect(response.headers.get('x-splicetap-rule')).toMatch(/^[0-9a-f]{8}$/);
+        expect(response.headers.get('x-splicetap-rule')).not.toContain('Bestellungen');
     });
 
-    test('an ASCII rule name is sent unchanged', async () => {
+    test('an ASCII rule name does not leak either', async () => {
         const h = createInterceptor();
         h.syncState({ rules: [rule429({ name: 'Orders 429 (v2)' })] });
         const response = await h.fetch('https://example.test/api/users');
-        expect(response.headers.get('x-splicetap-rule')).toBe('Orders 429 (v2)');
+        const marker = response.headers.get('x-splicetap-rule');
+        expect(marker).toMatch(/^[0-9a-f]{8}$/);
+        expect(marker).not.toContain('Orders');
+        expect([...response.headers.values()].join('\n')).not.toContain('Orders 429');
     });
 
     test('one bad header value drops only that header', async () => {
@@ -380,7 +387,9 @@ describe('PER-12: header values outside Latin-1', () => {
         const h = createInterceptor();
         h.syncState({ rules: [rule429()] });
         const xhr = await sendXHR(h, 'GET', 'https://example.test/api/users');
-        expect(xhr.getResponseHeader('x-splicetap-rule')).toBe(encodeURIComponent(name));
+        expect(xhr.getResponseHeader('x-splicetap-rule')).toMatch(/^[0-9a-f]{8}$/);
+        expect(xhr.getAllResponseHeaders()).not.toContain('Bestellungen');
+        expect(xhr.getAllResponseHeaders()).not.toContain(encodeURIComponent(name));
     });
 });
 

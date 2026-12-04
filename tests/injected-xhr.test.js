@@ -136,7 +136,8 @@ describe('XHR response headers (Q-7)', () => {
 
         expect(result.xhr.getResponseHeader('X-Mock')).toBe('yes');
         expect(result.marker).toBe('true');
-        expect(result.xhr.getResponseHeader('x-splicetap-rule')).toBe('Mock users');
+        expect(result.xhr.getResponseHeader('x-splicetap-rule')).toMatch(/^[0-9a-f]{8}$/); // SWS-6: opaque, not the name
+        expect(result.allHeaders || '').not.toContain('Mock users');
     });
 
     test('getAllResponseHeaders reports the mocked set', async () => {

@@ -52,22 +52,8 @@ const setupStub = (stub) => `${STUB_SOURCE}; Object.assign(globalThis.__b2Stub, 
 /** Evaluate in the world the editor runs in: the content script's, or the extension page's. */
 async function inEditorWorld(page, hostKind, extensionId, expression) {
     if (hostKind === 'options') return page.evaluate(expression);
-    const client = await page.createCDPSession();
-    try {
-        const contexts = [];
-        client.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
-        await client.send('Runtime.enable');
-        const ctx = contexts.find((c) => c.auxData && c.auxData.type === 'isolated'
-            && String(c.origin).startsWith('chrome-extension://' + extensionId));
-        if (!ctx) throw new Error('no content-script world on the page');
-        const { result, exceptionDetails } = await client.send('Runtime.evaluate', {
-            contextId: ctx.id, expression, awaitPromise: true, returnByValue: true
-        });
-        if (exceptionDetails) throw new Error('evaluation in the content script failed: ' + (exceptionDetails.exception && exceptionDetails.exception.description || exceptionDetails.text));
-        return result.value;
-    } finally {
-        await client.detach().catch(() => {});
-    }
+    // SWS-2: the in-page editor is the framed extension page now.
+    return ed.inEditorFrame(page, expression);
 }
 
 describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
@@ -93,7 +79,7 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
         if (rule) await h.saveRule(rule);
         if (hostKind === 'overlay') {
             page = await h.openPage();
-            if (stub) await inWorld(setupStub(stub));
+            if (stub) await ed.stubEditorFrame(page, setupStub(stub));
             await h.openOverlay(page, payload || (rule ? { mode: 'edit', rule } : { mode: 'new' }));
         } else {
             page = await h.browser.newPage();
@@ -378,7 +364,7 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
         await page.reload({ waitUntil: 'load' });
         page.off('dialog', onDialog);
         if (hostKind === 'overlay') {
-            if (stub && !realBackground) await inWorld(setupStub(stub));
+            if (stub && !realBackground) await ed.stubEditorFrame(page, setupStub(stub));
             await h.openOverlay(page, { mode: 'new' });
         }
         await waitFor(() => ed.isOpen(page), { label: 'the editor to open again' });

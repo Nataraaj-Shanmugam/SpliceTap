@@ -213,10 +213,12 @@
     // PER-65: what differs between a stored version and the rule now, as the
     // names of the parts of a rule a person would recognise. Runtime-only
     // fields (hit counts, test status, timestamps) are not parts of the rule.
+    // BUG-10: nor are on/off state and group: they are live state, not content,
+    // and Restore keeps both as they are now (background.js _restoreRuleVersion),
+    // so listing them promised a change Restore never makes.
     const at = (r, ...path) => path.reduce((v, k) => (v !== undefined && v !== null ? v[k] : undefined), r);
     const DIFF_AREAS = [
-        ['name', (r) => r.name], ['type', (r) => r.type], ['on/off state', (r) => r.enabled !== false],
-        ['group', (r) => r.groupId],
+        ['name', (r) => r.name], ['type', (r) => r.type],
         ['method', (r) => at(r, 'match', 'method')], ['URL pattern', (r) => at(r, 'match', 'url')],
         ['sites', (r) => at(r, 'match', 'pageDomains')], ['header conditions', (r) => at(r, 'match', 'headers')],
         ['GraphQL condition', (r) => at(r, 'match', 'graphql')], ['resource types', (r) => at(r, 'match', 'resourceTypes')],
@@ -1400,8 +1402,8 @@
      *        script to defend against, so it may use 'open'.
      * @param {Element} [options.mountPoint=document.documentElement]
      * @param {string|number} [options.draftKey] PER-63: how the background keys this
-     *        editor's draft when the caller is an extension page ("options"); a
-     *        content script is keyed by its tab and passes nothing.
+     *        editor's draft: "options" on the options page, the tab id in the
+     *        framed in-page editor (SWS-2).
      * @param {function({saved: boolean, rule?: object})} [options.onClose]
      */
     function create(options = {}) {

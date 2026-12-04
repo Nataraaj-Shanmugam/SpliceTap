@@ -1,0 +1,14 @@
+/* SWS-2: the framed in-page editor. Transparent, so the page shows through
+   the editor's own backdrop; color-scheme normal to match the iframe element
+   in the overlay's shadow root — Chrome paints an opaque canvas behind a
+   frame whose root color scheme differs from its embedder's. */
+html.embed,
+html.embed body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color-scheme: normal;
+}

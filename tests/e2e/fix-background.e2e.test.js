@@ -220,13 +220,15 @@ describe('fix group B1 (background)', () => {
 
         const state = await fromContentScript(page, { type: 'getRules' });
         expect(state.success).toBe(true);
-        // The top frame hosts the in-page editor, which needs every rule.
-        expect(state.rules.map((r) => r.id).sort()).toEqual(['disabled', 'kept']);
+        // SWS-5: the in-page editor is an extension page now (options/embed.html),
+        // so even the top frame's content script gets only what the
+        // interceptor needs: enabled rules, never a disabled one.
+        expect(state.rules.map((r) => r.id)).toEqual(['kept']);
 
         const scoped = await fromContentScript(page, { type: 'getRules', scope: 'interceptor' });
         expect(scoped.rules.map((r) => r.id)).toEqual(['kept']);
 
-        for (const message of [{ type: 'getCaptures' }, { type: 'setRules', rules: [] }, { type: 'resetAll' }]) {
+        for (const message of [{ type: 'getCaptures' }, { type: 'setRules', rules: [] }, { type: 'resetAll' }, { type: 'saveRule', rule: mock('planted', '*') }]) {
             expect(await fromContentScript(page, message)).toMatchObject({ success: false });
         }
         expect(await storedIds()).toEqual(['kept', 'disabled']);

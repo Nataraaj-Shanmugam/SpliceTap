@@ -235,11 +235,12 @@ describe('PER-34: tabs receive only the rules the interceptor runs', () => {
         expect(ids((await send({ type: 'getRules' })).rules)).toEqual(['on', 'off', 'legacy', 'blk', 'hdr']);
     });
 
-    test('a content script in a subframe gets the subset; the top frame (in-page editor) gets every rule', async () => {
+    test('a content script in any frame gets the subset (SWS-5); an extension page gets every rule', async () => {
         const { send } = await setup({ initial: { spliceTapRules: mixed() } });
 
         expect(ids((await send({ type: 'getRules' }, contentScript(4))).rules)).toEqual(['on', 'legacy', 'blk']);
-        expect(ids((await send({ type: 'getRules' }, contentScript(0))).rules)).toHaveLength(5);
+        expect(ids((await send({ type: 'getRules' }, contentScript(0))).rules)).toEqual(['on', 'legacy', 'blk']);
+        expect(ids((await send({ type: 'getRules' })).rules)).toHaveLength(5);
     });
 });
 
@@ -269,24 +270,31 @@ describe('PER-6: what a content script may ask the background for', () => {
         expect(mock.raw.spliceTapRules.map((r) => [r.id, r.enabled])).toEqual([['a', true]]);
     });
 
-    test('allows what the relay and the in-page editor send', async () => {
+    test('allows what the relay sends', async () => {
         const { send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
         const page = contentScript();
 
         expect((await send({ type: 'getRules' }, page)).success).toBe(true);
-        expect((await send({ type: 'saveRule', rule: mockRule('b') }, page)).success).toBe(true);
         expect((await send({ type: 'logInterceptionBatch', entries: [] }, page)).success).toBe(true);
         expect((await send({ type: 'logInterception', entry: null }, page)).success).toBe(true);
         expect((await send({ type: 'logCapture', entry: null }, page)).success).toBe(true);
     });
 
-    test('saveRule is refused from a subframe, where the in-page editor never runs', async () => {
-        const { mock, send } = await setup();
+    // SWS-5: the in-page editor is an extension page now (options/embed.html),
+    // so nothing a page's renderer can run may save, overwrite or explain a
+    // rule, or touch a draft — top frame or not.
+    test.each([0, 3])('saveRule, explainMatch and the draft messages are refused from a content script (frame %i)', async (frameId) => {
+        const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
+        const page = contentScript(frameId);
+        const refused = { success: false, error: 'This request is not available to web pages' };
 
-        const response = await send({ type: 'saveRule', rule: mockRule('b') }, contentScript(3));
-
-        expect(response.success).toBe(false);
-        expect(mock.raw.spliceTapRules).toBeUndefined();
+        expect(await send({ type: 'saveRule', rule: mockRule('b') }, page)).toEqual(refused);
+        expect(await send({ type: 'saveRule', rule: { ...mockRule('a'), name: 'OVERWRITTEN' } }, page)).toEqual(refused);
+        expect(await send({ type: 'explainMatch', ruleId: 'a' }, page)).toEqual(refused);
+        for (const type of ['saveEditorDraft', 'getEditorDraft', 'clearEditorDraft', 'createEditorSession', 'claimEditorSession']) {
+            expect(await send({ type, draft: {}, tabId: 1 }, page)).toEqual(refused);
+        }
+        expect(mock.raw.spliceTapRules.map((r) => [r.id, r.name])).toEqual([['a', mockRule('a').name]]);
     });
 
     test('extension pages are not restricted, including one opened in a tab', async () => {
