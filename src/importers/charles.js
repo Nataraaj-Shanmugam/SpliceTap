@@ -171,7 +171,12 @@
             return { skip: `The host "${shorten(loc.host, 40)}" uses characters SpliceTap cannot match (only letters, digits, ".", "-", "_" and "*" are read).` };
         }
         if (loc.port && !/^\d{1,5}$/.test(loc.port)) return { skip: `The port "${shorten(loc.port, 10)}" is not a number.` };
-        const proto = loc.protocol && loc.protocol !== '*' ? loc.protocol.toLowerCase() : 'https?';
+        let proto = loc.protocol && loc.protocol !== '*' ? loc.protocol.toLowerCase() : 'https?';
+        // BUG-8: with no protocol named, the default ports say which one is
+        // meant (443 is https, 80 is http), and the port is optional in the
+        // URL because browsers drop it.
+        if (proto === 'https?' && loc.port === '443') proto = 'https';
+        else if (proto === 'https?' && loc.port === '80') proto = 'http';
         const host = loc.host ? escapeWithStar(loc.host, '[^\\/?#]*') : '[^\\/?#]*';
         const defaultPort = proto === 'https' ? '443' : (proto === 'http' ? '80' : null);
         let port = '(?::\\d+)?';
@@ -434,14 +439,29 @@
                 }
                 // Everything after the authority is carried over.
                 const auth = authorityParts(src);
-                pattern = `/^${auth.proto}:\\/\\/${auth.host}${auth.port}\\/(.*)$/`;
-                destination = authority + '/$1';
+                const keepPort = !dst.port && src.port && src.port !== (auth.proto === 'https' ? '443' : (auth.proto === 'http' ? '80' : null));
+                pattern = `/^${auth.proto}:\\/\\/${auth.host}${keepPort ? `(:${src.port})` : auth.port}\\/(.*)$/`;
+                destination = keepPort ? `${authority}$1/$2` : authority + '/$1';
             } else {
-                pattern = from.pattern;
-                destination = authority + (dst.path.charAt(0) === '/' ? dst.path : '/' + dst.path) + (dst.query ? '?' + dst.query : '');
+                // BUG-5: a blank destination port or query keeps the request's
+                // own, so capture each and put it back after the new path.
+                const a = authorityParts(src);
+                const srcDefaultPort = a.proto === 'https' ? '443' : (a.proto === 'http' ? '80' : null);
+                const keepPort = !dst.port && src.port !== srcDefaultPort;
+                const keepQuery = !dst.query;
+                const portPattern = keepPort ? (src.port ? `(:${src.port})` : '((?::\\d+)?)') : a.port;
+                const pathPattern = src.path ? escapeWithStar(src.path.charAt(0) === '/' ? src.path : '/' + src.path, '[^?#]*') : '(?:\\/[^?#]*)?';
+                const queryBody = src.query ? '\\?' + escapeWithStar(src.query, '[^#]*') : '(?:\\?[^#]*)?';
+                pattern = `/^${a.proto}:\\/\\/${a.host}${portPattern}${pathPattern}${keepQuery ? `(${queryBody})` : queryBody}(?:#.*)?$/`;
+                const userPart = (dst.path.charAt(0) === '/' ? dst.path : '/' + dst.path) + (dst.query ? '?' + dst.query : '');
+                if (/\$[1-9]/.test(userPart)) { out.skipped.push({ name: label, reason: 'The destination contains $1-$9, which SpliceTap would read as a capture reference.' }); return; }
+                let n = 0;
+                const portRef = keepPort ? `$${++n}` : '';
+                const queryRef = keepQuery ? `$${++n}` : '';
+                destination = `${proto}://${dst.host}${dst.port ? ':' + dst.port : portRef}${userPart}${queryRef}`;
                 notes.push('Charles replaces the path with the destination path; check that the destination is the address you expect.');
             }
-            if (/\$[1-9]/.test(destination.replace(/\$1$/, ''))) { out.skipped.push({ name: label, reason: 'The destination contains $1-$9, which SpliceTap would read as a capture reference.' }); return; }
+            if (keepRest && /\$[1-9]/.test(destination.replace(/\$1$/, '').replace(/\$1\/\$2$/, ''))) { out.skipped.push({ name: label, reason: 'The destination contains $1-$9, which SpliceTap would read as a capture reference.' }); return; }
             if (flag(m, 'preserveHostHeader', false)) notes.push('"Preserve host header" is on in Charles; SpliceTap sends the destination\'s own Host header.');
             emit({
                 name: label, type: 'redirect', enabled: on, appliesTo: 'all',

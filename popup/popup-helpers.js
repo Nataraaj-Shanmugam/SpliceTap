@@ -252,7 +252,9 @@
      *             matches an existing one is not added; its rules join the
      *             existing group (`remap` records the id change).
      *   replace - the incoming groups are the whole set.
-     * Returns { groups, remap, added, skipped }.
+     *   An incoming group whose on/off state differs from the match is added as a
+ *   separate group (listed in `separated`) rather than joined.
+ * Returns { groups, remap, added, separated, skipped }.
      */
     function planGroupImport(existing, incoming, { merge = true, mint } = {}) {
         const clean = sanitizeGroups(incoming, mint);
@@ -262,9 +264,26 @@
         const byId = new Map(groups.map((g) => [g.id, g]));
         const byName = new Map(groups.map((g) => [String(g.name).trim().toLowerCase(), g]));
         const remap = {};
+        const separated = [];
         let added = 0;
         for (const g of clean.groups) {
-            const match = byId.get(g.id) || byName.get(g.name.toLowerCase());
+            let match = byId.get(g.id) || byName.get(g.name.toLowerCase());
+            // BUG-4: an incoming group joins an existing one only when both
+            // are on or both are off. A mismatch would switch imported rules
+            // on silently, so it gets a group of its own that keeps its state.
+            if (match && (match.enabled !== false) !== (g.enabled !== false)) {
+                const suffix = g.enabled === false ? ' (imported, off)' : ' (imported, on)';
+                const base = g.name.slice(0, GROUP_NAME_MAX - suffix.length - 4).trim() + suffix;
+                let name = base;
+                for (let n = 2; byName.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+                let id = g.id;
+                while (byId.has(id)) id = (mint || mintGroupId)();
+                separated.push({ name: g.name, into: name, enabled: g.enabled !== false });
+                if (id !== g.id) remap[g.id] = id;
+                match = null;
+                g.id = id;
+                g.name = name;
+            }
             if (match) {
                 if (match.id !== g.id) remap[g.id] = match.id;
                 continue;
@@ -274,7 +293,7 @@
             byName.set(g.name.toLowerCase(), g);
             added++;
         }
-        return { groups, remap, added, skipped: clean.skipped };
+        return { groups, remap, added, separated, skipped: clean.skipped };
     }
 
     /** The rule with its group id carried over `remap`, or dropped if no such group is left. */
