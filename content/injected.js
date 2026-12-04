@@ -2211,6 +2211,8 @@
         // EARLY: send() is waiting for the first state (holding), since
         // heldSince; `held` marks the request it then sent.
         let holding = false;
+        // BUG-12: true once `loadstart` has been fired for the current request.
+        let startFired = false;
         let heldSince = 0;
         // BUG-1: send() was called and the native object may not know it yet
         // (held, delayed or answered here): setRequestHeader() now throws, as
@@ -2387,6 +2389,7 @@
             isMocked = true;
             requestBody = body === undefined ? null : body;
             if (!requestIsAsync) return;
+            startFired = true;
             fireProgress(xhr, 'loadstart', 0, 0, false);
             startUpload(body);
         }
@@ -2400,6 +2403,14 @@
          */
         function failRequest(type) {
             clearTimers();
+            // BUG-12: a request held (before the first state, or by a delay
+            // rule) and failed before it left has not yet announced its
+            // start; the spec fires loadstart from send(), before any abort,
+            // timeout or error.
+            if (requestIsAsync && !startFired) {
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             mockDone = true;
             mockResponseHeaders = objectCreate(null);
             const responseType = xhr.responseType || '';
@@ -3034,6 +3045,7 @@
             pendingRedirect = null;
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
+            startFired = false;
             sendFlag = false;
             heldSince = 0;
             held = false;

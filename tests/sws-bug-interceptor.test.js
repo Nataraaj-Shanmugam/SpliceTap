@@ -30,6 +30,10 @@ function delayedMock(delay) {
     };
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------
+
 describe('BUG-3: fetch(Request, init) through a mocked 3xx keeps the init', () => {
     async function follow(status, { method = 'POST' } = {}) {
         const h = createInterceptor();
@@ -131,6 +135,60 @@ describe('BUG-6: an aborted fetch rejects with the signal\'s reason', () => {
         const request = new Request('https://example.test/api/slow', { signal: AbortSignal.timeout(20) });
         const error = await h.fetch(request).catch((e) => e);
         expect(error.name).toBe('TimeoutError');
+    });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('BUG-12: aborting a held XHR fires loadstart first', () => {
+    function record(xhr) {
+        const events = [];
+        for (const type of ['readystatechange', 'loadstart', 'progress', 'load', 'error', 'abort', 'timeout', 'loadend']) {
+            xhr.addEventListener(type, () => events.push(`${type}@${xhr.readyState}`));
+        }
+        return events;
+    }
+
+    test('abort() while send() waits for the first state', async () => {
+        const h = createInterceptor(); // no state synced yet: send() is held
+        const xhr = h.newXHR();
+        const events = record(xhr);
+        xhr.open('GET', '/api/x');
+        xhr.send();
+        xhr.abort();
+        await sleep(10);
+        expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'abort@4', 'loadend@4']);
+        expect(xhr.readyState).toBe(0);
+    });
+
+    test('abort() while a delay rule holds the request', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [{ id: 'd', name: 'Slow', enabled: true, type: 'delay', match: { url: '*/api/x*', method: '*' }, delayMs: 300 }]
+        });
+        const xhr = h.newXHR();
+        const events = record(xhr);
+        xhr.open('GET', '/api/x');
+        xhr.send();
+        await sleep(10);
+        xhr.abort();
+        await sleep(10);
+        expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'abort@4', 'loadend@4']);
+        expect(h.xhrCalls).toHaveLength(0);
+    });
+
+    test('a mocked XHR aborted in flight still has one loadstart, before the abort', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(300)] });
+        const xhr = h.newXHR();
+        const events = record(xhr);
+        xhr.open('GET', '/api/slow');
+        xhr.send();
+        xhr.abort();
+        await sleep(10);
+        expect(events.filter((e) => e.startsWith('loadstart'))).toHaveLength(1);
+        expect(events.indexOf('loadstart@1')).toBeLessThan(events.indexOf('loadend@4'));
+        expect(events.slice(-3)).toEqual(['readystatechange@4', 'abort@4', 'loadend@4']);
     });
 });
 

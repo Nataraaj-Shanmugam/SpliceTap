@@ -278,7 +278,7 @@ describe('PER-17: a delay rule honours xhr.timeout', () => {
         xhr.send();
         await done;
         expect(Date.now() - start).toBeLessThan(300);
-        expect(events).toEqual(['readystatechange@1', 'readystatechange@4', 'timeout@4', 'loadend@4']);
+        expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'timeout@4', 'loadend@4']);
         expect(h.xhrCalls).toHaveLength(0);
     });
 

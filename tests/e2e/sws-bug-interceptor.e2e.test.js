@@ -84,4 +84,20 @@ describe('sws-bug-interceptor: real browser', () => {
         });
         expect(r).toEqual({ timeout: 'TimeoutError', reason: 'custom', unmatched: 'str' });
     });
+
+    test('BUG-12: aborting a held XHR fires loadstart before abort and loadend', async () => {
+        await withRules({ id: 'd', name: 'Slow', enabled: true, type: 'delay', match: { url: '*/api/x*', method: '*' }, delayMs: 500 });
+        const events = await page.evaluate(async () => {
+            const xhr = new XMLHttpRequest();
+            const seen = [];
+            for (const t of ['readystatechange', 'loadstart', 'abort', 'error', 'loadend']) xhr.addEventListener(t, () => seen.push(`${t}@${xhr.readyState}`));
+            xhr.open('GET', '/api/x');
+            xhr.send();
+            await new Promise((r) => setTimeout(r, 50));
+            xhr.abort();
+            await new Promise((r) => setTimeout(r, 50));
+            return seen;
+        });
+        expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'abort@4', 'loadend@4']);
+    });
 });
