@@ -11,7 +11,7 @@
 require('../src/templates');
 require('../src/rule-schema'); // the editor validates with it on Save, as in the extension
 const {
-    create, fieldForError, wholeSiteScope, describeVersionDiff, KV_FIELDS
+    create, fieldForError, wholeSiteScope, describeVersionDiff, diffAreas, KV_FIELDS
 } = require('../src/rule-editor');
 
 function mount({ rules = [], groups, settings, handlers = {} } = {}) {
@@ -681,7 +681,15 @@ describe('PER-65 describeVersionDiff', () => {
             name: 'a', enabled: false, groupId: 'g', match: { url: '*/x/*', method: 'POST' },
             response: { ...now.response, body: 'z' }
         });
-        expect(describeVersionDiff(old, now)).toBe('Differs: name, on/off state, group and 3 more');
+        // BUG-10: enabled and groupId are live state that Restore keeps, so they are not listed.
+        expect(describeVersionDiff(old, now)).toBe('Differs: name, method, URL pattern and 1 more');
+    });
+
+    test('BUG-10: a version that differs only in on/off state or group is the same as the current one', () => {
+        const now = mockRule();
+        expect(describeVersionDiff(mockRule({ enabled: false }), now)).toBe('Same as the current version');
+        expect(describeVersionDiff(mockRule({ groupId: 'g' }), now)).toBe('Same as the current version');
+        expect(diffAreas(mockRule({ enabled: false, groupId: 'g' }), now)).toEqual([]);
     });
 
     test('key order inside objects is not a difference', () => {
