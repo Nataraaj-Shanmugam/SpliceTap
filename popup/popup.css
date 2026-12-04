@@ -1845,7 +1845,7 @@ body.theme-light .method-put { background: rgba(217, 119, 6, 0.14); color: #9240
 body.theme-light .method-delete { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
 body.theme-light .method-patch { background: rgba(124, 58, 237, 0.12); color: #6d28d9; }
 body.theme-light .method-any,
-body.theme-light .method-other { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+body.theme-light .method-other { background: rgba(15, 23, 42, 0.08); color: #526274; }
 
 body.theme-light .rule-type-badge[data-type="mock"] { background: rgba(30, 99, 245, 0.12); color: #1d4fd7; }
 body.theme-light .rule-type-badge[data-type="block"] { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
@@ -1856,7 +1856,7 @@ body.theme-light .rule-type-badge[data-type="queryparams"] { background: rgba(12
 body.theme-light .rule-type-badge[data-type="requestBody"] { background: rgba(190, 24, 93, 0.10); color: #9d174d; }
 
 body.theme-light .disabled-chip,
-body.theme-light .rule-scope-chip { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+body.theme-light .rule-scope-chip { background: rgba(15, 23, 42, 0.08); color: #526274; }
 body.theme-light .rule-scope-chip.is-off { background: transparent; }
 body.theme-light .status-badge { background: rgba(15, 23, 42, 0.05); }
 body.theme-light .status-badge:hover { background: rgba(15, 23, 42, 0.09); }
