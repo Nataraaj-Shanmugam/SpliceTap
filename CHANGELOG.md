@@ -6,20 +6,64 @@ All notable changes to SpliceTap are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-03
+## [0.1.0] - 2026-12-04
 
 First versioned release for upload to the Chrome Web Store.
 
 ### Added
-- Seven rule types (mock, block, delay, redirect, rewrite and more) with
-  URL, method, header and GraphQL operation matching.
+- Seven rule types — mock, block, delay, redirect, request body, headers and
+  query parameters — with URL, method, header and GraphQL operation matching.
 - Rule groups, rule history, importers and a DevTools panel.
+- Settings → About and support: the version, "Copy diagnostics" (counts and
+  switches only — no URLs, rule names, bodies, headers or captures) and a
+  "Report a bug" link (REL-8).
 - Reproducible release build: `dist/splicetap-v<version>-<shortsha>.zip` with a
   `.sha256` file, deflated entries and fixed timestamps.
 - Continuous integration that runs validate, lint, unit tests, packaging and the
   install-from-ZIP test on Chrome 120 and current stable.
+- A stored data version with an ordered migration hook; data written by a
+  newer SpliceTap is neither applied nor changed (REL-9).
+
+### Security
+- Web pages can no longer read the rule set. Rules stay in the content
+  script's isolated world, which answers one question per request; the page
+  side gets only the rule that decides a request it made itself (SWS-1).
+- The in-page rule editor is an extension page framed over the tab, so the
+  page can neither find its text nor hear what is typed into it (SWS-2). It
+  opens only with a one-shot, tab-bound session.
+- Content scripts reach only the messages they send; they can no longer read
+  disabled rules, change rules or open editor sessions (SWS-5).
+- Code responses run through Chrome's User Scripts API instead of being
+  compiled in the page; the page never holds the code. They need Chrome's
+  "Allow User Scripts" switch for SpliceTap, and the popup says so (SWS-4).
+- The page can no longer detect SpliceTap by its window flag, its wrappers'
+  source text or rule names in response headers (SWS-6).
+- Overlapping alternation under a quantifier is refused as a ReDoS risk, and
+  the network observer does not run regex rules on very long URLs (SWS-7).
+- The privacy policy covers every feature that stores or reads data (SWS-3).
+
+### Fixed
+- Request arguments are copied when `fetch()` or `send()` is called, so a page
+  changing its init object, headers or body afterwards no longer changes what
+  is sent; `setRequestHeader` after `send()` throws as in Chrome (BUG-1).
+- A failed storage read no longer lets a save replace every stored rule; a
+  failed start-up read leaves applied rules alone and retries (REL-6).
+- The in-page editor's Versions and Restore work (BUG-2); Versions no longer
+  lists on/off state and group as differences (BUG-10), and a version's time
+  is when its content was saved (BUG-11).
+- `fetch(Request, init)` through a mocked redirect keeps the init (BUG-3); an
+  aborted fetch rejects with the signal's reason (BUG-6); an XHR aborted while
+  held fires `loadstart` first (BUG-12).
+- Importers: a switched-off group is no longer merged into a switched-on one
+  (BUG-4); Charles keeps the query string (BUG-5) and handles ports 80 and 443
+  (BUG-8); the ModHeader warning about overlapping rules is accurate (BUG-9).
+- "Try a URL" and "Shadowed by" use Chrome's network-rule priority (BUG-7).
+- The quota message is recognised in Chrome 158's wording (REL-14).
+- One script per world per frame instead of five; a sandboxed frame without
+  `allow-scripts` logs one blocked-script error instead of four (REL-13).
 
 ### Changed
 - `./build.sh` and `npm run build` run the end-to-end install test before
   they report success.
 - Requires Node.js 20.19 or later for development.
+- New permission: `userScripts`, used only by code responses (off by default).
