@@ -1403,7 +1403,8 @@
             return Promise.reject(new TypeError('Failed to fetch'));
         }
 
-        const init = isRequestObj ? await requestInit(resource) : objectAssign({}, config || {});
+        // BUG-3: a Request's fields first, the page's init over them (as fetch does).
+        const init = isRequestObj ? copyRequestInit(await requestInit(resource), config || {}) : objectAssign({}, config || {});
         init.method = method;
         if ((status === 303 && method !== 'HEAD') || ((status === 301 || status === 302) && method === 'POST')) {
             init.method = 'GET';

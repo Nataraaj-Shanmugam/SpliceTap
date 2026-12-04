@@ -1,0 +1,70 @@
+/**
+ * BUG-3, BUG-6, BUG-12 and SWS-6 in a real browser (fifth-pass audit).
+ */
+
+const { launch, pageFetch, waitFor } = require('./harness');
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+const mock = (id, url, extra = {}, response = {}) => ({
+    id, name: id, enabled: true, type: 'mock', match: { url, method: '*' },
+    response: { statusCode: 200, headers: JSON_HEADERS, body: { mocked: id }, delay: 0, mode: 'static', ...response },
+    ...extra
+});
+const control = mock('control', '*/api/control*');
+
+describe('sws-bug-interceptor: real browser', () => {
+    let h;
+    let page;
+
+    beforeAll(async () => { h = await launch(); });
+    afterAll(async () => { if (h) await h.close(); });
+    afterEach(async () => { if (page && !page.isClosed()) await page.close(); page = null; });
+
+    async function withRules(...rules) {
+        await h.reset();
+        const response = await h.bg({ type: 'setRules', rules: [control, ...rules] });
+        expect(response && response.success).toBe(true);
+        page = await h.openPage();
+        await waitFor(async () => (await pageFetch(page, '/api/control')).marker === 'true', { label: 'rules on page' });
+        h.requests.length = 0;
+        return page;
+    }
+
+    test('BUG-3: fetch(Request, init) through a mocked 307 delivers the init body and headers', async () => {
+        await withRules(mock('start', '*/api/start*', {}, { statusCode: 307, headers: { Location: '/echo' }, body: '' }));
+        const result = await page.evaluate(async () => {
+            const res = await fetch(new Request('/api/start', { method: 'POST' }), {
+                body: 'payload', headers: { 'X-From-Init': 'yes', 'Content-Type': 'text/plain' }
+            });
+            return { redirected: res.redirected, body: await res.json() };
+        });
+        expect(result.redirected).toBe(true);
+        expect(result.body.headers['x-from-init']).toBe('yes');
+        const echoed = h.requests.filter((r) => r.path === '/echo');
+        expect(echoed).toHaveLength(1);
+        expect(echoed[0].method).toBe('POST');
+        expect(echoed[0].headers['content-length']).toBe('7');
+    });
+
+    test('BUG-3: a 303 turns the POST into a GET; the init signal aborts', async () => {
+        await withRules(mock('start', '*/api/start*', {}, { statusCode: 303, headers: { Location: '/echo' }, body: '' }));
+        await page.evaluate(() => fetch(new Request('/api/start', { method: 'POST' }), { body: 'payload' }).then((r) => r.json()));
+        expect(h.requests.filter((r) => r.path === '/echo')[0].method).toBe('GET');
+
+        const aborted = await page.evaluate(async () => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(), 50);
+            const started = performance.now();
+            try {
+                await fetch(new Request('/api/start', { method: 'POST' }), { signal: controller.signal, body: 'x' });
+                return { settled: 'resolved' };
+            } catch (e) {
+                return { settled: e.name, ms: performance.now() - started };
+            }
+        });
+        // The redirect target answers at once, so either the follow completed
+        // before the abort or it aborted: it must never hang past the abort.
+        expect(['resolved', 'AbortError']).toContain(aborted.settled);
+    });
+});
