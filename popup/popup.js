@@ -1891,6 +1891,19 @@ class SpliceTapPopup {
     }
 
     /**
+     * SWS-2: what the editor opens with goes to the background as a one-shot
+     * session for this tab; the tab's overlay is sent only the token, frames
+     * the editor page, and that page claims the session. Resolves the
+     * overlay's answer; rejects like tabs.sendMessage when the tab has no
+     * content script to receive it.
+     */
+    async sendEditorSession(tabId, payload) {
+        const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId, payload });
+        if (!session || !session.success || !session.token) return { success: false };
+        return chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
+    }
+
+    /**
      * Ask the active tab's content script to show the in-page rule editor.
      * Resolves { opened } — or { needsReload, tabId } when the tab is an
      * ordinary web page that has no content script to ask (PER-32).
@@ -1910,11 +1923,7 @@ class SpliceTapPopup {
                 prefillUrl = undefined;
             }
 
-            const response = await chrome.tabs.sendMessage(tab.id, {
-                type: 'openRuleOverlay',
-                prefillUrl,
-                ...payload
-            });
+            const response = await this.sendEditorSession(tab.id, { prefillUrl, ...payload });
 
             return { opened: !!(response && response.success) };
         } catch (error) {
@@ -2803,9 +2812,7 @@ class SpliceTapPopup {
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (tab && typeof tab.id === 'number' && /^https?:/i.test(tab.url || '')) {
-                const response = await chrome.tabs.sendMessage(tab.id, {
-                    type: 'openRuleOverlay', mode: 'edit', rule, referenceBody
-                });
+                const response = await this.sendEditorSession(tab.id, { mode: 'edit', rule, referenceBody });
                 opened = !!(response && response.success);
             }
         } catch (error) {

@@ -1400,8 +1400,8 @@
      *        script to defend against, so it may use 'open'.
      * @param {Element} [options.mountPoint=document.documentElement]
      * @param {string|number} [options.draftKey] PER-63: how the background keys this
-     *        editor's draft when the caller is an extension page ("options"); a
-     *        content script is keyed by its tab and passes nothing.
+     *        editor's draft: "options" on the options page, the tab id in the
+     *        framed in-page editor (SWS-2).
      * @param {function({saved: boolean, rule?: object})} [options.onClose]
      */
     function create(options = {}) {

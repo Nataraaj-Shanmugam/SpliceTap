@@ -259,7 +259,10 @@ async function launch(options = {}) {
             const tabs = await chrome.tabs.query({});
             const tab = tabs.find((t) => t.url === url);
             if (!tab) return { success: false, error: 'tab not found' };
-            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', ...p });
+            // SWS-2: as the popup does — a session for the tab, then its token.
+            const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId: tab.id, payload: p });
+            if (!session || !session.token) return { success: false, error: 'no session', session };
+            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
         }, pageUrl, payload);
         if (!response || !response.success) {
             throw new Error('openRuleOverlay failed: ' + JSON.stringify(response));

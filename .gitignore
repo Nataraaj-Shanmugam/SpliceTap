@@ -78,3 +78,6 @@ agenthub/agents/youtube/db
 
 # Mobile development
 android-sdk/ 
+
+# Agent worktrees
+/.claude/worktrees/

@@ -89,8 +89,9 @@ describe('B3-GROUPS: getRules and storage', () => {
         const { send } = await setup({ initial: { spliceTapGroups: [group('g1')] } });
         expect((await send({ type: 'getRules', scope: 'interceptor' })).groups).toBeUndefined();
         expect((await send({ type: 'getRules' }, contentScript(3))).groups).toBeUndefined();
-        // The top frame hosts the in-page editor, which offers the groups.
-        expect((await send({ type: 'getRules' }, contentScript(0))).groups).toEqual([group('g1')]);
+        // SWS-5: nor the top frame's; the in-page editor is an extension page.
+        expect((await send({ type: 'getRules' }, contentScript(0))).groups).toBeUndefined();
+        expect((await send({ type: 'getRules' })).groups).toEqual([group('g1')]);
     });
 
     test('malformed stored groups are dropped, repeated ids keep the first', async () => {

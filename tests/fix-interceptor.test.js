@@ -79,6 +79,9 @@ function bootBoth({ order = 'injected-first', rules = [mockRule()] } = {}) {
 
     const relayWindow = eventTarget();
     relayWindow.location = { href: 'https://example.test/page' };
+    // SWS-1: the relay's world loads the matcher and the rule oracle first.
+    relayWindow.SpliceTapMatcher = require('../src/matcher.js');
+    relayWindow.SpliceTapRuleOracle = require('../src/rule-oracle.js');
     const sent = [];
     const chrome = {
         runtime: {

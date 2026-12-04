@@ -253,6 +253,14 @@ describe('F3: request-body rules on fetch', () => {
         expect(JSON.parse((await lastSent(h)).body)).toEqual({ via: 'PATCH' });
     });
 
+    /** A body's type and content, for comparing a snapshot with the page's original. */
+    async function describeBody(b) {
+        if (b instanceof FormData) return ['FormData', [...b.entries()]];
+        if (b instanceof URLSearchParams) return ['URLSearchParams', b.toString()];
+        if (b instanceof Blob) return ['Blob', b.type, await b.text()];
+        return [typeof b, b];
+    }
+
     const skips = [
         ['not JSON', 'plain text', 'Request body not patched — the body is not valid JSON'],
         ['a JSON array', '[1,2]', 'Request body not patched — the body is not a JSON object (array)'],
@@ -269,8 +277,12 @@ describe('F3: request-body rules on fetch', () => {
             const init = { method: 'POST', body };
             await h.fetch('https://example.test/api/submit', init);
             await settleLogs();
-            // Passed through exactly as the page called it.
-            expect(h.passthroughCalls[0][1]).toBe(init);
+            // Passed through as the page called it. BUG-1: as a snapshot taken
+            // at the call — the same method and body, in a copy the page can
+            // no longer change.
+            const sent = h.passthroughCalls[0][1];
+            expect(sent.method).toBe('POST');
+            expect(await describeBody(sent.body)).toEqual(await describeBody(body));
             expect(logged).toEqual([expect.objectContaining({ ruleId: 'rb1', ruleType: 'requestBody', note, finalStatus: 200 })]);
         });
     }

@@ -24,10 +24,7 @@
         "<all_urls>"
       ],
       "js": [
-        "src/placeholders.js",
-        "src/matcher.js",
-        "src/patch.js",
-        "content/injected.js"
+        "content/main-world.bundle.js"
       ],
       "run_at": "document_start",
       "all_frames": true,
@@ -40,7 +37,7 @@
         "<all_urls>"
       ],
       "js": [
-        "content/content.js"
+        "content/relay.bundle.js"
       ],
       "run_at": "document_start",
       "all_frames": true,
@@ -52,10 +49,6 @@
         "<all_urls>"
       ],
       "js": [
-        "src/common.js",
-        "src/templates.js",
-        "src/rule-schema.js",
-        "src/rule-editor.js",
         "content/overlay.js"
       ],
       "run_at": "document_idle",
@@ -78,6 +71,17 @@
     "48": "assets/icons/icon-48.png",
     "128": "assets/icons/icon-128.png"
   },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "options/embed.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "use_dynamic_url": true
+    }
+  ],
   "options_ui": {
     "page": "options/options.html",
     "open_in_tab": true

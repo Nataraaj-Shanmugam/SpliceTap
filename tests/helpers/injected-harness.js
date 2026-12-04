@@ -16,10 +16,12 @@
  * the interception surface — fetch and XHR — are exercised.
  */
 
+/* global structuredClone */
 const fs = require('fs');
 const path = require('path');
 
 const { createMockXHRClass, ProgressEventShim } = require('./mock-xhr');
+const { createRuleOracle, frameHost } = require('../../src/rule-oracle.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const INJECTED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'content', 'injected.js'), 'utf8');
@@ -135,17 +137,41 @@ function createInterceptor(options = {}) {
     const channels = {
         sync: '__splicetap_sync_state__:' + nonce,
         log: '__splicetap_log__:' + nonce,
-        capture: '__splicetap_capture__:' + nonce
+        capture: '__splicetap_capture__:' + nonce,
+        query: '__splicetap_query__:' + nonce,
+        answer: '__splicetap_answer__:' + nonce
     };
+
+    // SWS-1: the relay keeps the rules and answers the interceptor's
+    // per-request queries (content/content.js + src/rule-oracle.js). The
+    // harness plays that relay with the shipped oracle and matcher. A
+    // cross-world CustomEvent detail is a structured clone in Chrome; so here.
+    const oracle = createRuleOracle(require(path.join(REPO_ROOT, 'src', 'matcher.js')), {
+        pageHost: frameHost(win)
+    });
+    const queries = [];
+    doc.addEventListener(channels.query, (event) => {
+        const query = structuredClone(event.detail);
+        queries.push(query);
+        const result = oracle.answer(query);
+        doc.dispatchEvent(new CustomEvent(channels.answer, {
+            detail: structuredClone({ seq: query.seq, result })
+        }));
+    }, true);
 
     if (bootstrap) {
         doc.dispatchEvent(new CustomEvent(BOOTSTRAP_EVENT, { detail: { nonce } }));
     }
 
-    /** Push state the way content.js does, over the nonced channel. */
+    /**
+     * Push state the way content.js does, over the nonced channel: the rules
+     * go to the relay's oracle, the interceptor gets the summary.
+     */
     function syncState(state) {
+        const { rules = [], ...rest } = state || {};
+        const summary = oracle.setRules(structuredClone(rules));
         doc.dispatchEvent(new CustomEvent(channels.sync, {
-            detail: { active: true, rules: [], settings: {}, ...state }
+            detail: structuredClone({ active: true, settings: {}, ...rest, ...summary })
         }));
     }
 
@@ -177,6 +203,8 @@ function createInterceptor(options = {}) {
         logs,
         passthroughCalls,
         xhrCalls,
+        queries,
+        oracle,
         BOOTSTRAP_EVENT,
         fetch: (...args) => win.fetch(...args),
         // Construct through window so the patched constructor is the one used.

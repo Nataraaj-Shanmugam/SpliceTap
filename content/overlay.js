@@ -4,21 +4,23 @@
  * Opens the rule editor over the user's current tab when the popup (or the
  * context menu, or the keyboard shortcut) asks for it:
  *
- *   { type: 'openRuleOverlay', mode: 'new' | 'edit', rule?, prefillUrl?, referenceBody? }
+ *   { type: 'openRuleOverlay', token }
  *
- * The editor itself is src/rule-editor.js — the same module the options page
- * mounts as its fallback, so the two can no longer drift apart (R1 / CQ-1;
- * this file used to be a complete second editor). What is specific to this
- * host is the shadow mode: CLOSED, because this runs on arbitrary web pages
- * and the page's own scripts must not be able to read the form or script a
- * click on Save (S-1).
+ * SWS-2 (fifth pass): the editor used to run here, in a closed shadow root on
+ * the page. The page could still find its text with window.find() and hear
+ * every keystroke typed into it, and anything this script could ask of the
+ * background — save any rule, read all of them — a compromised page's
+ * renderer could ask too (SWS-5). The editor is now an extension page,
+ * options/embed.html, framed over the tab from a closed shadow root here.
+ * Its document is on the extension's origin and in its own process: the page
+ * can neither read it nor listen to it. What it opens with comes from the
+ * background, under a one-shot editor session (`token`) bound to this tab; it
+ * saves as an extension page.
  *
- * Runs in the ISOLATED content-script world, top frame only (see manifest).
- * Loaded after src/common.js, src/templates.js, src/rule-schema.js and
- * src/rule-editor.js in the same content_scripts entry. The ReDoS probe in
- * src/matcher.js is not loaded in this world — it would add parse cost to
- * every page — so a catastrophic regex is caught by the background's save
- * boundary instead, and its message is shown in the editor the same way.
+ * This file only frames it, waits for it to say it is up (or gives up and
+ * says so, so the caller can open the editor in a tab), and takes it down
+ * when it reports that it closed. Runs in the ISOLATED content-script world,
+ * top frame only (see manifest).
  */
 (function () {
     'use strict';
@@ -26,7 +28,11 @@
     if (window.__SPLICETAP_OVERLAY_INITIALIZED__) return;
     window.__SPLICETAP_OVERLAY_INITIALIZED__ = true;
 
-    let editor = null;
+    const FRAME_HOST_ID = 'splicetap-rule-overlay-frame';
+    const READY_TIMEOUT_MS = 4000;
+    let frameHost = null;     // held here, not looked up by id: the page could plant that id
+    let pendingOpen = null;   // { sendResponse, timer } until the frame says it is up
+    let previousFocus = null;
 
     // PER-61 / AX-8: after Save the editor just vanished: no sign it worked,
     // nothing announced. A brief confirmation now stays up for a few seconds.
@@ -70,7 +76,7 @@
         toastHost = null;
     }
 
-    function showSavedToast(ruleName) {
+    function showSavedToast() {
         removeToast();
 
         const host = document.createElement('div');
@@ -100,40 +106,124 @@
             mark.setAttribute('aria-hidden', 'true');
             mark.textContent = '✓';
             toast.appendChild(mark);
-            if (ruleName) {
-                // <bdi>: a right-to-left rule name must not reorder the sentence.
-                const name = document.createElement('bdi');
-                name.textContent = ruleName;
-                toast.append("Rule '", name, "' saved");
-            } else {
-                toast.append('Rule saved');
-            }
+            // SWS-2: no rule name — this toast is on the page, which can read it.
+            toast.append('Rule saved');
             live.appendChild(toast);
         }, 60);
 
         toastTimer = setTimeout(removeToast, TOAST_MS);
     }
 
-    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-        if (!request || request.type !== 'openRuleOverlay') return false;
+    // How long a closed editor frame stays (hidden) before it is removed. It
+    // closes on a keydown (Escape) or a click; the matching keyup or mouseup
+    // is still on its way to the frame, and a frame removed under an input
+    // event in flight can leave the browser waiting on it.
+    const REMOVE_DELAY_MS = 250;
 
+    function removeFrame({ deferred = false } = {}) {
+        const host = frameHost;
+        frameHost = null;
+        if (document.body && 'inert' in document.body) document.body.inert = false;
         try {
-            if (!window.SpliceTapRuleEditor) {
-                throw new Error('the rule editor module did not load on this page');
+            window.focus();
+        } catch (e) {
+            // a nicety
+        }
+        if (previousFocus && typeof previousFocus.focus === 'function') {
+            try {
+                previousFocus.focus({ preventScroll: true });
+            } catch (e) {
+                // gone; nothing to restore
             }
-            if (!editor) {
-                editor = window.SpliceTapRuleEditor.create({
-                    shadowMode: 'closed',
-                    onClose({ saved, rule }) {
-                        if (saved) showSavedToast(rule && rule.name);
-                    }
-                });
+        }
+        previousFocus = null;
+        if (!host) return;
+        const detach = () => { if (host.parentNode) host.parentNode.removeChild(host); };
+        if (deferred) {
+            host.style.setProperty('display', 'none', 'important');
+            setTimeout(detach, REMOVE_DELAY_MS);
+        } else {
+            detach();
+        }
+    }
+
+    function settleOpen(response) {
+        if (!pendingOpen) return;
+        clearTimeout(pendingOpen.timer);
+        const { sendResponse } = pendingOpen;
+        pendingOpen = null;
+        try {
+            sendResponse(response);
+        } catch (e) {
+            // the asker went away (the popup closes itself)
+        }
+    }
+
+    function openFrame(token, sendResponse) {
+        removeToast();
+        removeFrame();
+        settleOpen({ success: false, error: 'superseded' });
+
+        const host = document.createElement('div');
+        host.id = FRAME_HOST_ID;
+        const root = host.attachShadow({ mode: 'closed' });
+        const style = document.createElement('style');
+        style.textContent = ':host { all: initial; } iframe { position: fixed; inset: 0; width: 100vw; height: 100vh; ' +
+            'border: 0; margin: 0; padding: 0; z-index: 2147483647; background: transparent; color-scheme: normal; }';
+        root.appendChild(style);
+
+        const frame = document.createElement('iframe');
+        frame.setAttribute('title', 'SpliceTap rule editor');
+        frame.setAttribute('allowtransparency', 'true');
+        frame.src = chrome.runtime.getURL('options/embed.html') + '#' + encodeURIComponent(token);
+        root.appendChild(frame);
+
+        previousFocus = document.activeElement;
+        document.documentElement.appendChild(host);
+        frameHost = host;
+        // The page underneath is out of reach while the dialog is up.
+        if (document.body && 'inert' in document.body) document.body.inert = true;
+        frame.addEventListener('load', () => {
+            try {
+                frame.focus();
+            } catch (e) {
+                // focus is a nicety
             }
-            editor.open({ rule: request.rule || null, prefillUrl: request.prefillUrl, referenceBody: request.referenceBody }); // PER-60
-            sendResponse({ success: true });
-        } catch (error) {
-            console.error('SpliceTap: failed to open the rule editor', error);
-            sendResponse({ success: false, error: error.message });
+        });
+
+        pendingOpen = {
+            sendResponse,
+            timer: setTimeout(() => {
+                // The frame never came up (a page that blocks it, a lost
+                // session): take it down and let the caller open a tab.
+                removeFrame();
+                settleOpen({ success: false, error: 'the editor frame did not load on this page' });
+            }, READY_TIMEOUT_MS)
+        };
+    }
+
+    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+        if (!request || typeof request.type !== 'string') return false;
+
+        if (request.type === 'openRuleOverlay') {
+            if (typeof request.token !== 'string' || !request.token) {
+                sendResponse({ success: false, error: 'no editor session' });
+                return false;
+            }
+            openFrame(request.token, sendResponse);
+            return true; // answered when the frame is up, or has given up
+        }
+
+        // From the framed editor (an extension page), never from the page.
+        if (request.type === 'ruleOverlayReady') {
+            settleOpen({ success: true });
+            return false;
+        }
+        if (request.type === 'closeRuleOverlay') {
+            settleOpen({ success: false, error: 'closed' });
+            removeFrame({ deferred: true });
+            if (request.saved) showSavedToast();
+            return false;
         }
         return false;
     });

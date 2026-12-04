@@ -592,7 +592,7 @@ describe('EARLY: the relay releases a frame it will not serve', () => {
             createRelay({ href: 'chrome://settings/' });
             const syncs = syncEvents(spy);
             expect(syncs).toHaveLength(1);
-            expect(syncs[0].detail).toEqual({ active: false, rules: [], settings: {} });
+            expect(syncs[0].detail).toEqual({ active: false, hasRules: false, settings: {} });
         } finally {
             spy.mockRestore();
         }

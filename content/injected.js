@@ -33,9 +33,8 @@
     try { delete window.SpliceTapPlaceholders; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPatch; } catch (e) { /* non-configurable: leave it */ }
 
-    const findMatchingRule = sharedMatcher && sharedMatcher.findMatchingRule;
-    const findMatchingRequestBodyRule = sharedMatcher && sharedMatcher.findMatchingRequestBodyRule;
-    const matchUrl = sharedMatcher && sharedMatcher.matchUrl;
+    // SWS-1: rule matching happens in the relay (src/rule-oracle.js, ISOLATED
+    // world); this realm keeps only the ReDoS probe, for a matched redirect.
     const isCatastrophicRegex = sharedMatcher && sharedMatcher.isCatastrophicRegex;
     const processDynamicResponse = sharedPlaceholders && sharedPlaceholders.processDynamicResponse;
     const jsonMergePatch = sharedPatch && sharedPatch.jsonMergePatch;
@@ -52,6 +51,7 @@
     const isArray = Array.isArray;
     const NativeURL = URL;
     const NativeRequest = Request;
+    const NativeHeaders = Headers; // BUG-1
     const reflectApply = Reflect.apply;
     const reflectConstruct = Reflect.construct;
     const reflectDeleteProperty = Reflect.deleteProperty;
@@ -84,7 +84,6 @@
     const stringSlice = String.prototype.slice;
     const stringTrim = String.prototype.trim;
     const stringToLowerCase = String.prototype.toLowerCase;
-    const stringToUpperCase = String.prototype.toUpperCase;
     const regexpExec = RegExp.prototype.exec;
     const NativeRegExp = RegExp;
     const SymbolIterator = Symbol.iterator;
@@ -117,7 +116,6 @@
     const slice = (text, start, end) => reflectApply(stringSlice, text, [start, end]);
     const trim = (text) => reflectApply(stringTrim, text, []);
     const lower = (text) => reflectApply(stringToLowerCase, text, []);
-    const upper = (text) => reflectApply(stringToUpperCase, text, []);
     const matches = (regex, text) => reflectApply(regexpExec, regex, [text]) !== null;
     /** list.indexOf(value) !== -1, without Array.prototype. */
     function contains(list, value) {
@@ -230,6 +228,8 @@
     let CAPTURE_EVENT = null;
     let PING_EVENT = null;
     let DEACTIVATE_EVENT = null;
+    let QUERY_EVENT = null;  // SWS-1: "which rule decides this request?"
+    let ANSWER_EVENT = null; // SWS-1: the relay's synchronous answer
 
     // PER-32: set once the relay reports that its extension is gone (reloaded,
     // updated or removed). Sticky: nothing can bring this frame's relay back.
@@ -243,7 +243,9 @@
     // State
     let tmState = {
         active: true,
-        rules: [],
+        // SWS-1: whether the relay holds any enabled interceptor rule. The
+        // rules themselves stay in the relay; see askRelay().
+        hasRules: false,
         settings: {},
         // Derived flags, recomputed whenever rules are synced (perf: avoid
         // rescanning/reallocating on every single request — P-1/P-3/P-10/P-16).
@@ -308,10 +310,8 @@
         });
     }
 
-    // PER-66: how many matching calls each rule with a call filter has seen,
-    // keyed by rule id, for this page's lifetime. Reset whenever the rule
-    // set changes (onSyncState). In this closure only: never on the page.
-    let callCounts = objectCreate(null);
+    // PER-66: call counts for rules with a call filter are kept by the relay's
+    // oracle (src/rule-oracle.js), which resets them when the rule set changes.
 
     // Helper: Logging with debug mode check
     function log(msg, ...args) {
@@ -429,8 +429,7 @@
     // once and leave fetch/XHR unpatched rather than throwing.
     const spliceTapGlobalsReady = !!(
         typeof processDynamicResponse === 'function' &&
-        typeof findMatchingRule === 'function' &&
-        typeof matchUrl === 'function' &&
+        typeof isCatastrophicRegex === 'function' &&
         typeof jsonMergePatch === 'function'
     );
 
@@ -668,21 +667,28 @@
      * scans, one per form, merged by list position. Equivalent, but a rule's
      * call counter, PER-66, must see each call once.)
      *
-     * `finder` (optional) is findMatchingRequestBodyRule for the F3 pass.
+     * `pass` (optional) is 'requestBody' for the F3 pass.
      *
      * PER-66: `counted` makes this scan the call's deciding one, which
      * counts the call for every call-filtered rule it reaches. Each request
      * has exactly one deciding scan per pass; XHR open()'s look-ahead is not
      * one.
+     *
+     * SWS-1: the scan runs in the relay (src/rule-oracle.js), which alone
+     * holds the rules; this realm receives the one rule that decides the
+     * request, copied into null-prototype objects (Contract B).
      */
-    function findRule(request, rawUrl, finder, counted) {
-        const find = finder || findMatchingRule;
-        return find(tmState.rules, matchRequest(request, rawUrl, counted));
+    function findRule(request, rawUrl, pass, counted) {
+        const query = matchRequest(request, rawUrl);
+        query.kind = pass === 'requestBody' ? 'requestBody' : 'match';
+        query.counted = counted === true;
+        const rule = askRelay(query);
+        return rule && typeof rule === 'object' ? toNullProto(rule, true) : null;
     }
 
     // Contract B: the request record the matcher reads, with no prototype.
     // B2-F7: with the frame's host, and fetch/XHR as the resource type.
-    function matchRequest(request, rawUrl, counted) {
+    function matchRequest(request, rawUrl) {
         const record = objectCreate(null);
         record.url = request.url;
         record.altUrl = rawUrl;
@@ -691,8 +697,35 @@
         record.bodyText = request.bodyText;
         record.pageHost = PAGE_HOST;
         record.resourceType = 'fetch-xhr';
-        if (counted) record.callCounts = callCounts; // PER-66
         return record;
+    }
+
+    // SWS-1: one synchronous round trip to the relay. dispatchEvent runs every
+    // listener before it returns, across worlds, so the relay's answer event
+    // has been handled by the time emit() returns. Only an answer carrying
+    // this query's sequence number, arriving while it is outstanding, counts.
+    let querySeq = 0;
+    let pendingSeq = -1;
+    let pendingAnswer = null;
+
+    function onAnswer(event) {
+        const detail = eventDetail(event);
+        if (pendingSeq < 0 || ownValue(detail, 'seq') !== pendingSeq) return;
+        pendingAnswer = ownValue(detail, 'result');
+        pendingSeq = -1;
+    }
+
+    function askRelay(query) {
+        if (!QUERY_EVENT || orphaned) return null;
+        querySeq++;
+        query.seq = querySeq;
+        pendingSeq = querySeq;
+        pendingAnswer = null;
+        emit(QUERY_EVENT, query);
+        const answer = pendingSeq === -1 ? pendingAnswer : null;
+        pendingSeq = -1;
+        pendingAnswer = null;
+        return answer === undefined ? null : answer;
     }
 
     /** PER-66: does this rule only apply to some of its calls? */
@@ -705,25 +738,17 @@
      * PER-10: is there an enabled rule above `target` whose URL and method
      * match, but whose header or GraphQL condition can only be judged once
      * the request's headers and body exist? XHR open() cannot tell whether
-     * such a rule wins, so it leaves the decision to send().
+     * such a rule wins, so it leaves the decision to send(). SWS-1: asked of
+     * the relay, which holds the rule order.
      */
     function conditionalRuleAhead(target, absUrl, rawUrl, method) {
-        const rules = tmState.rules;
-        for (let i = 0; i < rules.length && rules[i] !== target; i++) {
-            const rule = rules[i];
-            // F3: request-body rules are their own pass, not a contender.
-            if (!rule || !rule.enabled || rule.type === 'requestBody') continue;
-            const match = rule.match || EMPTY_RECORD;
-            // B2-F7: a payload condition needs the body as well. PER-66: and
-            // a call filter is decided by send()'s counted scan.
-            const conditional = (match.headers && objectKeys(match.headers).length > 0) ||
-                (match.graphql && match.graphql.operationName) || match.payload || hasCallFilter(rule);
-            if (!conditional) continue;
-            const ruleMethod = upper(String(match.method || '*'));
-            if (ruleMethod !== '*' && ruleMethod !== method) continue;
-            if (matchUrl(absUrl, match.url) || matchUrl(rawUrl, match.url)) return true;
-        }
-        return false;
+        const query = objectCreate(null);
+        query.kind = 'ahead';
+        query.targetId = target && typeof target.id === 'string' ? target.id : null;
+        query.url = absUrl;
+        query.altUrl = rawUrl;
+        query.method = method;
+        return askRelay(query) === true;
     }
 
     /**
@@ -1002,6 +1027,43 @@
         if (NativeReadableStream && body instanceof NativeReadableStream) return 'ReadableStream';
         return 'not text'; // an XHR Document, or anything else
     }
+
+    /**
+     * BUG-1: a body as it is now. Native fetch() and XHR send() serialise the
+     * body when they are called; a request the interceptor holds or delays
+     * leaves later, and must not pick up what the page did to the same
+     * FormData, URLSearchParams or buffer in the meantime. Strings, Blobs and
+     * streams cannot change and are passed as they are.
+     */
+    function snapshotBody(body) {
+        if (body === null || body === undefined || typeof body === 'string') return body;
+        try {
+            if (body instanceof NativeArrayBuffer) return reflectApply(arrayBufferSlice, body, [0]);
+            if (isArrayBufferView(body)) {
+                return new NativeUint8Array(reflectApply(arrayBufferSlice, body.buffer, [body.byteOffset, body.byteOffset + body.byteLength]));
+            }
+            if (NativeURLSearchParams && body instanceof NativeURLSearchParams) return new NativeURLSearchParams(body);
+            if (NativeFormData && body instanceof NativeFormData) {
+                const copy = new NativeFormData();
+                const entries = reflectApply(formDataEntries, body, []);
+                for (let step = entries.next(); !step.done; step = entries.next()) {
+                    const name = step.value[0];
+                    const value = step.value[1];
+                    if (NativeFile && value instanceof NativeFile) reflectApply(formDataAppend, copy, [name, value, value.name]);
+                    else reflectApply(formDataAppend, copy, [name, value]);
+                }
+                return copy;
+            }
+        } catch (e) {
+            // Not copyable as such: leave it to the native call to judge.
+        }
+        return body;
+    }
+    const arrayBufferSlice = NativeArrayBuffer.prototype.slice;
+    const NativeUint8Array = Uint8Array;
+    const NativeFile = typeof window.File === 'function' ? window.File : null;
+    const formDataEntries = NativeFormData ? NativeFormData.prototype.entries : null;
+    const formDataAppend = NativeFormData ? NativeFormData.prototype.append : null;
 
     /** UTF-8 text from bytes, or null when they are not valid UTF-8. */
     function decodeUtf8(bytes) {
@@ -1716,12 +1778,43 @@
         // rule dependency, so it must still gate this bail (correctness).
         // PER-7: named and sized like the native fetch (name 'fetch', length 1).
         spliceTapFetch = function fetch(...args) {
-            if (!stateApplied) return heldFetch(this, args); // EARLY
-            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
+            if (!stateApplied) return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+            if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                 return originalFetch.apply(this, args);
             }
-            return reflectApply(handleInterceptedFetch, this, [Date.now(), args, false]);
+            return reflectApply(handleInterceptedFetch, this, [Date.now(), snapshotFetchArgs(args), false]);
         };
+
+        // BUG-1: the request as it is at the call. Native fetch() copies the
+        // init — its headers and body — before it returns; the interceptor
+        // may wait (for the first state, a body read, a delay) before the
+        // request leaves, and used to send whatever the page's shared init
+        // object held by then. The init's members are read once, here, in a
+        // null-prototype copy; headers and a mutable body are copied.
+        const INIT_KEYS = ['method', 'headers', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer',
+            'referrerPolicy', 'integrity', 'keepalive', 'signal', 'priority', 'duplex', 'window', 'attributionReporting'];
+        function snapshotFetchArgs(args) {
+            const init = args[1];
+            if (init === null || init === undefined || typeof init !== 'object') return args;
+            const copy = objectCreate(null);
+            for (let i = 0; i < INIT_KEYS.length; i++) {
+                const key = INIT_KEYS[i];
+                const value = init[key];
+                if (value !== undefined) copy[key] = value;
+            }
+            if (init[REDIRECT_HOPS] !== undefined) copy[REDIRECT_HOPS] = init[REDIRECT_HOPS];
+            if (copy.headers !== undefined && copy.headers !== null) {
+                try {
+                    copy.headers = new NativeHeaders(copy.headers);
+                } catch (e) {
+                    return args; // malformed: the native call rejects it as it would have
+                }
+            }
+            if (copy.body !== undefined) copy.body = snapshotBody(copy.body);
+            const out = [args[0], copy];
+            for (let i = 2; i < args.length; i++) out[i] = args[i];
+            return out;
+        }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
         window.fetch = spliceTapFetch;
 
@@ -1731,7 +1824,7 @@
             const init = args[1];
             const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? args[0].signal : null);
             await holdForState(signal);
-            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
+            if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                 return reflectApply(originalFetch, thisArg, args);
             }
             return reflectApply(handleInterceptedFetch, thisArg, [startedAt, args, true]);
@@ -1791,7 +1884,7 @@
             let bodyRule = null;
             let bodyNote = null;
             if (tmState._hasRequestBodyRules && method !== 'GET' && method !== 'HEAD' && !(config && config[REDIRECT_HOPS])) {
-                const candidate = findRule({ url, method, headers, bodyText }, rawUrl, findMatchingRequestBodyRule, true);
+                const candidate = findRule({ url, method, headers, bodyText }, rawUrl, 'requestBody', true);
                 const rewritten = candidate && relayAlive()
                     ? await rewriteFetchBody(candidate, resource, config, isRequestObj, url, method)
                     : null;
@@ -2035,7 +2128,7 @@
             // mode has no rule dependency, so it must still gate this bail.
             // EARLY: before the first state every instance is taken over, so
             // its send() can wait for it.
-            if (stateApplied && (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed()))) {
+            if (stateApplied && (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed()))) {
                 return xhr;
             }
             interceptXHR(xhr);
@@ -2115,6 +2208,10 @@
         // heldSince; `held` marks the request it then sent.
         let holding = false;
         let heldSince = 0;
+        // BUG-1: send() was called and the native object may not know it yet
+        // (held, delayed or answered here): setRequestHeader() now throws, as
+        // it natively does once send() has been called.
+        let sendFlag = false;
         let held = false;
         // PER-42: the body a taken-over request sends, and the mocked
         // redirects it has followed.
@@ -2933,6 +3030,7 @@
             pendingRedirect = null;
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
+            sendFlag = false;
             heldSince = 0;
             held = false;
             requestBody = null;
@@ -3105,9 +3203,11 @@
             }
             // EARLY: synchronous XHR cannot wait, and passes through.
             if (!stateApplied && requestIsAsync && heldSince === 0) {
-                holdSend(arguments.length > 0 ? [body] : []);
+                sendFlag = true;
+                holdSend(arguments.length > 0 ? [snapshotBody(body)] : []); // BUG-1
                 return undefined;
             }
+            sendFlag = true;
             const resumedFrom = heldSince;
             heldSince = 0;
             held = resumedFrom > 0;
@@ -3139,7 +3239,7 @@
             if (tmState._hasRequestBodyRules && requestMethod !== 'GET' && requestMethod !== 'HEAD') {
                 const bodyRule = findRule({
                     url: sourceAbsUrl, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(body)
-                }, sourceUrl, findMatchingRequestBodyRule, true);
+                }, sourceUrl, 'requestBody', true);
                 const rewritten = bodyRule && relayAlive()
                     ? rewriteRequestBody(bodyRule, body, { __proto__: null, url: sourceAbsUrl, method: requestMethod })
                     : null;
@@ -3305,13 +3405,14 @@
                     timeoutTimer = later(() => { timeoutTimer = null; failRequest('timeout'); }, limit);
                     return undefined;
                 }
+                const delayedBody = snapshotBody(body); // BUG-1: as it was at send()
                 mockTimeout = later(() => {
                     mockTimeout = null;
                     isMocked = false; // hand off to the real network request
                     let current = 0;
                     try { current = xhr.timeout; } catch (e) { /* no timeout */ }
                     passTimeoutBudget(current, Date.now() - sendStart);
-                    reflectApply(originalSend, xhr, [body]);
+                    reflectApply(originalSend, xhr, [delayedBody]);
                 }, rule.delayMs);
                 return undefined;
             }
@@ -3358,6 +3459,10 @@
         // Override setRequestHeader — record it AND always call through so
         // headers still reach the network for the passthrough case.
         defineOwn(xhr, 'setRequestHeader', function setRequestHeader(name, value) {
+            if (sendFlag) {
+                throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.",
+                    'InvalidStateError');
+            }
             requestHeaders[String(name).toLowerCase()] = value;
             requestHeaderList.push([name, value]);
             return reflectApply(originalSetRequestHeader, this, arguments);
@@ -3409,7 +3514,7 @@
                     'this DOM object constructor cannot be called as a function.');
             }
             const args = arguments;
-            if (stateApplied && (!tmState.active || tmState.rules.length === 0)) {
+            if (stateApplied && (!tmState.active || !tmState.hasRules)) {
                 return reflectConstruct(NativeEventSource, args, new.target);
             }
             return openEventSource(args, new.target);
@@ -3439,7 +3544,7 @@
 
     /** The first interceptor rule for an EventSource URL (the counted scan, PER-66), or null. */
     function eventSourceRule(absUrl, rawUrl) {
-        if (!tmState.active || tmState.rules.length === 0) return null;
+        if (!tmState.active || !tmState.hasRules) return null;
         const rule = findRule({ url: absUrl, method: 'GET', headers: EMPTY_HEADERS, bodyText: null }, rawUrl, null, true);
         return rule && relayAlive() ? rule : null;
     }
@@ -3818,83 +3923,28 @@
         }
         if (orphaned) return;
 
-        // Contract B: copied into null-prototype objects and arrays, read
-        // through own properties only. The rule list carries its own
-        // iterator for the matcher's for...of.
-        const rules = ownValue(payload, 'rules');
+        // SWS-1: the rules themselves stay with the relay (src/rule-oracle.js).
+        // This frame gets a summary — are there rules, which request parts
+        // must be read — and asks the relay per request. Contract B: read
+        // through own properties only.
         const settings = ownValue(payload, 'settings');
-        const previousRules = tmState.rules;
         tmState.active = ownValue(payload, 'active') !== false;
-        tmState.rules = toNullProto(isArray(rules) ? rules : [], true);
-        // PER-66: a changed rule set starts every call count again. A sync
-        // for anything else (a setting, capture, a hit count) keeps them.
-        if (!sameRuleSet(previousRules, tmState.rules)) callCounts = objectCreate(null);
+        tmState.hasRules = ownValue(payload, 'hasRules') === true;
         tmState.settings = settings && typeof settings === 'object' ? toNullProto(settings, true) : objectCreate(null);
-
-        // Recompute derived flags once per sync rather than per request.
-        // PER-2: index loops and captured built-ins, so no page-replaceable
-        // Array.prototype method is handed the rule list.
-        let usesHeaders = false;
-        let usesGraphQL = false;
-        let hasRedirect = false;
-        let hasRequestBody = false;
-        let usesPayload = false;
-        const synced = tmState.rules;
-        for (let i = 0; i < synced.length; i++) {
-            const r = synced[i];
-            if (!r || !r.enabled) continue;
-            if (r.match && r.match.headers && objectKeys(r.match.headers).length > 0) usesHeaders = true;
-            if (r.match && r.match.graphql && r.match.graphql.operationName) usesGraphQL = true;
-            if (r.match && r.match.payload) usesPayload = true; // B2-F7
-            if ((r.type || 'mock') === 'redirect') hasRedirect = true;
-            if (r.type === 'requestBody') hasRequestBody = true;
-        }
-        tmState._anyRuleUsesHeaders = usesHeaders;
-        tmState._anyRuleUsesGraphQL = usesGraphQL;
-        tmState._hasRedirectRules = hasRedirect;
-        tmState._hasRequestBodyRules = hasRequestBody && typeof findMatchingRequestBodyRule === 'function';
-        tmState._anyRuleUsesPayload = usesPayload;
+        tmState._anyRuleUsesHeaders = ownValue(payload, 'usesHeaders') === true;
+        tmState._anyRuleUsesGraphQL = ownValue(payload, 'usesGraphQL') === true;
+        tmState._hasRedirectRules = ownValue(payload, 'hasRedirect') === true;
+        tmState._hasRequestBodyRules = ownValue(payload, 'hasRequestBody') === true;
+        tmState._anyRuleUsesPayload = ownValue(payload, 'usesPayload') === true; // B2-F7
         markStateApplied(); // EARLY: release what was held, and hold nothing again
 
         if (tmState.settings.debugMode) {
             log('State synced:', {
                 active: tmState.active,
-                rulesCount: tmState.rules.length,
+                hasRules: tmState.hasRules,
                 settings: tmState.settings
             });
         }
-    }
-
-    /**
-     * PER-66: the same data, compared through own enumerable keys only (the
-     * synced copies are null-prototype). Recursion is bounded by the copy's
-     * own depth limit.
-     */
-    function sameData(a, b, ignoreKey) {
-        if (a === b) return true;
-        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
-        if (isArray(a) !== isArray(b)) return false;
-        const keysA = objectKeys(a);
-        const keysB = objectKeys(b);
-        let countA = 0;
-        let countB = 0;
-        for (let i = 0; i < keysB.length; i++) if (keysB[i] !== ignoreKey) countB++;
-        for (let i = 0; i < keysA.length; i++) {
-            const key = keysA[i];
-            if (key === ignoreKey) continue;
-            countA++;
-            if (!hasOwn(b, key) || !sameData(a[key], b[key])) return false;
-        }
-        return countA === countB;
-    }
-
-    /** PER-66: the same rules, in the same order, hit counts aside. */
-    function sameRuleSet(previous, next) {
-        if (!isArray(previous) || !isArray(next) || previous.length !== next.length) return false;
-        for (let i = 0; i < next.length; i++) {
-            if (!sameData(previous[i], next[i], 'hitCount')) return false;
-        }
-        return true;
     }
 
     // One-shot handshake: the relay hands over this frame's nonce, we bind the
@@ -3917,7 +3967,10 @@
         CAPTURE_EVENT = '__splicetap_capture__:' + nonce;
         PING_EVENT = '__splicetap_ping__:' + nonce;
         DEACTIVATE_EVENT = '__splicetap_deactivate__:' + nonce;
+        QUERY_EVENT = '__splicetap_query__:' + nonce;
+        ANSWER_EVENT = '__splicetap_answer__:' + nonce;
         document.addEventListener(SYNC_STATE_EVENT, onSyncState, true);
+        document.addEventListener(ANSWER_EVENT, onAnswer, true);
         document.addEventListener(DEACTIVATE_EVENT, onDeactivate, true);
     }
 
@@ -3927,15 +3980,15 @@
     function onDeactivate() {
         orphaned = true;
         tmState.active = false;
-        tmState.rules = [];
+        tmState.hasRules = false;
         tmState.settings = {};
         tmState._anyRuleUsesHeaders = false;
         tmState._anyRuleUsesGraphQL = false;
         tmState._hasRedirectRules = false;
         tmState._hasRequestBodyRules = false;
         tmState._anyRuleUsesPayload = false;
-        callCounts = objectCreate(null);
         document.removeEventListener(SYNC_STATE_EVENT, onSyncState, true);
+        if (ANSWER_EVENT) document.removeEventListener(ANSWER_EVENT, onAnswer, true);
         markStateApplied(); // EARLY: no state is coming; let held requests go
         log('Extension context gone; interception stopped for this page');
     }

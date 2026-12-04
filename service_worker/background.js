@@ -48,20 +48,25 @@ const GROUP_NAME_MAX = COMMON_LIMITS.GROUP_NAME_MAX || 60;
 // the main first-match (so it is not in the matcher's INTERCEPTOR_TYPES).
 const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'requestBody']);
 
-// PER-6: the only messages content scripts send — the relay (content.js:
-// getRules, logInterceptionBatch, logCapture; logInterception is its older
-// single-entry form) and the in-page editor (rule-editor.js via overlay.js:
-// getRules, saveRule; B2-F10: explainMatch). Everything else is for extension
-// pages only — including B3-GROUPS' saveGroup/deleteGroup/toggleGroup/
-// setRuleGroup and PER-65's getRuleHistory/restoreRuleVersion, which are
-// deliberately absent here (tests/b3-background.test.js).
+// PER-6 / SWS-5: the only messages content scripts send — the relay
+// (content.js: getRules, always answered with the interceptor's scope;
+// logInterceptionBatch, logCapture; logInterception is its older single-entry
+// form). The in-page editor no longer runs as a content script (SWS-2): it is
+// an extension page framed over the tab (options/embed.html), so saving a
+// rule, drafts, Try a URL, history and groups are for extension pages only.
+// A compromised renderer can no longer read disabled rules, overwrite a rule
+// or plant a redirect (tests/sws-editor-session.test.js).
 const CONTENT_SCRIPT_MESSAGES = new Set([
-    'getRules', 'saveRule', 'logInterception', 'logInterceptionBatch', 'logCapture', 'explainMatch',
-    'saveEditorDraft', 'getEditorDraft', 'clearEditorDraft' // PER-63
+    'getRules', 'logInterception', 'logInterceptionBatch', 'logCapture'
 ]);
-// The in-page editor only ever runs in the top frame, so its messages are
-// refused from any other frame.
-const TOP_FRAME_MESSAGES = new Set(['saveRule', 'explainMatch', 'saveEditorDraft', 'getEditorDraft', 'clearEditorDraft']);
+
+// SWS-2: an editor session hands what the popup, the context menu or the
+// shortcut asked to open to the editor frame in that tab. One-shot, bound to
+// the tab, short-lived; kept in session storage so a worker restart between
+// asking and claiming loses nothing.
+const EDITOR_SESSIONS_KEY = 'spliceTapEditorSessions';
+const EDITOR_SESSION_TTL_MS = 2 * 60 * 1000;
+const EDITOR_EMBED_PATH = '/options/embed.html';
 
 // PER-63: unsaved editor drafts, in session storage, one per tab (or the
 // options page). Each is capped and expires; the oldest go past the count.
@@ -490,9 +495,7 @@ class SpliceTapBackground {
             // messages they actually send; extension pages are unaffected.
             if (this._isContentScript(sender)) {
                 const type = request && request.type;
-                // The in-page editor only ever runs in the top frame.
-                const allowed = CONTENT_SCRIPT_MESSAGES.has(type)
-                    && (!TOP_FRAME_MESSAGES.has(type) || (sender && sender.frameId === 0));
+                const allowed = CONTENT_SCRIPT_MESSAGES.has(type);
                 if (!allowed) {
                     console.warn(`SpliceTap: "${type}" is not accepted from a web page`);
                     return { success: false, error: 'This request is not available to web pages' };
@@ -510,8 +513,9 @@ class SpliceTapBackground {
                     // load. A subframe has no use for disabled rules' mock
                     // bodies or DNR rules — only the top frame hosts the
                     // in-page editor, which checks any rule still exists.
+                    // SWS-5: a content script — any frame — gets only that.
                     const interceptorOnly = request.scope === 'interceptor'
-                        || (this._isContentScript(sender) && sender.frameId !== 0);
+                        || this._isContentScript(sender);
                     return {
                         success: true,
                         version: this.stateVersion,
@@ -696,6 +700,14 @@ class SpliceTapBackground {
                 case 'getEditorDraft':
                 case 'clearEditorDraft':
                     return this._editorDraft(request, sender);
+
+                // SWS-2: the popup asks for a session, then tells the tab.
+                case 'createEditorSession':
+                    return this._createEditorSession(request.tabId, request.payload);
+
+                // SWS-2: the editor frame in that tab claims it, once.
+                case 'claimEditorSession':
+                    return this._claimEditorSession(request.token, sender);
 
                 case 'settingsUpdated': {
                     if (request.settings) {
@@ -1489,21 +1501,17 @@ class SpliceTapBackground {
     /**
      * PER-63: saveEditorDraft {draft} / getEditorDraft / clearEditorDraft.
      *
-     * A content script's draft is keyed by the tab it runs in — never by a
-     * tab id it names, so a page cannot read or overwrite another tab's
-     * draft. Extension pages name the tab explicitly (`tabId`), or 'options'.
+     * Only extension pages reach this (SWS-5): the options page ('options')
+     * and the framed in-page editor, which names its tab (`tabId`).
      * Drafts live in chrome.storage.session under spliceTapDrafts — gone
      * when the browser closes, not readable from content scripts — each at
      * most DRAFT_MAX_BYTES and DRAFT_TTL_MS old.
      */
     async _editorDraft(request, sender) {
+        // SWS-5: content scripts never get here (the allowlist refuses them);
+        // the in-page editor is the framed embed page, which names its tab.
         let key;
-        if (this._isContentScript(sender)) {
-            if (!sender || !sender.tab || typeof sender.tab.id !== 'number') {
-                return { success: false, error: 'Drafts need a tab' };
-            }
-            key = String(sender.tab.id);
-        } else if (request.tabId === 'options') {
+        if (request.tabId === 'options') {
             key = 'options';
         } else if (Number.isInteger(request.tabId) && request.tabId >= 0) {
             key = String(request.tabId);
@@ -1623,10 +1631,102 @@ class SpliceTapBackground {
      * chrome-extension:// URL; a content script's sender URL is the page's.
      * Anything not shown to be an extension page counts as a content script.
      */
-    _isContentScript(sender) {
-        const base = chrome.runtime.getURL
+    /**
+     * SWS-2: open an editor session for `tabId`. `payload` is what the editor
+     * opens with: { mode, rule?, prefillUrl?, referenceBody? }. Returns
+     * { success, token }; the token goes to the tab's overlay, which frames
+     * options/embed.html#<token>, which claims the payload.
+     */
+    async _createEditorSession(tabId, payload) {
+        if (!Number.isInteger(tabId) || tabId < 0) {
+            return { success: false, error: 'tabId must be a tab id' };
+        }
+        const bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        const clean = payload && typeof payload === 'object' ? payload : {};
+        const entry = {
+            tabId,
+            ts: Date.now(),
+            payload: {
+                mode: clean.mode === 'edit' ? 'edit' : 'new',
+                rule: clean.rule && typeof clean.rule === 'object' ? clean.rule : null,
+                prefillUrl: typeof clean.prefillUrl === 'string' ? clean.prefillUrl : undefined,
+                referenceBody: typeof clean.referenceBody === 'string' ? clean.referenceBody : undefined
+            }
+        };
+        await this._updateEditorSessions((sessions) => { sessions[token] = entry; });
+        return { success: true, token };
+    }
+
+    async _claimEditorSession(token, sender) {
+        const base = this._extensionBase();
+        let path = '';
+        try {
+            path = new URL((sender && sender.url) || '').pathname;
+        } catch (e) {
+            path = '';
+        }
+        const tabId = sender && sender.tab && sender.tab.id;
+        if (typeof token !== 'string' || !token || path !== EDITOR_EMBED_PATH
+            || !String((sender && sender.url) || '').startsWith(base + '/') || !Number.isInteger(tabId)) {
+            return { success: false, error: 'No such editor session' };
+        }
+        let found = null;
+        await this._updateEditorSessions((sessions) => {
+            const entry = sessions[token];
+            if (entry && entry.tabId === tabId) {
+                found = entry;
+                delete sessions[token];
+            }
+        });
+        if (!found) return { success: false, error: 'No such editor session' };
+        return { success: true, tabId: found.tabId, payload: found.payload };
+    }
+
+    async _updateEditorSessions(mutate) {
+        const area = chrome.storage && chrome.storage.session;
+        if (!area) {
+            this._editorSessions = this._editorSessions || {};
+            mutate(this._editorSessions);
+            return;
+        }
+        this._editorSessionChain = (this._editorSessionChain || Promise.resolve()).then(async () => {
+            const stored = (await area.get(EDITOR_SESSIONS_KEY))[EDITOR_SESSIONS_KEY];
+            const sessions = stored && typeof stored === 'object' ? stored : {};
+            const now = Date.now();
+            for (const key of Object.keys(sessions)) {
+                if (!sessions[key] || now - sessions[key].ts > EDITOR_SESSION_TTL_MS) delete sessions[key];
+            }
+            mutate(sessions);
+            await area.set({ [EDITOR_SESSIONS_KEY]: sessions });
+        });
+        return this._editorSessionChain;
+    }
+
+    /**
+     * SWS-2: open the in-page editor on a tab from the background (context
+     * menu, shortcut). True when the tab's overlay framed it.
+     */
+    async _openEditorInTab(tabId, payload) {
+        try {
+            const { token } = await this._createEditorSession(tabId, payload);
+            if (!token) return false;
+            const response = await chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token }, { frameId: 0 });
+            return !!(response && response.success);
+        } catch (error) {
+            return false; // no overlay here
+        }
+    }
+
+    _extensionBase() {
+        return chrome.runtime.getURL
             ? chrome.runtime.getURL('').replace(/\/$/, '')
             : `chrome-extension://${chrome.runtime.id}`;
+    }
+
+    _isContentScript(sender) {
+        const base = this._extensionBase();
         const from = (sender && (sender.url || sender.origin)) || '';
         return !(from === base || from.startsWith(base + '/'));
     }
@@ -1746,16 +1846,9 @@ class SpliceTapBackground {
                     prefillUrl = undefined;
                 }
 
-                try {
-                    const response = await chrome.tabs.sendMessage(tab.id, {
-                        type: 'openRuleOverlay',
-                        mode: 'new',
-                        prefillUrl
-                    });
-                    if (response && response.success) return;
-                } catch (error) {
-                    // Content script unavailable here — fall through to the tab.
-                }
+                // SWS-2: through an editor session; false when the tab has
+                // no overlay to frame it (falls through to the tab).
+                if (await this._openEditorInTab(tab.id, { mode: 'new', prefillUrl })) return;
 
                 try {
                     await chrome.storage.local.set({
@@ -1843,14 +1936,7 @@ class SpliceTapBackground {
                         } catch (e) {
                             prefillUrl = undefined;
                         }
-                        try {
-                            const response = await chrome.tabs.sendMessage(tab.id, {
-                                type: 'openRuleOverlay', mode: 'new', prefillUrl
-                            });
-                            if (response && response.success) return;
-                        } catch (error) {
-                            // Content script unavailable — fall through to the options tab.
-                        }
+                        if (await this._openEditorInTab(tab.id, { mode: 'new', prefillUrl })) return;
                     }
                     chrome.runtime.openOptionsPage();
                 }
