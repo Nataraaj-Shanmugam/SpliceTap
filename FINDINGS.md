@@ -977,7 +977,7 @@ The skipped test is skipped by design: `tests/e2e/feat-editor.e2e.test.js` captu
 | BUG-11 | Low | Fixed | `44646f9` | `tests/b3-background.test.js`. |
 | BUG-12 | Low | Fixed | `aaa322b` | `tests/fix-interceptor-2.test.js`, `tests/sws-bug-interceptor.test.js`, e2e. |
 | REL-2 | High | Fixed | `9d1497b` | `tests/e2e/b3-ui.e2e.test.js`; the full e2e suite is green on 158, 148 and 120. |
-| REL-3 | Medium | Fixed in the repo; owner steps remain | `0602f9e`, `446cb2a`, `35daad3`, CI workflow (see below) | CHANGELOG; `build.sh` and `npm run build` run the install-from-ZIP e2e; `npm audit fix` without `--force` (33 → 28 advisories, all dev-only, critical cleared). GitHub Actions CI covers Chrome 120 and stable. Tags, releases and branch protection are the owner's to set. |
+| REL-3 | Medium | Fixed in the repo; owner steps remain | `0602f9e`, `446cb2a`, `35daad3`, `d00f9c6` | CHANGELOG; `build.sh` and `npm run build` run the install-from-ZIP e2e; `npm audit fix` without `--force` (33 → 28 advisories, all dev-only, critical cleared). GitHub Actions CI covers Chrome 120 and stable. Tags, releases and branch protection are the owner's to set. |
 | REL-4 | Medium | Fixed | `5c0b397`, `33a09f7` | Version 0.1.0; `dist/splicetap-v<version>-<shortsha>.zip` plus `.sha256`. `tests/package-extension.test.js`. |
 | REL-6 | High | Fixed | `15afa81` | Mutations read through throwing readers. A failed start-up read leaves applied state alone and retries. `tests/rel-storage.test.js` (20). |
 | REL-7 | Medium | Partly fixed | `49f50c5`, `27f9b12` | The editor no longer loads into pages: 231 KB → a 9 KB overlay. One file per world. The page world no longer loads the matcher (281 KB → 211 KB) and holds no rule data. Per-frame cost is unchanged, though, because the relay now carries the matcher (20 KB → 96 KB). See *Measurements*. Left: scope the relay's rule set to the frame, or load the matcher only when a frame has rules. |
@@ -1033,11 +1033,10 @@ A CPU profile at the head puts the per-load cost at about 16 ms in the relay and
 | Version identifies the build | ✅ | 0.1.0, ZIP named with the commit |
 | Screenshots and promo tile | ✅ | `store/` |
 | Tests pass on current Chrome and the minimum | ✅ | 158, 148, 120 |
-| CI; tagged, reproducible artifact | ⚠️ | Reproducible ZIP ✅. CI runs once the workflow is on the default branch. Tag `v0.1.0` after merge. |
+| CI; tagged, reproducible artifact | ⚠️ | Reproducible ZIP ✅. CI (`.github/workflows/ci.yml`) is green on this branch: Chrome 120 and stable, run 47281847078. Tag `v0.1.0` after merge. |
 | Broad host access / MAIN world / all frames | ⚠️ | Expect Extended Review (CWS-1) |
 
 **Verdict: go, after the owner's steps.**
 1. Merge.
-2. Add the CI workflow if it was held back.
-3. Tag `v0.1.0` and build the ZIP from the tag.
-4. Upload it with the `store/` assets and the PERMISSIONS.md justifications.
+2. Tag `v0.1.0` and build the ZIP from the tag.
+3. Upload it with the `store/` assets and the PERMISSIONS.md justifications.
