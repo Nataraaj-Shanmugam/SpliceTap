@@ -8,9 +8,9 @@
 
 No proxy. No backend changes. No build step.
 
-[![Version](https://img.shields.io/badge/version-0.0.1-1e63f5?style=flat-square)](#installation)
+[![Version](https://img.shields.io/badge/version-0.1.0-1e63f5?style=flat-square)](#installation)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-0bbcd4?style=flat-square)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Tests](https://img.shields.io/badge/tests-2107%20unit%20%C2%B7%20779%20headless-22c55e?style=flat-square)](#contributing)
+[![Tests](https://img.shields.io/badge/tests-2261%20unit%20%C2%B7%20796%20headless-22c55e?style=flat-square)](#contributing)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
 [Website](https://nataraaj-shanmugam.github.io/SpliceTap/)&nbsp;·&nbsp;[Privacy Policy](https://nataraaj-shanmugam.github.io/SpliceTap/privacy.html)&nbsp;·&nbsp;[Report a bug](https://github.com/Nataraaj-Shanmugam/SpliceTap/issues)
@@ -88,7 +88,7 @@ Mock rules also support two optional matching conditions:
 - **`match.graphql.operationName`** — matches `operationName` for POST bodies, batched (array) bodies, GET requests with `?operationName=`, and names declared in the `query`. This is the key to mocking a single query/mutation on a shared single-endpoint GraphQL API. (Method: POST, GET or Any (`*`).)
 - **`match.headers`** — an object of `{ 'header-name': 'value-substring' }`; **all** entries must match. Names are compared case-insensitively; values by substring.
 
-All successful mock/patch responses carry `x-splicetap: true` and `x-splicetap-rule: <rule name>` headers so you can confirm interception in the console/Network response headers. `x-splicetap-rule` carries the rule name, percent-encoded when the name has non-ASCII characters.
+All successful mock/patch responses carry `x-splicetap: true` and `x-splicetap-rule: <8 hex digits>` headers so you can confirm interception in the console/Network response headers. `x-splicetap-rule` is an opaque hash of the rule's id: it tells two rules apart, but the page cannot read your rule names from it. The DevTools panel and the popup's log name the rule that answered.
 
 ### `block` — Fail the request
 `fetch` rejects with a `TypeError('Failed to fetch')`; XHR fires an `error` event with `status: 0`. Useful for testing error and offline states.
@@ -117,7 +117,7 @@ Rewrites the body of a fetch or XHR request before it is sent (methods other tha
 The first enabled matching request-body rule applies; then the usual first match over mock/block/delay/redirect runs on the **modified** request, so a mock keyed on `match.graphql` sees the new body, and a redirect sends it.
 
 ### Code responses (mock `response.mode: 'code'`)
-`response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs in strict mode as a **user script** (Chrome's User Scripts API, in Chrome's isolated user-script world on the page you are testing — never compiled inside the page, so a page's Content-Security-Policy does not stop it), and it is **off until you switch on "Allow code responses" in Settings**. Chrome also requires **Allow User Scripts** to be on for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138); the popup says so while it is off. While either is off, when the code throws or does not parse, or when it changed after the page loaded (reload the page), the request goes to the real network and the log says why. The code's return value reaches the page as a structured clone, so return data (strings, numbers, plain objects and arrays, or a `Headers` object as `headers`) rather than functions. A run that has not answered within 30 seconds passes through.
+`response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs in strict mode as a **user script** (Chrome's User Scripts API, in Chrome's isolated user-script world on the page you are testing — never compiled inside the page, so a page's Content-Security-Policy does not stop it), and it is **off until you switch on "Allow code responses" in Settings**. Chrome also requires **Allow User Scripts** to be on for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138); the popup says so while it is off. Pages already open get it at once from Chrome 135; on older versions, reload them. While either is off, when the code throws or does not parse, or when it changed after the page loaded (reload the page), the request goes to the real network and the log says why. The code's return value reaches the page as a structured clone, so return data (strings, numbers, plain objects and arrays, or a `Headers` object as `headers`) rather than functions. A run that has not answered within 30 seconds passes through.
 
 ### Validation
 - Status codes must be 200–599, because 1xx are interim responses.

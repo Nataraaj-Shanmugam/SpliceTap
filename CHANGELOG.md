@@ -35,7 +35,8 @@ First versioned release for upload to the Chrome Web Store.
   disabled rules, change rules or open editor sessions (SWS-5).
 - Code responses run through Chrome's User Scripts API instead of being
   compiled in the page; the page never holds the code. They need Chrome's
-  "Allow User Scripts" switch for SpliceTap, and the popup says so (SWS-4).
+  "Allow User Scripts" switch for SpliceTap (Developer mode before Chrome
+  138), and the popup says so (SWS-4).
 - The page can no longer detect SpliceTap by its window flag, its wrappers'
   source text or rule names in response headers (SWS-6).
 - Overlapping alternation under a quantifier is refused as a ReDoS risk, and
@@ -59,6 +60,11 @@ First versioned release for upload to the Chrome Web Store.
   (BUG-8); the ModHeader warning about overlapping rules is accurate (BUG-9).
 - "Try a URL" and "Shadowed by" use Chrome's network-rule priority (BUG-7).
 - The quota message is recognised in Chrome 158's wording (REL-14).
+- The DevTools panel switches to its stacked layout on the log's own width,
+  so with classic scrollbars the URL column no longer shrinks to about 80 px
+  in a panel just over 560 px wide.
+- Light theme: neutral chips (method, status, rule type) keep 4.5:1 contrast
+  on a hovered row.
 - One script per world per frame instead of five; a sandboxed frame without
   `allow-scripts` logs one blocked-script error instead of four (REL-13).
 
@@ -67,3 +73,9 @@ First versioned release for upload to the Chrome Web Store.
   they report success.
 - Requires Node.js 20.19 or later for development.
 - New permission: `userScripts`, used only by code responses (off by default).
+- The `x-splicetap-rule` header on a mocked response is an opaque hash of the
+  rule's id instead of its name; the DevTools panel and the log still name
+  the rule (SWS-6).
+- Pages no longer load the rule editor (it opens in a frame on demand) or the
+  URL matcher (the content script's relay matches); the script Chrome injects
+  into each frame's page world is 211 KB instead of 281 KB (REL-7).

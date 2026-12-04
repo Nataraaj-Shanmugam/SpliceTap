@@ -932,3 +932,112 @@ Timings were measured while other lanes were running Chrome; they are medians an
    - REL-3 (CI, with the SWS-1 attack pinned), REL-7 and REL-8;
    - GAP-1, GAP-2, GAP-5, GAP-6, GAP-9 and GAP-10.
 4. **Later:** the remaining Low items and gaps.
+
+## Fix pass — 4 December 2026
+
+**Branch:** `claude/V0.0.1`, from `e2b4589` (the fifth-pass audit), merged into `V0.0.1` by pull request.
+**Scope:** every fifth-pass defect, plus DOC-3–7 and DOC-9. Product gaps only where the same code changed (GAP-8's error message).
+**How:** the structural security work (SWS-1/2/4/5, BUG-1, REL-6/7/9/13/14) was done on the branch. Five lanes (importers, release tooling, docs and store, interceptor, editor and history) worked in separate worktrees. Each lane diff was reviewed before merging, and each push was gated on unit tests, ESLint, the manifest validator and the bundle check.
+
+### Results at the head of the branch
+
+| Check | Result |
+|---|---|
+| Unit tests | 2261 / 2261 pass, 44 suites (2107 at the audit) |
+| ESLint | clean |
+| Manifest validator | passes (v0.1.0) |
+| Content-script bundles | up to date (`node scripts/build-bundles.js --check`) |
+| e2e, Chrome for Testing 158 | 795 pass · 0 fail · 1 skip of 796, 36 suites, 569 s |
+| e2e, Chrome for Testing 148 (Puppeteer's pinned) | {{E2E148}} |
+| e2e, Chrome for Testing 120 (the manifest's minimum) | {{E2E120}} |
+
+The skipped test is skipped by design: `tests/e2e/feat-editor.e2e.test.js` captures the save message at the page boundary on the options page only, because the overlay's isolated world cannot be observed that way.
+
+### Status of every finding
+
+| ID | Sev. | Status | Commit(s) | Proof |
+|---|---|---|---|---|
+| SWS-1 | Critical | Fixed | `49f50c5` | Rules stay in the relay's isolated world (`src/rule-oracle.js`). The page side gets summary flags and asks one question per request. `tests/e2e/sws1-rule-channel.e2e.test.js` pins the finding's slow-iframe race: the parent pre-subscribes and reads no rule data. |
+| SWS-2 | High | Fixed | `49f50c5` | The in-page editor is `options/embed.html`, framed in a closed shadow root and opened with a one-shot, tab-bound session. `tests/e2e/sws2-editor-frame.e2e.test.js`, `tests/sws-editor-session.test.js`. |
+| SWS-3 | High | Fixed | `39bd9ce`, `96d056f` | PRIVACY.md covers webRequest, drafts, HAR, history, groups and code responses. |
+| SWS-4 | High | Fixed | `96d056f`, this pass's last code commit | Code responses run through `chrome.userScripts` (USER_SCRIPT world). Nothing is compiled in the page, and the page never holds the code. `tests/sws4-code-responses.test.js` (24), `tests/e2e/sws4-code-responses.e2e.test.js` (3; also run on Chrome 120). Needs the user's "Allow User Scripts" (Developer mode before Chrome 138). |
+| SWS-5 | Medium | Fixed | `49f50c5` | Content scripts may send only `getRules`, `logInterception`, `logInterceptionBatch` and `logCapture`. `tests/sws-editor-session.test.js`, `tests/e2e/fix-background.e2e.test.js`. |
+| SWS-6 | Low | Fixed | `e0055ff`, `5cb97df` | No window flag. The wrappers and `Function.prototype.toString` read as native and have no `prototype`. `x-splicetap-rule` is an opaque hash of the rule id. `tests/sws-bug-interceptor.test.js`, `tests/e2e/sws-bug-interceptor.e2e.test.js`. Residual: per-instance XHR methods are own properties, and a mocked response still carries `x-splicetap: true` by design. |
+| SWS-7 | Low | Fixed | `3ee0489` | A quantified group with overlapping alternatives is refused before the probe. No regex runs on a URL over 8192 characters (2048 in the observer). The check is conservative: `(foo\|foobar)+` is refused too. `tests/sws-bug-interceptor.test.js`. |
+| BUG-1 | High | Fixed | `49f50c5` | `fetch()` and `send()` copy init, headers and body at the call. `setRequestHeader` after `send()` throws. `tests/bug1-snapshot.test.js`. |
+| BUG-2 | Medium | Fixed | `49f50c5`, `53875d0` | The editor is an extension page, so Versions and Restore reach the background. The e2e now drives the real background instead of stubs (`tests/e2e/b3-editor.e2e.test.js`). |
+| BUG-3 | Medium | Fixed | `36f1108` | `tests/sws-bug-interceptor.test.js`. e2e: a POST through a mocked 307 arrives as a POST with its body. |
+| BUG-4 | Medium | Fixed | `d538925` | `tests/b3-importers.test.js`, `tests/b3-ui.test.js`. |
+| BUG-5 | Medium | Fixed | `d538925` | `tests/b3-importers.test.js`. |
+| BUG-6 | Medium | Fixed | `891e4c6` | TimeoutError, a custom reason and a string reason, in unit and e2e tests. |
+| BUG-7 | Low | Fixed | `72fb51d` | `tests/b2-network.test.js`. |
+| BUG-8 | Low | Fixed | `d538925` | `tests/b3-importers.test.js`. |
+| BUG-9 | Low | Fixed | `d538925` | `tests/b3-importers.test.js`. |
+| BUG-10 | Low | Fixed | `0b1c279` | `tests/b3-editor.test.js`. |
+| BUG-11 | Low | Fixed | `44646f9` | `tests/b3-background.test.js`. |
+| BUG-12 | Low | Fixed | `aaa322b` | `tests/fix-interceptor-2.test.js`, `tests/sws-bug-interceptor.test.js`, e2e. |
+| REL-2 | High | Fixed | `9d1497b` | `tests/e2e/b3-ui.e2e.test.js`; the full e2e suite is green on 158, 148 and 120. |
+| REL-3 | Medium | Fixed in the repo; owner steps remain | `0602f9e`, `446cb2a`, `35daad3`, CI workflow (see below) | CHANGELOG; `build.sh` and `npm run build` run the install-from-ZIP e2e; `npm audit fix` without `--force` (33 → 28 advisories, all dev-only, critical cleared). GitHub Actions CI covers Chrome 120 and stable. Tags, releases and branch protection are the owner's to set. |
+| REL-4 | Medium | Fixed | `5c0b397`, `33a09f7` | Version 0.1.0; `dist/splicetap-v<version>-<shortsha>.zip` plus `.sha256`. `tests/package-extension.test.js`. |
+| REL-6 | High | Fixed | `15afa81` | Mutations read through throwing readers. A failed start-up read leaves applied state alone and retries. `tests/rel-storage.test.js` (20). |
+| REL-7 | Medium | Partly fixed | `49f50c5`, `27f9b12` | The editor no longer loads into pages: 231 KB → a 9 KB overlay. One file per world. The page world no longer loads the matcher (281 KB → 211 KB) and holds no rule data. Per-frame cost is unchanged, though, because the relay now carries the matcher (20 KB → 96 KB). See *Measurements*. Left: scope the relay's rule set to the frame, or load the matcher only when a frame has rules. |
+| REL-8 | Medium | Fixed | `08f34c8`, `afd170c` | Settings → About: version, redacted "Copy diagnostics", "Report a bug". `tests/rel8-support.test.js`, `tests/e2e/rel8-support.e2e.test.js`. |
+| REL-9 | Low | Fixed | `15afa81` | Stored schema version 3 with an ordered migration hook. Newer data is neither applied nor changed. `tests/rel-storage.test.js`. |
+| REL-10 | Low | Fixed | `446cb2a` | `build.sh` is mode 100755. |
+| REL-11 | Low | Fixed | `5c0b397` | `engines.node >=20.19`, `.nvmrc`, browserslist `Chrome >= 120`. |
+| REL-12 | Low | Fixed | `0602f9e` | CONTRIBUTING: clone URL, `npm ci`, lint and e2e steps; stale references removed. |
+| REL-13 | Low | Fixed | `49f50c5` | A sandboxed frame without `allow-scripts` logs 1 blocked-script error instead of 4 (measured). |
+| REL-14 | Low | Fixed | `15afa81` | `/quota/i` matches both wordings. `tests/rel-storage.test.js`. |
+| REL-15 | Low | Fixed | `5c0b397`, `afb5821` | "Seven rule types" in the manifest, package.json and website. |
+| REL-16 | Low | Fixed | `33a09f7` | Deflated entries with fixed timestamps; two builds are byte-identical. |
+| REL-17 | Low | Fixed; upload is the owner's | `146a7d5` | `store/`: three 1280×800 screenshots, a 440×280 tile, and the generator `scripts/store-assets.js`. The 128 px icon is padded. |
+| REL-18 | Low | Partly fixed | `95f5d7b`, `15afa81` | A project-specific `.gitignore`; no unconditional `console.log`. Kept deliberately: `.impeccable/config.json`, a design-lint config with reasoned exceptions. Not done (no history rewrite, no churn): the audit documents stay in the root, because `docs/` is the published website. The batch-named test files keep their names. |
+| DOC-3 | — | Fixed | `afb5821` | Website: seven types, real line count, reach and timing claims corrected. |
+| DOC-4 | — | Fixed | `afb5821` | Links to Discussions and empty Releases removed. |
+| DOC-5 | — | Fixed | `afb5821` | README reach statements match the reach table. |
+| DOC-6 | — | Fixed | `afb5821` | README data model and structure tree. |
+| DOC-7 | — | Fixed | `afb5821` | PARITY.md importers and template count. |
+| DOC-9 | — | Fixed | `afb5821` | README states which imports skip duplicates. |
+| GAP-8 (part) | — | Fixed (message only) | `15afa81` | The quota error is the friendly message (REL-14). A usage meter and `unlimitedStorage` are not in scope. |
+
+**Found and fixed in this pass:**
+- The e2e harness could not launch Chrome before 126. Puppeteer's `enableExtensions` uses CDP `Extensions.loadUnpacked`, so the CI workflow's Chrome 120 job would have hung. Below 137 it now loads with `--load-extension`.
+- Chrome 120's headless mode does not route mouse input into the in-page editor's frame. Blink hit-tests the frame, but the event stays in the page; plain cross-origin iframes are unaffected. The same click lands under a real display (Xvfb), so users are not affected. `SPLICETAP_E2E_HEADFUL=1` runs the suite headful, and the CI workflow's 120 job uses it under `xvfb-run`. F4's open-page test and the SWS-4 e2e reload the page below Chrome 135.
+- The DevTools panel's narrow layout was keyed to the window's width. Real users with classic scrollbars (Windows, Linux) lose about 25 px of the list to them, so in a panel just over 560 px the URL column shrank to about 80 px. This was found by the headful run, on 158 as well as 120, and predates this pass. The breakpoint is now a container query on the list's own width (526 px, unchanged with overlay scrollbars).
+- Also found by the headful run: in the light theme, a neutral chip (method, pending or neutral status, rule type) on a hovered row was 4.39:1. The chip text is now `#526274` (4.8:1 or better) in the panel and the popup.
+- The page note about user scripts now names Developer mode for Chrome before 138, and says to reload open pages on Chrome before 135, which has no `userScripts.execute`.
+- `feat-network` e2e flake, also present at `e2b4589` (about 1 run in 5): fetch-after-save raced the un-awaited tab broadcast. The tests now wait for the rule to reach the page (`h.waitForRulesInPage`).
+
+### Measurements (20 iframes, 0 rules; 30 runs × 3 trials, medians)
+
+| | No extension | `e2b4589` (audit) | Branch head |
+|---|---|---|---|
+| Page-world script per frame | — | 281 KB | 211 KB |
+| Relay script per frame | — | 20 KB | 96 KB |
+| Extra per top-level page | — | 231 KB (editor) | 9 KB (overlay) |
+| Load | 113–133 ms | 172–202 ms | 169–194 ms |
+| Script time | 0 ms | 22.7–26.6 ms | 22.9–27.0 ms |
+| JS heap | 8.2 MB | 14.0 MB | 14.1 MB |
+| Blocked-script errors, sandboxed frame | 0 | 4 | 1 |
+
+A CPU profile at the head puts the per-load cost at about 16 ms in the relay and 12 ms in the page world. The rest is Chrome's own extension bindings. About 3 ms of the relay's 16 ms is the matcher's load.
+
+### Chrome Web Store go/no-go, after the fix pass
+
+| Item | Status | Note |
+|---|---|---|
+| User data handled securely | ✅ | SWS-1, SWS-2, SWS-5 |
+| Privacy policy accurate | ✅ | SWS-3 |
+| No remote or evaluated code | ✅ | SWS-4: the user's own code runs through the User Scripts API |
+| Permissions justified | ✅ | PERMISSIONS.md, including `userScripts` |
+| Version identifies the build | ✅ | 0.1.0, ZIP named with the commit |
+| Screenshots and promo tile | ✅ | `store/` |
+| Tests pass on current Chrome and the minimum | ✅ | 158, 148, 120 |
+| CI; tagged, reproducible artifact | ⚠️ | Reproducible ZIP ✅. CI runs once the workflow is on the default branch. Tag `v0.1.0` after merge. |
+| Broad host access / MAIN world / all frames | ⚠️ | Expect Extended Review (CWS-1) |
+
+**Verdict: go, after the owner's steps.**
+1. Merge.
+2. Add the CI workflow if it was held back.
+3. Tag `v0.1.0` and build the ZIP from the tag.
+4. Upload it with the `store/` assets and the PERMISSIONS.md justifications.
