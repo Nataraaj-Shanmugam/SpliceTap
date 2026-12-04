@@ -224,6 +224,16 @@ describe('SWS-6: the page cannot detect the interceptor', () => {
         expect(Function.prototype.toString.call(Math.max)).toContain('[native code]');
     });
 
+    test('the replacement fetch and toString have no prototype and cannot be constructed, as the native ones', () => {
+        const h = createInterceptor();
+        const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+        expect(own(h.window.fetch, 'prototype')).toBe(false);
+        expect(own(Function.prototype.toString, 'prototype')).toBe(false);
+        expect(() => new h.window.fetch('/x')).toThrow(TypeError);
+        expect([h.window.fetch.name, h.window.fetch.length]).toEqual(['fetch', 1]);
+        expect([Function.prototype.toString.name, Function.prototype.toString.length]).toEqual(['toString', 0]);
+    });
+
     test('the rule marker header does not carry the rule name', async () => {
         const h = createInterceptor();
         h.syncState({ rules: [{ ...delayedMock(0), name: 'Internal admin mock' }] });

@@ -1982,10 +1982,14 @@
         } catch (e) { /* leave it */ }
         return fn;
     }
-    const maskedToString = function toString() {
-        const masked = reflectApply(weakMapGet, nativeSources, [this]);
-        return masked !== undefined ? masked : reflectApply(functionToString, this, []);
-    };
+    // Method syntax: like the native one, it has no `prototype` and cannot
+    // be constructed (a plain function expression would give both away).
+    const maskedToString = ({
+        toString() {
+            const masked = reflectApply(weakMapGet, nativeSources, [this]);
+            return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+        }
+    }).toString;
     maskNative(maskedToString);
     try {
         defineProperty(Function.prototype, 'toString', {
@@ -3575,13 +3579,17 @@
         // the common "installed but nothing to do" case. Chaos mode has no
         // rule dependency, so it must still gate this bail (correctness).
         // PER-7: named and sized like the native fetch (name 'fetch', length 1).
-        spliceTapFetch = function fetch(...args) {
-            if (!stateApplied) return heldFetch(this, snapshotFetchArgs(args)); // EARLY
-            if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
-                return originalFetch.apply(this, args);
+        // SWS-6: method syntax, so it has no `prototype` and `new fetch()`
+        // throws, as the native one.
+        spliceTapFetch = ({
+            fetch(...args) {
+                if (!stateApplied) return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+                if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
+                    return originalFetch.apply(this, args);
+                }
+                return reflectApply(handleInterceptedFetch, this, [Date.now(), snapshotFetchArgs(args), false]);
             }
-            return reflectApply(handleInterceptedFetch, this, [Date.now(), snapshotFetchArgs(args), false]);
-        };
+        }).fetch;
 
         // BUG-1: the request as it is at the call. Native fetch() copies the
         // init — its headers and body — before it returns; the interceptor
