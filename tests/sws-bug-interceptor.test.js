@@ -194,3 +194,56 @@ describe('BUG-12: aborting a held XHR fires loadstart first', () => {
 
 // ---------------------------------------------------------------------------
 
+describe('SWS-6: the page cannot detect the interceptor', () => {
+    test('no window flag is left behind', () => {
+        const h = createInterceptor();
+        const names = Object.getOwnPropertyNames(h.window);
+        expect(names.filter((n) => /splicetap/i.test(n))).toEqual([]);
+        expect(h.window.__SPLICETAP_INITIALIZED__).toBeUndefined();
+    });
+
+    test('the wrappers read as native from Function.prototype.toString', () => {
+        const h = createInterceptor();
+        expect(h.window.fetch.toString()).toBe('function fetch() { [native code] }');
+        expect(Function.prototype.toString.call(h.window.fetch)).toBe('function fetch() { [native code] }');
+        // (the harness's EventTarget comes from another realm, so .toString() would bypass; the e2e suite checks the browser)
+        expect(Function.prototype.toString.call(h.window.XMLHttpRequest)).toBe('function XMLHttpRequest() { [native code] }');
+        h.syncState({ rules: [delayedMock(0)] });
+        const xhr = h.newXHR();
+        expect(xhr.send.toString()).toBe('function send() { [native code] }');
+        expect(xhr.open.toString()).toBe('function open() { [native code] }');
+    });
+
+    test('toString masks itself, and leaves other functions alone', () => {
+        createInterceptor();
+        expect(Function.prototype.toString.toString()).toBe('function toString() { [native code] }');
+        function plain(a) { return a + 1; }
+        expect(plain.toString()).toContain('return a + 1');
+        expect(Function.prototype.toString.call(Math.max)).toContain('[native code]');
+    });
+
+    test('the rule marker header does not carry the rule name', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [{ ...delayedMock(0), name: 'Internal admin mock' }] });
+        const res = await h.fetch('https://example.test/api/slow');
+        const marker = res.headers.get('x-splicetap-rule');
+        expect(marker).toMatch(/^[0-9a-f]{8}$/);
+        expect([...res.headers.entries()].join('|')).not.toMatch(/Internal|admin/i);
+    });
+
+    test('two rules get two different markers', async () => {
+        const h = createInterceptor();
+        h.syncState({
+            rules: [
+                { ...delayedMock(0), id: 'one', match: { url: '*/api/one*', method: '*' } },
+                { ...delayedMock(0), id: 'two', match: { url: '*/api/two*', method: '*' } }
+            ]
+        });
+        const a = (await h.fetch('https://example.test/api/one')).headers.get('x-splicetap-rule');
+        const b = (await h.fetch('https://example.test/api/two')).headers.get('x-splicetap-rule');
+        expect(a).not.toBe(b);
+    });
+});
+
+// ---------------------------------------------------------------------------
+

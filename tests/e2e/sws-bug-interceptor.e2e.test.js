@@ -3,7 +3,7 @@
  * BUG-3, BUG-6, BUG-12 and SWS-6 in a real browser (fifth-pass audit).
  */
 
-const { launch, pageFetch, waitFor } = require('./harness');
+const { launch, pageFetch, waitFor, sleep } = require('./harness');
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -99,5 +99,37 @@ describe('sws-bug-interceptor: real browser', () => {
             return seen;
         });
         expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'abort@4', 'loadend@4']);
+    });
+
+    test('SWS-6: nothing on the page names the extension', async () => {
+        await withRules(mock('Internal admin rule', '*/api/named*', { name: 'Internal admin rule' }));
+        const r = await page.evaluate(async () => {
+            const res = await fetch('/api/named');
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', '/api/named');
+            const headersText = await new Promise((resolve) => {
+                xhr.onloadend = () => resolve(xhr.getAllResponseHeaders());
+                xhr.send();
+            });
+            return {
+                flag: Object.getOwnPropertyNames(window).filter((n) => /splicetap/i.test(n)),
+                fetchSource: fetch.toString(),
+                callSource: Function.prototype.toString.call(fetch),
+                xhrSource: XMLHttpRequest.toString(),
+                sendSource: xhr.send.toString(),
+                selfSource: Function.prototype.toString.toString(),
+                marker: res.headers.get('x-splicetap-rule'),
+                headersText
+            };
+        });
+        expect(r.flag).toEqual([]);
+        expect(r.fetchSource).toBe('function fetch() { [native code] }');
+        expect(r.callSource).toBe('function fetch() { [native code] }');
+        expect(r.xhrSource).toBe('function XMLHttpRequest() { [native code] }');
+        expect(r.sendSource).toBe('function send() { [native code] }');
+        expect(r.selfSource).toBe('function toString() { [native code] }');
+        expect(r.marker).toMatch(/^[0-9a-f]{8}$/);
+        expect(r.headersText).not.toMatch(/Internal/i);
+        await sleep(0);
     });
 });

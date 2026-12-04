@@ -1665,7 +1665,6 @@
     const regexpExec = RegExp.prototype.exec;
     const NativeRegExp = RegExp;
     const SymbolIterator = Symbol.iterator;
-    const encodeURIComponentNative = encodeURIComponent;
     const eventDispatch = document.dispatchEvent; // EventTarget.prototype's, before any page script
     const NativeCustomEvent = CustomEvent;
     const customEventDetail = (Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail') || {}).get;
@@ -1768,19 +1767,38 @@
     // XMLHttpRequest.prototype — an inherited read-only property blocks the
     // assignment — so every override was skipped and nothing was mocked.
     function defineOwn(target, name, value) {
+        if (typeof value === 'function') maskNative(value, name);
         defineProperty(target, name, { __proto__: null, value, writable: true, enumerable: false, configurable: true });
     }
 
-    // Protect against double injection. Non-enumerable so a page scanning
-    // `Object.keys(window)` / `for...in` doesn't trivially discover it (S-9).
-    if (window.__SPLICETAP_INITIALIZED__) return;
-    try {
-        Object.defineProperty(window, '__SPLICETAP_INITIALIZED__', {
-            value: true, enumerable: false, configurable: true
-        });
-    } catch (e) {
-        window.__SPLICETAP_INITIALIZED__ = true;
+    // SWS-6: no window flag. A page can read `window.__SPLICETAP_INITIALIZED__`
+    // (or any property this file leaves on a shared object) to detect the
+    // extension. Chrome injects the main-world bundle once per frame, so a
+    // second load in one realm does not happen in practice; the one guard
+    // that remains is the registry below, a binding in this scope.
+
+    // SWS-6: the functions this file installs read as native from
+    // Function.prototype.toString (`function fetch() { [native code] }`).
+    // The registry is a WeakMap in this closure; the replacement toString is
+    // itself registered, so asking it about itself reads native too.
+    const functionToString = Function.prototype.toString;
+    const nativeSources = new NativeWeakMap();
+    function maskNative(fn, name) {
+        try {
+            reflectApply(weakMapSet, nativeSources, [fn, 'function ' + (name === undefined ? fn.name : name) + '() { [native code] }']);
+        } catch (e) { /* leave it */ }
+        return fn;
     }
+    const maskedToString = function toString() {
+        const masked = reflectApply(weakMapGet, nativeSources, [this]);
+        return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+    };
+    maskNative(maskedToString);
+    try {
+        defineProperty(Function.prototype, 'toString', {
+            __proto__: null, value: maskedToString, writable: true, enumerable: false, configurable: true
+        });
+    } catch (e) { /* a frozen Function.prototype: functions keep their source */ }
 
     // SEC-2: these were fixed, guessable names. Because a MAIN-world script
     // shares the page's realm, ANY page script — or any third-party iframe on
@@ -2344,22 +2362,20 @@
         return !orphaned;
     }
 
-    // PER-12: a header value must be a ByteString. A rule name with any
-    // character above U+00FF made `new Headers()` throw, and the fallback
-    // then dropped every header the mock set. Printable ASCII is sent as is;
-    // anything else is percent-encoded (decodeURIComponent restores it).
-    const PRINTABLE_ASCII = /^[\x20-\x7E]*$/;
-    function ruleMarker(name) {
-        const value = name === undefined || name === null ? '' : String(name);
-        if (matches(PRINTABLE_ASCII, value)) return value;
-        try {
-            return encodeURIComponentNative(value);
-        } catch (e) {
-            // A lone surrogate cannot be encoded.
-            let out = '';
-            for (let i = 0; i < value.length; i++) out += value[i] >= ' ' && value[i] <= '~' ? value[i] : '?';
-            return out;
+    // SWS-6: the response header names no rule — a page (or a third-party
+    // script) could read the rule names of every mocked call. It carries an
+    // opaque 8-hex-digit hash of the rule's id (FNV-1a), which still tells
+    // two rules apart; the rule name stays in the extension.
+    function ruleMarker(rule) {
+        const value = String(rule && rule.id !== undefined && rule.id !== null ? rule.id : (rule && rule.name));
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
         }
+        let out = (hash >>> 0).toString(16);
+        while (out.length < 8) out = '0' + out;
+        return out;
     }
 
     // Helper: an AbortError matching what native fetch throws (Q-13).
@@ -3330,7 +3346,7 @@
         out.statusText = status === 200 ? 'OK' : '';
         out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
         out.headers['x-splicetap'] = 'true';
-        out.headers['x-splicetap-rule'] = ruleMarker(rule.name);
+        out.headers['x-splicetap-rule'] = ruleMarker(rule);
         out.text = typeof text === 'string' ? text : '';
         return out;
     }
@@ -3398,6 +3414,7 @@
             return out;
         }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
+        maskNative(spliceTapFetch);
         window.fetch = spliceTapFetch;
 
         /** EARLY: a fetch made before the first state, held for it. */
@@ -3606,7 +3623,7 @@
 
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched ${method} ${url} (Rule: ${rule.name})`);
                 logInterception(rule, url, method, served.status, timing());
@@ -3676,7 +3693,7 @@
             }
 
             headerObj['x-splicetap'] = 'true';
-            headerObj['x-splicetap-rule'] = ruleMarker(rule.name);
+            headerObj['x-splicetap-rule'] = ruleMarker(rule);
 
             logInterception(rule, url, method, status, timing());
 
@@ -3717,6 +3734,7 @@
             return xhr;
         };
 
+        maskNative(XMLHttpRequestWrapper);
         installXHRWrapper(XMLHttpRequestWrapper);
     }
 
@@ -3820,7 +3838,7 @@
         function buildMockHeaders(userHeaders, rule) {
             const merged = withDefaultContentType(userHeaders);
             merged['x-splicetap'] = 'true';
-            merged['x-splicetap-rule'] = ruleMarker(rule.name); // PER-12: same value as fetch
+            merged['x-splicetap-rule'] = ruleMarker(rule); // PER-12: same value as fetch
             return merged;
         }
 
@@ -4506,7 +4524,7 @@
                 // PER-41: without the real body's length and encoding.
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
