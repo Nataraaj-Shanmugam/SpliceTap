@@ -1,3 +1,4 @@
+/* global AbortSignal */
 /**
  * BUG-3, BUG-6, BUG-12 and SWS-6 in a real browser (fifth-pass audit).
  */
@@ -66,5 +67,21 @@ describe('sws-bug-interceptor: real browser', () => {
         // The redirect target answers at once, so either the follow completed
         // before the abort or it aborted: it must never hang past the abort.
         expect(['resolved', 'AbortError']).toContain(aborted.settled);
+    });
+
+    test('BUG-6: AbortSignal.timeout and abort(reason) keep their reasons', async () => {
+        await withRules(mock('slow', '*/api/slow*', {}, { delay: 400 }));
+        const r = await page.evaluate(async () => {
+            const out = {};
+            try { await fetch('/api/slow', { signal: AbortSignal.timeout(50) }); } catch (e) { out.timeout = e.name; }
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(new Error('custom')), 50);
+            try { await fetch('/api/slow', { signal: controller.signal }); } catch (e) { out.reason = e.message; }
+            const done = new AbortController();
+            done.abort('str');
+            try { await fetch('/api/unmatched', { signal: done.signal }); } catch (e) { out.unmatched = e; }
+            return out;
+        });
+        expect(r).toEqual({ timeout: 'TimeoutError', reason: 'custom', unmatched: 'str' });
     });
 });

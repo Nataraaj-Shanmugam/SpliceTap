@@ -1,3 +1,4 @@
+/* global AbortSignal */
 /**
  * Regression tests for BUG-3, BUG-6, BUG-12, SWS-6 and SWS-7 (fifth-pass audit):
  * content/injected.js and src/matcher.js. Browser-observable parts are also in
@@ -5,6 +6,8 @@
  */
 
 const { createInterceptor } = require('./helpers/injected-harness');
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
 function redirectRule(status, location, url = '*/api/start*') {
     return {
         id: 'start',
@@ -13,6 +16,17 @@ function redirectRule(status, location, url = '*/api/start*') {
         type: 'mock',
         match: { url, method: '*' },
         response: { statusCode: status, headers: { Location: location }, body: '', delay: 0, mode: 'static' }
+    };
+}
+
+function delayedMock(delay) {
+    return {
+        id: 'slow',
+        name: 'Slow',
+        enabled: true,
+        type: 'mock',
+        match: { url: '*/api/slow*', method: '*' },
+        response: { statusCode: 200, headers: JSON_HEADERS, body: { ok: true }, delay, mode: 'static' }
     };
 }
 
@@ -68,6 +82,55 @@ describe('BUG-3: fetch(Request, init) through a mocked 3xx keeps the init', () =
             { body: 'x', signal: controller.signal });
         setTimeout(() => controller.abort(), 20);
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('BUG-6: an aborted fetch rejects with the signal\'s reason', () => {
+    test('AbortSignal.timeout gives a TimeoutError on a delayed mock', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(300)] });
+        const error = await h.fetch('https://example.test/api/slow', { signal: AbortSignal.timeout(20) }).catch((e) => e);
+        expect(error.name).toBe('TimeoutError');
+    });
+
+    test('abort(reason) rejects with that reason, mid-delay', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(300)] });
+        const controller = new AbortController();
+        const reason = new Error('user navigated away');
+        const pending = h.fetch('https://example.test/api/slow', { signal: controller.signal }).catch((e) => e);
+        setTimeout(() => controller.abort(reason), 20);
+        expect(await pending).toBe(reason);
+    });
+
+    test('an already-aborted signal rejects with its reason, on a matched and an unmatched URL', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(0)] });
+        for (const url of ['https://example.test/api/slow', 'https://example.test/other']) {
+            const controller = new AbortController();
+            controller.abort('plain string reason');
+            const error = await h.fetch(url, { signal: controller.signal }).catch((e) => e);
+            expect(error).toBe('plain string reason');
+        }
+    });
+
+    test('a plain abort() is the AbortError native fetch gives', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(0)] });
+        const controller = new AbortController();
+        controller.abort();
+        const error = await h.fetch('https://example.test/other', { signal: controller.signal }).catch((e) => e);
+        expect(error.name).toBe('AbortError');
+    });
+
+    test('a Request\'s own signal is honoured the same way', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [delayedMock(300)] });
+        const request = new Request('https://example.test/api/slow', { signal: AbortSignal.timeout(20) });
+        const error = await h.fetch(request).catch((e) => e);
+        expect(error.name).toBe('TimeoutError');
     });
 });
 

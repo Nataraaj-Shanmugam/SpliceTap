@@ -286,7 +286,7 @@
                 return;
             }
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             let settled = false;
@@ -295,7 +295,7 @@
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
@@ -785,7 +785,10 @@
     }
 
     // Helper: an AbortError matching what native fetch throws (Q-13).
-    function abortError() {
+    // BUG-6: a signal that carries a reason (abort(reason), AbortSignal.timeout)
+    // rejects with exactly that reason, as native fetch does.
+    function abortError(signal) {
+        if (signal && signal.reason !== undefined) return signal.reason;
         try {
             return new DOMException('The user aborted a request.', 'AbortError');
         } catch (e) {
@@ -799,7 +802,7 @@
     function sleepAbortable(ms, signal) {
         return new Promise((resolve, reject) => {
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             const timer = setTimeout(() => {
@@ -808,7 +811,7 @@
             }, ms);
             function onAbort() {
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             }
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -1850,7 +1853,7 @@
             // real originalFetch calls below already honor it themselves).
             const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // 1. Chaos Mode Check — network requests only (PER-48).
@@ -2020,7 +2023,7 @@
                     await sleepAbortable(cfg.delay, signal);
                 }
                 if (signal && signal.aborted) {
-                    return Promise.reject(abortError());
+                    return Promise.reject(abortError(signal));
                 }
 
                 const mergedHeaders = patchedHeaders(real.headers);
@@ -2066,7 +2069,7 @@
                 await sleepAbortable(cfg.delay, signal);
             }
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // PER-42: a 3xx mock follows the request's redirect mode, as a
