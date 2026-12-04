@@ -219,7 +219,10 @@ async function launch(options = {}) {
 
     const loader = extensionLaunchOptions(extensionPath);
     const browser = await puppeteer.launch({
-        headless: true,
+        // SPLICETAP_E2E_HEADFUL=1 (under xvfb-run in CI): Chrome 120's
+        // headless mode does not route mouse input into the in-page editor's
+        // frame, though a real display does; the overlay-host tests click.
+        headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
         ...loader,
         args: ['--no-first-run', '--no-default-browser-check', ...loader.args]
@@ -384,6 +387,7 @@ async function launch(options = {}) {
     }
 
     return {
+        chromeMajor: chromeMajor(),
         browser, worker, control, extensionId, extUrl, baseUrl, requests, errors, allErrors, startupErrors, initialPages, record,
         waitForRulesInPage,
         bg, extensionEval, reset, saveRule, openPage, openOverlay, close,
@@ -500,4 +504,4 @@ async function waitFor(fn, { timeout = 5000, interval = 100, label = 'condition'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { launch, allowUserScripts, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };
+module.exports = { launch, allowUserScripts, chromeMajor, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };

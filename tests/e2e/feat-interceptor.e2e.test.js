@@ -302,11 +302,14 @@ describe('feat-interceptor: request-body rules and code responses in a real brow
             expect(entries.map((e) => e.note)).toEqual(['Code responses are turned off in Settings', 'Code responses are turned off in Settings']);
         });
 
-        test('switching the setting on reaches an open page without a reload', async () => {
+        test('switching the setting on reaches an open page without a reload (Chrome 135+)', async () => {
             await setRules([codeRule('code-live', '*/api/code*', 'return { live: true };')], { code: false });
             await open();
             expect((await pageFetch(page, '/api/code')).body.real).toBe(true);
             await h.bg({ type: 'settingsUpdated', settings: { ...baseSettings, allowCodeResponses: true } });
+            // userScripts.execute, which reaches a page already open, is
+            // Chrome 135+; before it the page is reloaded, as the note says.
+            if (h.chromeMajor !== null && h.chromeMajor < 135) await page.reload({ waitUntil: 'load' });
             await waitFor(async () => (await pageFetch(page, '/api/code')).marker === 'true', { label: 'code on after the setting' });
         });
 

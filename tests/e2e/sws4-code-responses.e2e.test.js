@@ -68,8 +68,7 @@ describe('SWS-4: code responses through chrome.userScripts', () => {
 
         // userScripts.execute, which reaches pages already open, is Chrome 135+;
         // before it, the user reloads (the note says so).
-        const major = Number((/Chrome\/(\d+)/.exec(await h.browser.version()) || [])[1]);
-        if (major < 135) {
+        if (h.chromeMajor !== null && h.chromeMajor < 135) {
             await page.reload({ waitUntil: 'load' });
             await page.evaluate(() => {
                 window.__heard = [];
