@@ -353,6 +353,13 @@
           </label>
         </div>
         <p class="set-note is-warn" id="codeWarn" hidden>Code rules now run JavaScript in the pages they match.</p>
+        <!-- SWS-4: code responses run through Chrome's User Scripts API, which
+             Chrome opens only once the user allows it for SpliceTap. -->
+        <p class="set-note is-warn" id="codeUserScripts" role="status" hidden>
+          Chrome holds code responses back until you turn on <strong>Allow User Scripts</strong> for SpliceTap
+          (on Chrome before 138: <strong>Developer mode</strong>).
+          <button type="button" class="set-note-action" id="openExtensionDetails">Open SpliceTap&rsquo;s details</button>
+        </p>
       </section>
 
       <section class="set-group" aria-labelledby="setDebug">

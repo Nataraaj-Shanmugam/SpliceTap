@@ -117,7 +117,7 @@ Rewrites the body of a fetch or XHR request before it is sent (methods other tha
 The first enabled matching request-body rule applies; then the usual first match over mock/block/delay/redirect runs on the **modified** request, so a mock keyed on `match.graphql` sees the new body, and a redirect sends it.
 
 ### Code responses (mock `response.mode: 'code'`)
-`response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs **inside the page you are testing**, in strict mode, so it is **off until you switch on "Allow code responses" in Settings**. While it is off, or when the page's Content-Security-Policy forbids it, or when the code throws, the request goes to the real network and the log says why. There is no timeout: a synchronous infinite loop freezes the page.
+`response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs in strict mode as a **user script** (Chrome's User Scripts API, in Chrome's isolated user-script world on the page you are testing — never compiled inside the page, so a page's Content-Security-Policy does not stop it), and it is **off until you switch on "Allow code responses" in Settings**. Chrome also requires **Allow User Scripts** to be on for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138); the popup says so while it is off. While either is off, when the code throws or does not parse, or when it changed after the page loaded (reload the page), the request goes to the real network and the log says why. The code's return value reaches the page as a structured clone, so return data (strings, numbers, plain objects and arrays, or a `Headers` object as `headers`) rather than functions. A run that has not answered within 30 seconds passes through.
 
 ### Validation
 - Status codes must be 200–599, because 1xx are interim responses.
@@ -320,6 +320,7 @@ Supporting pieces:
 - `storage` — persist rules and settings locally
 - `contextMenus` — the right-click "create rule" entry
 - `declarativeNetRequestWithHostAccess` — apply `headers` / `queryparams` rules, and block/redirect rules that apply to all requests, at the network layer, scoped to the host(s) a rule's URL pattern matches
+- `userScripts` — code responses only (off by default): each rule's code is registered as a user script and runs in Chrome's user-script world, never compiled in the page. Chrome keeps it inert until you turn on **Allow User Scripts** for SpliceTap.
 - `webRequest` (**optional**, not granted at install) — requested only when you switch on "Show header, query-param and all-request rules in the log", and removed when you switch it off. While held, the service worker sees request URLs so it can tell which network-layer rule matched; it logs only matching rules, with redacted URLs.
 - `<all_urls>` (host permission) — the in-page interceptor and rule-editor overlay need to run on whatever site you're mocking; there's no way to know that site in advance. Both scripts are injected on every page load (even when SpliceTap is toggled off or has no rules for that origin) because MV3 content-script injection is static, declared per-manifest, not computed per-request; the interceptor checks the active/rules state internally before doing anything, and the overlay stays dormant until invoked. Scoping injection to only origins with enabled rules (e.g. via `chrome.scripting.registerContentScripts`) is a possible future tightening, tracked as a follow-up rather than done here.
 
@@ -337,7 +338,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - **Interception log**: The DevTools log holds only request metadata (URL, method, rule name/type, status) for the last 200 intercepted requests, in session storage that clears when the browser closes — never bodies
 - **Capture**: The one feature that stores response bodies, only while you switch it on, in the same session storage (see [PRIVACY.md](PRIVACY.md))
 - **HAR export**: writes the log to a file you download; it includes captured response bodies, which are not redacted (URLs are)
-- **Code responses**: off by default; when on, your code runs inside the page you are testing, with that page's privileges
+- **Code responses**: off by default; when on (and Chrome's Allow User Scripts is on), your code runs as a user script on the page you are testing — it can reach that page's DOM, but the page cannot read your code
 - **CSP Compliant**: No inline scripts in extension pages; DevTools panel logic lives in `devtools/panel.js`
 
 ### Known Limitations

@@ -104,9 +104,11 @@ and logs only the ones that match — with the same URL redaction as the rest of
 the log. It never sees request or response bodies through this permission,
 and switching the setting off gives the permission back.
 
-If you switch on **"Allow code responses"**, the JavaScript you write into a
-mock rule runs inside the page you are testing, with that page's access. It
-runs only where your rule matches, and only on your device.
+If you switch on **"Allow code responses"** (and Chrome's **Allow User
+Scripts** for SpliceTap), the JavaScript you write into a mock rule runs as a
+user script on the pages you test, with access to their DOM. The page cannot
+read the code. It runs only when your rule matches a request, and only on your
+device.
 
 ## Rule import and export
 

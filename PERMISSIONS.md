@@ -16,6 +16,7 @@ Every claim below is verifiable against the source in this repository.
 | `contextMenus` | Adds the right-click "New SpliceTap rule for this site…" entry that opens the rule editor with the current site pre-filled. | [`service_worker/background.js`](service_worker/background.js), `setupContextMenus()`. |
 | `declarativeNetRequestWithHostAccess` | Applies the `headers` and `queryparams` rule types, and the scripts/images/pages half of block and redirect rules that apply to all requests. These edit requests at the network layer, which the page-level interceptor cannot reach. The `WithHostAccess` variant only acts on sites your own rules match. | [`service_worker/dnr.js`](service_worker/dnr.js). |
 | `webRequest` — **optional**, not granted at install | Only if you switch on "Show header, query-param and all-request rules in the log" in Settings: Chrome then asks you, and SpliceTap gives the permission back when you switch it off. Non-blocking listeners compare each request with your network-layer rules and log the ones that match (redacted URL, rule name). They observe; they never change, delay or block a request, and nothing is sent anywhere. | [`service_worker/background.js`](service_worker/background.js), the network observer; URL redaction in [`src/redact.js`](src/redact.js). |
+| `userScripts` | Only for **code responses**, which are off by default. The JavaScript you write into a mock rule is registered with Chrome's User Scripts API and runs in Chrome's isolated user-script world on the pages you test, never compiled inside the page. Chrome keeps the API closed until you turn on **Allow User Scripts** for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138), and SpliceTap registers nothing while "Allow code responses" is off in Settings. | [`service_worker/code-responses.js`](service_worker/code-responses.js) registers; [`src/code-bridge.js`](src/code-bridge.js) runs the code and answers the interceptor. |
 | `host_permissions: <all_urls>` | The interceptor has to run on whichever site you are debugging, and there is no way to know in advance which site that is — it is your app, on your machine. | Declared in [`manifest.json`](manifest.json); the interceptor is [`content/injected.js`](content/injected.js). |
 
 ## What SpliceTap does not do
@@ -39,14 +40,18 @@ Every claim below is verifiable against the source in this repository.
   Redaction removes the values of query and fragment parameters whose names
   suggest secrets (token, secret, session, signature, auth, key, password,
   code, jwt…) and token-like path segments from URLs before they reach the log.
-- **No remote code.** Everything that runs ships in the package. There is no
-  remotely-hosted script and no remotely-fetched rule payload. One opt-in
-  feature does evaluate code: **code responses** compile the JavaScript *you*
-  type into a mock rule, with the `Function` constructor, inside the page you
-  are testing. It is off until you switch on "Allow code responses" in
-  Settings, it never fetches code from anywhere, and a page whose
-  Content-Security-Policy forbids eval simply gets the real response. Nothing
-  else uses `eval` or `new Function`. Manifest V3 forbids remote code, but note that it did not stop
+- **No remote code, and nothing evaluated from a string.** Everything that
+  runs ships in the package. There is no remotely-hosted script and no
+  remotely-fetched rule payload, and no file in the package uses `eval`, the
+  `Function` constructor or the `AsyncFunction` constructor. The one feature
+  that runs code you supply — **code responses** — goes through Chrome's User
+  Scripts API, the route Chrome provides for exactly this: each rule's code is
+  registered as a user script in Chrome's separate user-script world, which
+  the page cannot read, and only after you turn on both "Allow code responses"
+  in Settings and Chrome's own **Allow User Scripts** switch. The page side of
+  SpliceTap never holds the code; it asks the user script for a run and gets
+  back the response. It never fetches code from anywhere. Manifest V3 forbids
+  remote code, but note that it did not stop
   the July 2026 ModHeader incident — the collector there shipped *inside* the
   reviewed bundle. Which is the point of this document: the check that matters
   is the one you can run yourself.

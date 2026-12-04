@@ -670,13 +670,18 @@ describe('F4: code responses on fetch', () => {
         }
     });
 
-    test('code that does not parse passes through, with the parser\'s message', async () => {
-        const h = withRules([codeRule('return {;')], CODE_ON);
+    test('code that does not parse passes through, with a SyntaxError note', async () => {
+        // SWS-4: the code is registered as a user script of its own; one that
+        // does not parse never defines its function, and the bridge tells
+        // that apart from code this page has not been given.
+        const h = withRules([codeRule('return {;'), codeRule('return "fine";', { id: 'c2', match: { url: '*/api/fine*', method: '*' } })], CODE_ON);
         const logged = h.collect(h.channels.log);
         const res = await h.fetch(CODE_URL);
         expect(await res.json()).toEqual({ origin: true });
         await settleLogs();
-        expect(logged[0].note).toMatch(/^Code response threw: .*(Unexpected|token)/i);
+        expect(logged[0].note).toBe('Code response threw: SyntaxError: the code does not parse; open the rule to fix it');
+        // The other rule's code still runs.
+        expect(await (await h.fetch('https://example.test/api/fine')).text()).toBe('fine');
     });
 
     test('the code runs in strict mode', async () => {

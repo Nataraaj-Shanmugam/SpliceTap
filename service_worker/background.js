@@ -17,6 +17,7 @@ import '../src/matcher.js';
 import '../src/rule-schema.js';
 import '../src/redact.js';
 import './dnr.js';
+import { syncCodeResponses } from './code-responses.js'; // SWS-4
 
 const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
 const { generateId } = globalThis.SpliceTapCommon;
@@ -147,6 +148,12 @@ class SpliceTapBackground {
         this._observerPending = []; // null once the stored state has loaded
         this._observerSeen = new Map(); // requestId -> Set of ruleIds logged
         this._observerHandlers = {};
+
+        // SWS-4: code responses are a user script (service_worker/code-responses.js).
+        // Syncs are chained so two state changes never register concurrently.
+        this._codeChain = Promise.resolve();
+        this._codeSignature = null; // what is registered, as last synced
+        this.codeResponses = { available: false, registered: 0 };
         for (const phase of OBSERVER_PHASES) {
             this._observerHandlers[phase] = (details) => this._observeRequest(phase, details);
         }
@@ -165,7 +172,36 @@ class SpliceTapBackground {
         this.ready = this.loadStoredData()
             .then(() => console.log('SpliceTap background service worker initialized (Config Mode)'))
             .catch((error) => console.error('Failed to initialize background service worker:', error))
-            .then(() => this._drainObserverPending());
+            .then(() => this._drainObserverPending())
+            .then(() => this._syncCodeResponses(true));
+    }
+
+    /**
+     * SWS-4: bring the user-script registration in line with the rules, the
+     * settings and the master switch. `force`: register again even if
+     * nothing changed (the user may have just allowed user scripts).
+     */
+    _syncCodeResponses(force) {
+        const run = async () => {
+            try {
+                const outcome = await syncCodeResponses({
+                    rules: this.rules,
+                    active: this.isActive,
+                    settings: this.settings,
+                    isEffective: (rule) => this._isEffective(rule),
+                    lastSignature: force ? undefined : this._codeSignature
+                });
+                this._codeSignature = outcome.signature;
+                this.codeResponses = { available: outcome.available, registered: outcome.registered };
+                if (outcome.error) this.codeResponses.error = outcome.error;
+            } catch (error) {
+                this._codeSignature = null;
+                this.codeResponses = { available: false, registered: 0, error: String(error && error.message || error) };
+            }
+            return this.codeResponses;
+        };
+        this._codeChain = this._codeChain.then(run, run);
+        return this._codeChain;
     }
 
     /**
@@ -708,6 +744,10 @@ class SpliceTapBackground {
                 // SWS-2: the editor frame in that tab claims it, once.
                 case 'claimEditorSession':
                     return this._claimEditorSession(request.token, sender);
+
+                // SWS-4: is the user-script route open, and how many rules ride it?
+                case 'getCodeResponsesStatus':
+                    return { success: true, ...(await this._syncCodeResponses(true)) };
 
                 case 'settingsUpdated': {
                     if (request.settings) {
@@ -1759,6 +1799,7 @@ class SpliceTapBackground {
         // candidate lists.
         this.updateBadge();
         this._refreshNetworkObserver();
+        this._syncCodeResponses(); // SWS-4
         this._bumpStateVersion();
         return this._sendStateToTabs();
     }

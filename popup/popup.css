@@ -507,6 +507,25 @@ body.theme-light .set-note.is-warn {
   display: none;
 }
 
+/* SWS-4: the action in the user-scripts note — a link-styled button. */
+.set-note-action {
+  display: inline;
+  margin: 0 0 0 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.set-note-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* Theme picker */
 .theme-picker {
   display: flex;

@@ -1637,14 +1637,10 @@
     const defineProperty = Object.defineProperty;
     const getPrototypeOf = Object.getPrototypeOf;
     const setPrototypeOf = Object.setPrototypeOf;
-    // F4: code responses compile with these. A page that replaced the
-    // AsyncFunction constructor or EvalError would otherwise be handed each
-    // rule's code, or decide how its failure is reported.
-    const AsyncFunction = getPrototypeOf(async function () {}).constructor;
-    const NativeEvalError = EvalError;
-    const NativeWeakMap = WeakMap;
-    const weakMapGet = WeakMap.prototype.get;
-    const weakMapSet = WeakMap.prototype.set;
+    const NativeMap = Map;
+    const mapGet = Map.prototype.get;
+    const mapSet = Map.prototype.set;
+    const mapDelete = Map.prototype.delete;
 
     // Contract B (PER-2 residual): a page can also reach rule data through
     // prototypes it hooks before its first request — a getter on
@@ -2415,7 +2411,8 @@
             // so a rule captured from one is faithful with an empty string.
             statusText: r.statusText !== undefined ? r.statusText : ((r.statusCode || 200) === 200 ? 'OK' : ''),
             headers: r.headers,
-            code: typeof r.code === 'string' ? r.code : '', // F4
+            // F4 / SWS-4: the relay sends the code's key, never the code.
+            codeKey: typeof r.codeKey === 'string' ? r.codeKey : '',
             // B2-F8: patch mode's status override (200-599), or null to keep
             // the real response's status.
             patchStatus: Number.isInteger(r.patchStatus) && r.patchStatus >= 200 && r.patchStatus <= 599 ? r.patchStatus : null
@@ -3095,10 +3092,6 @@
     const ttCreatePolicy = trustedTypesFactory && trustedTypesFactory.createPolicy;
     const ttCreateHTML = window.TrustedTypePolicy ? window.TrustedTypePolicy.prototype.createHTML : null;
     let ttPolicy; // undefined: not tried yet; null: the page refused it
-    // F4: trustedTypes.defaultPolicy, read through the captured getter.
-    const ttDefaultPolicy = trustedTypesFactory
-        ? (Object.getOwnPropertyDescriptor(getPrototypeOf(trustedTypesFactory), 'defaultPolicy') || EMPTY_RECORD).get
-        : null;
 
     /** The parser input for `text`, or null when this page will not accept one. */
     function parserInput(text) {
@@ -3143,21 +3136,29 @@
     // --- F4: code responses ---
     //
     // A mock with response.mode 'code' runs the rule's code — the body of an
-    // async function of `request` — in this page, and serves what it returns
-    // through the same response builders as a static mock. It runs only
-    // while Settings allow it; otherwise, and whenever it cannot run, the
-    // request goes to the network with a note in the log.
+    // async function of `request` — and serves what it returns through the
+    // same response builders as a static mock. It runs only while Settings
+    // allow it; otherwise, and whenever it cannot run, the request goes to the
+    // network with a note in the log.
+    //
+    // SWS-4: the code no longer runs here. It used to be compiled in the page
+    // with the AsyncFunction constructor; it now runs as a user script in the
+    // USER_SCRIPT world (src/code-bridge.js, registered by the background
+    // through Chrome's User Scripts API), and this frame asks it for a run
+    // over the document. Nothing is compiled in the page.
 
     const CODE_OFF_NOTE = 'Code responses are turned off in Settings';
-    const CODE_CSP_NOTE = "Blocked by this page's Content-Security-Policy";
+    const CODE_UNAVAILABLE_NOTE = "Code responses need Chrome's \u201cAllow User Scripts\u201d for SpliceTap (chrome://extensions \u2192 SpliceTap \u2192 Details)";
+    const CODE_STALE_NOTE = 'This code response changed after the page loaded; reload the page to use it';
     const CODE_THREW_NOTE = 'Code response threw: ';
+    const CODE_INVALID_NOTE = CODE_THREW_NOTE + 'SyntaxError: the code does not parse; open the rule to fix it';
     const CODE_MESSAGE_MAX = 150;
     const ENVELOPE_KEYS = ['status', 'headers', 'body'];
 
-    // rule (a synced copy, replaced on every sync) -> its compiled function,
-    // or a {note} record when it cannot run.
-    const compiledCode = new NativeWeakMap();
-    let evalBlocked = false;
+    const CODE_PING_EVENT = '__splicetap_code_ping__';
+    const CODE_RUN_EVENT = '__splicetap_code_run__';
+    const CODE_RESULT_EVENT = '__splicetap_code_result__';
+    const CODE_RUN_TIMEOUT_MS = 30000;
 
     function noteRecord(note) {
         const record = objectCreate(null);
@@ -3175,54 +3176,51 @@
         return CODE_THREW_NOTE + slice(message, 0, CODE_MESSAGE_MAX);
     }
 
-    /**
-     * Can this page compile code at all? Probed with an empty function, so
-     * a refusal reports nothing of the rule: a CSP violation report and the
-     * page's securitypolicyviolation listeners get the source's first
-     * characters as `sample`. A Trusted Types default policy would be handed
-     * the source to approve, so a page with one is treated as refusing too.
-     * Both only ever tighten over a document's life, so a refusal is final.
-     */
-    function evalAllowed() {
-        if (evalBlocked) return false;
-        try {
-            if (ttDefaultPolicy && reflectApply(ttDefaultPolicy, trustedTypesFactory, []) !== null) {
-                evalBlocked = true;
-                return false;
-            }
-            reflectConstruct(AsyncFunction, []);
-            return true;
-        } catch (e) {
-            evalBlocked = true;
-            return false;
-        }
+    /** Is the bridge in this document? It cancels the ping, synchronously. */
+    function bridgePresent() {
+        const ping = new NativeCustomEvent(CODE_PING_EVENT, { __proto__: null, cancelable: true });
+        return reflectApply(eventDispatch, document, [ping]) === false;
+    }
+
+    // seq -> resolve, for runs the bridge has not answered yet.
+    const codeRuns = new NativeMap();
+    let codeSeq = 0;
+    document.addEventListener(CODE_RESULT_EVENT, (event) => {
+        const detail = eventDetail(event);
+        const seq = ownValue(detail, 'seq');
+        const resolve = reflectApply(mapGet, codeRuns, [seq]);
+        if (typeof resolve !== 'function') return;
+        reflectApply(mapDelete, codeRuns, [seq]);
+        resolve(toNullProto(detail));
+    }, true);
+
+    /** One run of the rule's code in the bridge: resolves the bridge's answer record. */
+    function bridgeRun(rule, key, request) {
+        return new Promise((resolve) => {
+            const seq = ++codeSeq;
+            const timer = setTimeout(() => {
+                reflectApply(mapDelete, codeRuns, [seq]);
+                resolve(noteRecord('Code response did not answer within 30 s'));
+            }, CODE_RUN_TIMEOUT_MS);
+            reflectApply(mapSet, codeRuns, [seq, (answer) => { clearTimeout(timer); resolve(answer); }]);
+            const ask = objectCreate(null);
+            ask.seq = seq;
+            ask.ruleId = rule && typeof rule.id === 'string' ? rule.id : '';
+            ask.key = key;
+            ask.request = request;
+            emit(CODE_RUN_EVENT, ask);
+        });
     }
 
     /**
-     * The rule's code as an async function of `request`, compiled once per
-     * synced rule — or a {note} record: code responses are off, the page's
-     * CSP forbids compiling, or the code does not parse.
-     *
-     * Strict mode, so the page cannot reach the function, or its source,
-     * through `caller`, `arguments.callee` or a stack trace's
-     * CallSite.getFunction().
+     * The rule's code as an async function of `request` that runs it in the
+     * bridge — or a {note} record: code responses are off, or the bridge is
+     * not in this page (the user has not allowed user scripts).
      */
-    function codeFunction(rule, code) {
+    function codeFunction(rule, key) {
         if (!tmState.settings || tmState.settings.allowCodeResponses !== true) return noteRecord(CODE_OFF_NOTE);
-        const cached = reflectApply(weakMapGet, compiledCode, [rule]);
-        if (cached) return cached;
-        let compiled;
-        if (!evalAllowed()) {
-            compiled = noteRecord(CODE_CSP_NOTE);
-        } else {
-            try {
-                compiled = reflectConstruct(AsyncFunction, ['request', '"use strict";' + code]);
-            } catch (error) {
-                compiled = noteRecord(error instanceof NativeEvalError ? CODE_CSP_NOTE : codeThrewNote(error));
-            }
-        }
-        reflectApply(weakMapSet, compiledCode, [rule, compiled]);
-        return compiled;
+        if (!bridgePresent()) return noteRecord(CODE_UNAVAILABLE_NOTE);
+        return (request) => bridgeRun(rule, key, request);
     }
 
     /** A request body as text for code: text, bytes (UTF-8), URLSearchParams or a Blob; else null. */
@@ -3337,7 +3335,12 @@
      */
     async function runCode(fn, request, rule) {
         try {
-            return codeResponse(await fn(request), rule);
+            const answer = await fn(request);
+            if (ownValue(answer, 'note') !== undefined) return answer;
+            if (ownValue(answer, 'missing') === true) return noteRecord(CODE_STALE_NOTE);
+            if (ownValue(answer, 'invalid') === true) return noteRecord(CODE_INVALID_NOTE);
+            if (ownValue(answer, 'ok') !== true) return noteRecord(CODE_THREW_NOTE + slice(`${ownValue(answer, 'error')}`, 0, CODE_MESSAGE_MAX));
+            return codeResponse(ownValue(answer, 'value'), rule);
         } catch (error) {
             return noteRecord(codeThrewNote(error));
         }
@@ -3621,7 +3624,7 @@
             let headerObj;
             let codeText = null;
             if (cfg.mode === 'code') {
-                const fn = codeFunction(rule, cfg.code);
+                const fn = codeFunction(rule, cfg.codeKey);
                 const produced = typeof fn === 'function'
                     ? await runCode(fn, codeRequest(url, method, collectRequestHeaders(resource, config, isRequestObj),
                         await fetchBodyTextForCode(resource, config, isRequestObj, method)), rule)
@@ -4292,7 +4295,7 @@
                 return;
             }
             if (cfg.mode === 'code') {
-                const fn = codeFunction(rule, cfg.code);
+                const fn = codeFunction(rule, cfg.codeKey);
                 if (typeof fn === 'function') {
                     runCodeFlow(rule, fn, requestBody);
                 } else {
@@ -5007,7 +5010,7 @@
                 // F4: off in Settings, or refused by the page's CSP, is
                 // known now — the native send() takes the request as is.
                 if (cfg.mode === 'code') {
-                    const fn = codeFunction(rule, cfg.code);
+                    const fn = codeFunction(rule, cfg.codeKey);
                     if (typeof fn !== 'function') {
                         log(`Code response not served for XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name}): ${fn.note}`);
                         logAtLoadend(rule, requestAbsUrl, requestMethod, { __proto__: null, startedAt: sendStart, note: fn.note });
@@ -5425,7 +5428,7 @@
             return;
         }
         if (cfg.mode === 'code') {
-            const fn = codeFunction(rule, cfg.code);
+            const fn = codeFunction(rule, cfg.codeKey);
             if (typeof fn !== 'function') {
                 logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${fn.note}` }));
                 facade.connect(absUrl);

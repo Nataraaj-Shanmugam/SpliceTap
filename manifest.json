@@ -6,7 +6,8 @@
   "permissions": [
     "storage",
     "contextMenus",
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequestWithHostAccess",
+    "userScripts"
   ],
   "optional_permissions": [
     "webRequest"

@@ -22,11 +22,17 @@ const path = require('path');
 
 const { createMockXHRClass, ProgressEventShim } = require('./mock-xhr');
 const { createRuleOracle, frameHost } = require('../../src/rule-oracle.js');
+const codeBridge = require('../../src/code-bridge.js');
+const { loadEsmModule } = require('./load-esm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const INJECTED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'content', 'injected.js'), 'utf8');
 
 const BOOTSTRAP_EVENT = '__splicetap_bootstrap__';
+
+// SWS-4: code responses run in a user script the background registers
+// (service_worker/code-responses.js). Its entry builders are loaded as shipped.
+const codeResponses = loadEsmModule(path.join(REPO_ROOT, 'service_worker', 'code-responses.js'));
 
 class StubDOMParser {
     parseFromString() { return {}; }
@@ -83,7 +89,10 @@ function createInterceptor(options = {}) {
             body: '{"origin":true}'
         }),
         withGlobals = true,
-        bootstrap = true
+        bootstrap = true,
+        // SWS-4: the user-script bridge is in the page, as when the user has
+        // allowed user scripts for SpliceTap. false: as when they have not.
+        userScripts = true
     } = options;
 
     const doc = createDocumentTarget();
@@ -163,6 +172,30 @@ function createInterceptor(options = {}) {
         doc.dispatchEvent(new CustomEvent(BOOTSTRAP_EVENT, { detail: { nonce } }));
     }
 
+    // SWS-4: the USER_SCRIPT world. The bridge is installed once per document;
+    // each sync stands in for a registration (or userScripts.execute into an
+    // open tab): every entry the background would register is run as its own
+    // script, so one that does not parse leaves the others defined, as in
+    // Chrome. A value handed back crosses worlds as a structured clone.
+    const userScriptWorld = userScripts
+        ? { __spliceTapCodeBridge: codeBridge.install(doc, (v) => (v === undefined ? undefined : structuredClone(v))) }
+        : null;
+    function register(rules, settings, active) {
+        if (!userScriptWorld || active === false || !settings || settings.allowCodeResponses !== true) return;
+        const wanted = codeResponses.codeRules(rules);
+        if (wanted.length === 0) return;
+        const entries = [codeResponses.expectEntry(wanted)].concat(wanted.map((rule) => codeResponses.codeEntry(rule)));
+        for (const entry of entries) {
+            let script;
+            try {
+                script = new Function('globalThis', entry);
+            } catch (e) {
+                continue; // a syntax error: Chrome skips this script, not the others
+            }
+            script(userScriptWorld);
+        }
+    }
+
     /**
      * Push state the way content.js does, over the nonced channel: the rules
      * go to the relay's oracle, the interceptor gets the summary.
@@ -170,6 +203,7 @@ function createInterceptor(options = {}) {
     function syncState(state) {
         const { rules = [], ...rest } = state || {};
         const summary = oracle.setRules(structuredClone(rules));
+        register(rules, rest.settings, rest.active);
         doc.dispatchEvent(new CustomEvent(channels.sync, {
             detail: structuredClone({ active: true, settings: {}, ...rest, ...summary })
         }));

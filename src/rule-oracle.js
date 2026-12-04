@@ -43,6 +43,27 @@
         }
     }
 
+    /** FNV-1a, 32-bit, as 8 hex digits. Must match src/code-bridge.js and service_worker/code-responses.js. */
+    function codeKey(text) {
+        let hash = 0x811c9dc5;
+        const str = String(text);
+        for (let i = 0; i < str.length; i++) {
+            hash ^= str.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        return ('0000000' + hash.toString(16)).slice(-8);
+    }
+
+    /**
+     * SWS-4: a code response's code runs in the user-script bridge, never in
+     * the page, so the page side gets a key that names it instead of the code.
+     */
+    function forPage(rule) {
+        if (!rule || !rule.response || rule.response.mode !== 'code') return rule;
+        const response = Object.assign({}, rule.response, { code: '', codeKey: codeKey(rule.response.code || '') });
+        return Object.assign({}, rule, { response });
+    }
+
     function hasConditions(match) {
         return !!match && typeof match === 'object' && (
             (match.headers && typeof match.headers === 'object' && Object.keys(match.headers).length > 0) ||
@@ -166,13 +187,13 @@
             if (query.kind === 'ahead') return conditionalAhead(query);
             const find = query.kind === 'requestBody' ? matcher.findMatchingRequestBodyRule : matcher.findMatchingRule;
             if (typeof find !== 'function') return null;
-            return find(rules, record(query, query.counted === true)) || null;
+            return forPage(find(rules, record(query, query.counted === true)) || null);
         }
 
         return { setRules, summary, answer, rules: () => rules };
     }
 
-    const api = { createRuleOracle, frameHost, INTERCEPTOR_RULE_TYPES, isInterceptorRule };
+    const api = { createRuleOracle, frameHost, codeKey, INTERCEPTOR_RULE_TYPES, isInterceptorRule };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

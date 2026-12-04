@@ -90,5 +90,8 @@ describe('scripts/package-extension.js', () => {
         expect(refs.length).toBeGreaterThan(0);
         for (const file of ['options/embed.html', ...refs]) expect(names).toContain(file);
         for (const bundle of ['content/main-world.bundle.js', 'content/relay.bundle.js']) expect(names).toContain(bundle);
+        // SWS-4: registered with chrome.userScripts by path, not by the manifest.
+        expect(names).toContain('src/code-bridge.js');
+        expect(names).toContain('service_worker/code-responses.js');
     });
 });

@@ -155,6 +155,32 @@ function startServer() {
     });
 }
 
+/**
+ * SWS-4: turn on "Allow User Scripts" for the extension, as the user does on
+ * its chrome://extensions details page (Chrome 138+), or Developer mode,
+ * which gated the API before that.
+ */
+async function allowUserScripts(browser, extensionId) {
+    const page = await browser.newPage();
+    try {
+        await page.goto(`chrome://extensions/?id=${extensionId}`, { waitUntil: 'load' });
+        const outcome = await page.evaluate(async (id) => {
+            const dp = chrome.developerPrivate;
+            const info = await dp.getExtensionInfo(id);
+            if (info && info.userScriptsAccess) {
+                await dp.updateExtensionConfiguration({ extensionId: id, userScriptsAccess: true });
+                return (await dp.getExtensionInfo(id)).userScriptsAccess.isActive ? 'toggle' : 'toggle-failed';
+            }
+            await dp.updateProfileConfiguration({ inDeveloperMode: true });
+            return 'developer-mode';
+        }, extensionId);
+        if (/failed/.test(outcome)) throw new Error(`could not allow user scripts (${outcome})`);
+        return outcome;
+    } finally {
+        await page.close();
+    }
+}
+
 async function launch(options = {}) {
     const extensionPath = options.extensionPath || EXTENSION_PATH;
     const { server, requests, baseUrl } = await startServer();
@@ -202,6 +228,11 @@ async function launch(options = {}) {
     // that installing the extension did not open a page on its own.
     await new Promise((r) => setTimeout(r, 500));
     const initialPages = (await browser.pages()).map((p) => p.url());
+
+    // SWS-4: code responses run through chrome.userScripts, which Chrome opens
+    // only once the user allows user scripts for the extension. A test of the
+    // state before that launches with userScripts:false.
+    if (options.userScripts !== false) await allowUserScripts(browser, extensionId);
 
     // Control page: a real extension page, used as the sender for background
     // messages. popup.html is the natural choice — it is the surface that
@@ -402,4 +433,4 @@ async function waitFor(fn, { timeout = 5000, interval = 100, label = 'condition'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { launch, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };
+module.exports = { launch, allowUserScripts, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };

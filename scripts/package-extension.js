@@ -270,6 +270,17 @@ function buildAllowlist(manifest) {
         const swPath = manifest.background.service_worker;
         addFile(files, swPath);
         collectJsImports(files, swPath, new Set());
+        // SWS-4: files the worker hands to Chrome by path at run time (the
+        // user-script bridge, registered with chrome.userScripts) are named
+        // only as strings; ship each one that exists.
+        for (const f of [...files]) {
+            if (!f.startsWith('service_worker/') || !f.endsWith('.js')) continue;
+            const literal = /['"]((?:src|content|options|popup|devtools)\/[\w./-]+\.js)['"]/g;
+            let m;
+            while ((m = literal.exec(readText(f))) !== null) {
+                if (fs.existsSync(path.join(ROOT, m[1]))) addFile(files, m[1]);
+            }
+        }
     }
 
     for (const script of manifest.content_scripts || []) {

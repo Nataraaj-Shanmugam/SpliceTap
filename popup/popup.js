@@ -328,6 +328,7 @@ class SpliceTapPopup {
         this.addListener('observeNetworkRules', 'change', (e) => this.onObserveToggle(e.target));
         // F4
         this.addListener('allowCodeResponses', 'change', (e) => this.onCodeResponsesToggle(e.target));
+        this.addListener('openExtensionDetails', 'click', () => this.openExtensionDetails()); // SWS-4
         this.addListener('chaosModeEnabled', 'change', (e) => {
             if (!this.settings.chaosMode) this.settings.chaosMode = {};
             this.settings.chaosMode.enabled = e.target.checked;
@@ -2632,8 +2633,38 @@ class SpliceTapPopup {
 
     /** The one-line warning shows exactly while code responses are allowed. */
     updateCodeWarning() {
+        const on = !!(this.settings && this.settings.allowCodeResponses);
         const warning = document.getElementById('codeWarn');
-        if (warning) warning.hidden = !(this.settings && this.settings.allowCodeResponses);
+        if (warning) warning.hidden = !on;
+        this.updateUserScriptsNote(on);
+    }
+
+    /**
+     * SWS-4: code responses run as a user script, which Chrome allows only
+     * once the user turns on "Allow User Scripts" for SpliceTap. While code
+     * responses are on and that is still off, say so, with the way there.
+     */
+    async updateUserScriptsNote(on) {
+        const note = document.getElementById('codeUserScripts');
+        if (!note) return;
+        const seq = (this._userScriptsSeq = (this._userScriptsSeq || 0) + 1);
+        if (!on) {
+            note.hidden = true;
+            return;
+        }
+        let available = true;
+        try {
+            const status = await chrome.runtime.sendMessage({ type: 'getCodeResponsesStatus' });
+            available = !(status && status.success && status.available === false);
+        } catch (error) {
+            available = true; // unknown: say nothing rather than something wrong
+        }
+        if (seq !== this._userScriptsSeq) return;
+        note.hidden = available;
+    }
+
+    openExtensionDetails() {
+        chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
     }
 
     async onCodeResponsesToggle(input) {
