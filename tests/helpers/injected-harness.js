@@ -121,10 +121,10 @@ function createInterceptor(options = {}) {
 
     if (withGlobals) {
         // The UMD modules register on globalThis under node; injected.js reads
-        // them off `window`, exactly as it does in the MAIN world where the
-        // manifest loads them first.
+        // them off `window`, exactly as it does in the MAIN world, where
+        // content/main-world.bundle.js runs them first. The matcher is not
+        // among them (REL-7): only the relay below has it.
         win.SpliceTapPlaceholders = require(path.join(REPO_ROOT, 'src', 'placeholders.js'));
-        win.SpliceTapMatcher = require(path.join(REPO_ROOT, 'src', 'matcher.js'));
         win.SpliceTapPatch = require(path.join(REPO_ROOT, 'src', 'patch.js'));
     }
 

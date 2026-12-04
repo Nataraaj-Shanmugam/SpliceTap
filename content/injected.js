@@ -4,13 +4,13 @@
  * This script runs in the MAIN world (same context as the page).
  * It monkey-patches window.fetch and XMLHttpRequest to intercept requests.
  *
- * Matching / placeholder / patch logic lives in the shared UMD modules
+ * Placeholder and patch logic lives in the shared UMD modules
  * (src/placeholders.js -> window.SpliceTapPlaceholders,
- *  src/matcher.js      -> window.SpliceTapMatcher,
- *  src/patch.js        -> window.SpliceTapPatch), which must be loaded
- * BEFORE this script (see manifest content_scripts order, G3). This file
- * no longer contains any local copy of that logic. It takes those three
- * globals into its closure on load and deletes them (PER-2).
+ *  src/patch.js        -> window.SpliceTapPatch), which come before this
+ * file in content/main-world.bundle.js (scripts/build-bundles.js). It takes
+ * those globals into its closure on load and deletes them (PER-2). Rule
+ * matching is not done here at all: the relay answers (SWS-1), so this
+ * world does not load src/matcher.js (REL-7).
  *
  * State transport note (P-13 / S-4 / C-5 / Q-14): state sync from
  * content/content.js (ISOLATED world) arrives via a namespaced CustomEvent
@@ -26,16 +26,14 @@
     // the whole rule set, mock bodies included, on its next fetch. This runs
     // at document_start, before any page script, and before the double-
     // injection guard so a second load's globals are removed as well.
-    const sharedMatcher = window.SpliceTapMatcher;
     const sharedPlaceholders = window.SpliceTapPlaceholders;
     const sharedPatch = window.SpliceTapPatch;
-    try { delete window.SpliceTapMatcher; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPlaceholders; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPatch; } catch (e) { /* non-configurable: leave it */ }
 
-    // SWS-1: rule matching happens in the relay (src/rule-oracle.js, ISOLATED
-    // world); this realm keeps only the ReDoS probe, for a matched redirect.
-    const isCatastrophicRegex = sharedMatcher && sharedMatcher.isCatastrophicRegex;
+    // SWS-1 / REL-7: rule matching happens in the relay (src/rule-oracle.js,
+    // ISOLATED world), and so does the ReDoS check: an answered rule with a
+    // /regex/ pattern carries `regexSafe`. This world has no matcher.
     const processDynamicResponse = sharedPlaceholders && sharedPlaceholders.processDynamicResponse;
     const jsonMergePatch = sharedPatch && sharedPatch.jsonMergePatch;
     const isPatchApplicable = sharedPatch && sharedPatch.isPatchApplicable;
@@ -63,7 +61,7 @@
     const mapGet = Map.prototype.get;
     const mapSet = Map.prototype.set;
     const mapDelete = Map.prototype.delete;
-    const NativeWeakMap = WeakMap; // SWS-6
+    const NativeWeakMap = WeakMap;
     const weakMapGet = WeakMap.prototype.get;
     const weakMapSet = WeakMap.prototype.set;
 
@@ -450,13 +448,12 @@
     // once and leave fetch/XHR unpatched rather than throwing.
     const spliceTapGlobalsReady = !!(
         typeof processDynamicResponse === 'function' &&
-        typeof isCatastrophicRegex === 'function' &&
         typeof jsonMergePatch === 'function'
     );
 
     if (!spliceTapGlobalsReady) {
         console.error(
-            '[SpliceTap] Required globals (SpliceTapPlaceholders / SpliceTapMatcher / SpliceTapPatch) were not found. ' +
+            '[SpliceTap] Required globals (SpliceTapPlaceholders / SpliceTapPatch) were not found. ' +
             'fetch/XHR interception is disabled for this page load.'
         );
     }
@@ -908,6 +905,7 @@
     // `sourceUrl` is the absolute request URL and `rawUrl` the URL as the page
     // wrote it (PER-8): the regex is tried against the absolute form first,
     // then the raw one, mirroring how the rule was matched.
+    const REDIRECT_REGEX_URL_MAX = 8192; // src/matcher.js's MAX_REGEX_URL_LENGTH
     function computeRedirectUrl(sourceUrl, rule, rawUrl) {
         const destination = (rule.redirect && rule.redirect.destination) || sourceUrl; // Q-5: missing rule.redirect
         const pattern = rule.match && rule.match.url;
@@ -916,9 +914,10 @@
             try {
                 // SEC-1: this compiled the raw body directly, bypassing the
                 // matcher's ReDoS guard entirely — so a pattern the matcher
-                // refused to run could still hang the page here. Reuse the same
-                // check rather than trusting that matchUrl already vetted it.
-                if (isCatastrophicRegex && isCatastrophicRegex(regexBody)) {
+                // refused to run could still hang the page here. REL-7: the
+                // relay ran the matcher's check and says so (`regexSafe`);
+                // anything else keeps the plain destination.
+                if (rule.regexSafe !== true) {
                     return destination;
                 }
                 // PER-9: the destination replaces the whole URL, with $1..$9
@@ -929,8 +928,10 @@
                 // substitution is a loop, not String.replace (which looks up
                 // the page-replaceable RegExp.prototype[Symbol.replace]).
                 const regex = new NativeRegExp(regexBody, 'i');
-                const match = reflectApply(regexpExec, regex, [sourceUrl]) ||
-                    (rawUrl !== undefined && rawUrl !== sourceUrl ? reflectApply(regexpExec, regex, [rawUrl]) : null);
+                // SWS-7: not on a URL past the matcher's length cap.
+                const tryUrl = (u) => (typeof u === 'string' && u.length <= REDIRECT_REGEX_URL_MAX ? reflectApply(regexpExec, regex, [u]) : null);
+                const match = tryUrl(sourceUrl) ||
+                    (rawUrl !== undefined && rawUrl !== sourceUrl ? tryUrl(rawUrl) : null);
                 if (!match) return destination;
                 const text = String(destination);
                 let out = '';

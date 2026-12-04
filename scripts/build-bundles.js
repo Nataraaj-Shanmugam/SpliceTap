@@ -2,11 +2,12 @@
  * Build the two content-script bundles the manifest loads (SWS-1, REL-13).
  *
  * Why bundles: Chrome injects a given script file into a frame once, however
- * many content_scripts entries list it. The relay (ISOLATED world) needs the
- * matcher to answer the interceptor's queries (src/rule-oracle.js), and the
- * interceptor (MAIN world) needs it too; listed in both entries, src/matcher.js
- * ran only in the first world. Each world therefore gets one file of its own,
- * which is also one file per frame instead of four (REL-13).
+ * many content_scripts entries list it, so a module two worlds need cannot be
+ * listed in both. Each world therefore gets one file of its own, which is
+ * also one file per frame instead of four (REL-13). Only the relay (ISOLATED
+ * world) loads the matcher: it answers the interceptor's queries
+ * (src/rule-oracle.js), ReDoS verdict included, so the MAIN world — loaded
+ * into every frame of every page — does without it (REL-7).
  *
  * The bundles are plain concatenations of the unmodified sources — no
  * transpiling, no minifying — so the packaged code stays byte-for-byte
@@ -28,7 +29,7 @@ const BUNDLES = [
     {
         out: 'content/main-world.bundle.js',
         world: 'MAIN',
-        sources: ['src/placeholders.js', 'src/matcher.js', 'src/patch.js', 'content/injected.js']
+        sources: ['src/placeholders.js', 'src/patch.js', 'content/injected.js']
     },
     {
         out: 'content/relay.bundle.js',

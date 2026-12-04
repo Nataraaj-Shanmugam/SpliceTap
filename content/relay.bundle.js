@@ -1497,7 +1497,10 @@
         function setRules(list) {
             const next = Array.isArray(list) ? list.filter(isInterceptorRule) : [];
             const nextKey = ruleSetKey(next);
-            if (nextKey !== key) callCounts = Object.create(null);
+            if (nextKey !== key) {
+                callCounts = Object.create(null);
+                regexVerdicts = new Map();
+            }
             rules = next;
             key = nextKey;
             return summary();
@@ -1574,7 +1577,30 @@
             if (query.kind === 'ahead') return conditionalAhead(query);
             const find = query.kind === 'requestBody' ? matcher.findMatchingRequestBodyRule : matcher.findMatchingRule;
             if (typeof find !== 'function') return null;
-            return forPage(find(rules, record(query, query.counted === true)) || null);
+            return forPage(withRegexVerdict(find(rules, record(query, query.counted === true)) || null));
+        }
+
+        // REL-7: the page world does not load the matcher. A redirect whose
+        // pattern is a /regex/ reuses that regex for $1..$9 there, so the
+        // answer says whether the matcher's ReDoS check passed it
+        // (`regexSafe`); the page side substitutes only when it did. One
+        // verdict per pattern, until the rule set changes.
+        let regexVerdicts = new Map();
+        function withRegexVerdict(rule) {
+            const pattern = rule && rule.match && rule.match.url;
+            if (typeof pattern !== 'string' || pattern.length < 2 || pattern[0] !== '/' || pattern[pattern.length - 1] !== '/') {
+                return rule;
+            }
+            let safe = regexVerdicts.get(pattern);
+            if (safe === undefined) {
+                try {
+                    safe = typeof matcher.isCatastrophicRegex === 'function' && !matcher.isCatastrophicRegex(pattern.slice(1, -1));
+                } catch (e) {
+                    safe = false;
+                }
+                regexVerdicts.set(pattern, safe);
+            }
+            return Object.assign({}, rule, { regexSafe: safe });
         }
 
         return { setRules, summary, answer, rules: () => rules };
