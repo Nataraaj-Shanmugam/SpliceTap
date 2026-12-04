@@ -947,9 +947,9 @@ Timings were measured while other lanes were running Chrome; they are medians an
 | ESLint | clean |
 | Manifest validator | passes (v0.1.0) |
 | Content-script bundles | up to date (`node scripts/build-bundles.js --check`) |
-| e2e, Chrome for Testing 158 | 795 pass · 0 fail · 1 skip of 796, 36 suites, 569 s |
-| e2e, Chrome for Testing 148 (Puppeteer's pinned) | {{E2E148}} |
-| e2e, Chrome for Testing 120 (the manifest's minimum) | {{E2E120}} |
+| e2e, Chrome for Testing 158 (headless) | 795 pass · 0 fail · 1 skip of 796, 36 suites, 582 s |
+| e2e, Chrome for Testing 148 (headless, Puppeteer's pinned) | 795 pass · 0 fail · 1 skip of 796, 36 suites, 577 s |
+| e2e, Chrome for Testing 120 (headful under Xvfb, the manifest's minimum) | 795 pass · 0 fail · 1 skip of 796, 36 suites, 597 s |
 
 The skipped test is skipped by design: `tests/e2e/feat-editor.e2e.test.js` captures the save message at the page boundary on the options page only, because the overlay's isolated world cannot be observed that way.
 
