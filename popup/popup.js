@@ -2510,23 +2510,18 @@ class SpliceTapPopup {
     // ── REL-8: version, diagnostics, bug report ────────────────────────────
 
     /**
-     * The build id is read, never made up: build.json's `sha` if the build
-     * ships one, else the manifest's version_name. Without either, only the
-     * version is shown.
+     * The build id is read, never made up: the manifest's version_name when
+     * it says more than the version. Without one, only the version is shown.
      */
     async loadBuildInfo() {
         if (this._buildInfo) return this._buildInfo;
         const manifest = chrome.runtime.getManifest();
-        let buildJson = null;
-        try {
-            const response = await fetch(chrome.runtime.getURL('build.json'));
-            if (response.ok) buildJson = await response.json();
-        } catch (error) {
-            buildJson = null; // no build.json in this build: not an error
-        }
+        // build.json is deliberately not fetched: a build without it would
+        // log a failed request in every popup. A build that stamps a commit id
+        // into the manifest's version_name shows it, shortened.
         this._buildInfo = {
             version: manifest.version,
-            build: this.helpers.buildLabel(manifest, buildJson)
+            build: this.helpers.buildLabel(manifest, null)
         };
         return this._buildInfo;
     }
