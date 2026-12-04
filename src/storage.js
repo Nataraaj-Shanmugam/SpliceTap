@@ -5,7 +5,7 @@
  */
 
 // PER-65: fields that change without the rule being edited.
-const HISTORY_IGNORED_FIELDS = ['hitCount', 'testStatus', 'lastModified', 'created', 'enabled', 'dnrRuleId'];
+const HISTORY_IGNORED_FIELDS = ['hitCount', 'testStatus', 'lastModified', 'contentModified', 'created', 'enabled', 'dnrRuleId'];
 
 /**
  * Structural equality for JSON-shaped values: key order ignored, a key
@@ -329,7 +329,7 @@ export class SpliceTapStorage {
                     } else if (deleteRules) {
                         deletedRuleIds.push(rule.id);
                     } else {
-                        const ungrouped = { ...rule, lastModified: new Date().toISOString() };
+                        const ungrouped = { ...rule, contentModified: this._contentTime(rule), lastModified: new Date().toISOString() };
                         delete ungrouped.groupId;
                         rules.push(ungrouped);
                     }
@@ -360,6 +360,7 @@ export class SpliceTapStorage {
                 if (!rule) return { success: false, error: 'Rule not found' };
                 if (groupId === null) delete rule.groupId;
                 else rule.groupId = groupId;
+                rule.contentModified = this._contentTime(rule); // BUG-11: a move is not a content edit
                 rule.lastModified = new Date().toISOString();
                 const result = await this.saveRules(rules);
                 return result.success ? { success: true, rule } : result;
@@ -522,6 +523,22 @@ export class SpliceTapStorage {
     }
 
     /**
+     * BUG-11: when a rule's content was last saved. `lastModified` also moves
+     * on an on/off switch or group move, so a version's "saved at" took that
+     * time instead. A rule stored before contentModified existed falls back to
+     * lastModified, then created; callers that do not edit content write the
+     * result back so the time stops following lastModified from then on.
+     */
+    _contentTime(rule) {
+        return (rule && (rule.contentModified || rule.lastModified || rule.created)) || new Date().toISOString();
+    }
+
+    /** BUG-11: the contentModified for `next` replacing `previous`: now if its content changed, else the old time. */
+    _contentTimeFor(previous, next) {
+        return this._isHistoryChange(previous, next) ? new Date().toISOString() : this._contentTime(previous);
+    }
+
+    /**
      * PER-65: does `next` change what `previous` does? Runtime-only fields
      * (hit count, test status, timestamps, the DNR id) never count, and
      * neither does `enabled` — an on/off switch alone is not an edit.
@@ -587,12 +604,14 @@ export class SpliceTapStorage {
 
     /**
      * Push the copy a write is replacing, newest first. savedAt is when that
-     * copy was saved (its lastModified), kept unique within the rule's list
+     * copy's content was saved (BUG-11: contentModified, which an on/off
+     * switch or group move does not touch; lastModified, then created, for a
+     * rule stored before it existed), kept unique within the rule's list
      * since it is how restoreRuleVersion names a version.
      */
     _pushVersion(history, previous, now) {
         const list = history[previous.id] || [];
-        let at = Date.parse(previous.lastModified || previous.created || '');
+        let at = Date.parse(previous.contentModified || previous.lastModified || previous.created || '');
         if (!Number.isFinite(at)) at = now;
         while (list.some((v) => v.savedAt === new Date(at).toISOString())) at += 1;
         const rule = { ...previous };
@@ -697,7 +716,9 @@ export class SpliceTapStorage {
                         // `editingRule.created ||` fallback); the invariant
                         // belongs here, once, where the previous value is known.
                         created: rules[existingIndex].created || rule.created,
-                        lastModified: new Date().toISOString()
+                        lastModified: new Date().toISOString(),
+                        // BUG-11: when the content was last saved
+                        contentModified: this._contentTimeFor(rules[existingIndex], rule)
                     };
                 } else {
                     rules.push({
@@ -707,7 +728,8 @@ export class SpliceTapStorage {
                         // which is an insert here — stamping "now" over it
                         // silently reset the rule's history on every undo.
                         created: rule.created || new Date().toISOString(),
-                        lastModified: new Date().toISOString()
+                        lastModified: new Date().toISOString(),
+                        contentModified: new Date().toISOString() // BUG-11
                     });
                 }
 
@@ -747,6 +769,7 @@ export class SpliceTapStorage {
                 }
 
                 rule.enabled = enabled;
+                rule.contentModified = this._contentTime(rule); // BUG-11: a switch is not a content edit
                 rule.lastModified = new Date().toISOString();
 
                 return await this.saveRules(rules);

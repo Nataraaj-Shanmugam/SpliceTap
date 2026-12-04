@@ -322,6 +322,8 @@ class SpliceTapPopup {
             this.applyTheme();
             this.saveSettings();
         });
+        // REL-8
+        this.addListener('copyDiagBtn', 'click', () => this.copyDiagnostics());
         this.addListener('debugMode', 'change', (e) => {
             this.settings.debugMode = e.target.checked;
             this.saveSettings();
@@ -2505,6 +2507,73 @@ class SpliceTapPopup {
         this.updateCodeWarning();
 
         this.refreshObserveToggle();
+        this.renderAbout();
+    }
+
+    // ── REL-8: version, diagnostics, bug report ────────────────────────────
+
+    /**
+     * The build id is read, never made up: the manifest's version_name when
+     * it says more than the version. Without one, only the version is shown.
+     */
+    async loadBuildInfo() {
+        if (this._buildInfo) return this._buildInfo;
+        const manifest = chrome.runtime.getManifest();
+        // build.json is deliberately not fetched: a build without it would
+        // log a failed request in every popup. A build that stamps a commit id
+        // into the manifest's version_name shows it, shortened.
+        this._buildInfo = {
+            version: manifest.version,
+            build: this.helpers.buildLabel(manifest, null)
+        };
+        return this._buildInfo;
+    }
+
+    async renderAbout() {
+        const versionEl = document.getElementById('aboutVersion');
+        if (!versionEl) return;
+        const info = await this.loadBuildInfo();
+        versionEl.textContent = this.helpers.versionText(info.version, info.build);
+        const link = document.getElementById('reportBugLink');
+        if (link) link.href = this.helpers.bugReportUrl({ ...info, userAgent: window.navigator.userAgent });
+    }
+
+    /** Copy redacted diagnostics (counts and switches only) to the clipboard. */
+    async copyDiagnostics() {
+        const info = await this.loadBuildInfo();
+        const text = JSON.stringify(this.helpers.buildDiagnostics({
+            ...info,
+            userAgent: window.navigator.userAgent,
+            rules: this.rules,
+            groups: this.groups,
+            settings: this.settings,
+            active: this.isActive
+        }), null, 2);
+        try {
+            await window.navigator.clipboard.writeText(text);
+            this.announce('Diagnostics copied to the clipboard');
+            this.showNotification('Diagnostics copied');
+        } catch (error) {
+            // The clipboard API can refuse (no focus, policy): select-and-copy fallback.
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.setAttribute('aria-hidden', 'true');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            area.remove();
+            const button = document.getElementById('copyDiagBtn');
+            if (button) button.focus();
+            if (ok) {
+                this.announce('Diagnostics copied to the clipboard');
+                this.showNotification('Diagnostics copied');
+            } else {
+                this.showError('Could not copy diagnostics');
+            }
+        }
     }
 
     // ── F2: header, query-param and all-request rules in the log ───────────
@@ -3059,7 +3128,7 @@ class SpliceTapPopup {
      * counters). Two rules with the same fingerprint are exact duplicates.
      */
     ruleSignature(rule) {
-        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
+        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'contentModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
         const canon = (value) => {
             if (Array.isArray(value)) return value.map(canon);
             if (value && typeof value === 'object') {

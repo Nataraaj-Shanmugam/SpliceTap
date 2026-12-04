@@ -1241,6 +1241,7 @@ class SpliceTapBackground {
         delete rule.hitCount;
         delete rule.testStatus;
         delete rule.lastModified;
+        delete rule.contentModified;
         const current = this._ruleById(request.ruleId);
         if (current) {
             rule.enabled = current.enabled;
@@ -1549,7 +1550,15 @@ class SpliceTapBackground {
 
         const stored = this.rules || [];
         const ownIndex = typeof rule.id === 'string' ? stored.findIndex((r) => r && r.id === rule.id) : -1;
-        const earlier = ownIndex === -1 ? stored : stored.slice(0, ownIndex);
+        // BUG-7: in the page's first-match, an earlier rule wins. In Chrome's
+        // network layer the winner is the one with the higher DNR priority
+        // (an all-request block/redirect is 100000 - its list index, a query
+        // rule is 1), then the action type (dnrBeats), so a later query rule
+        // can lose to a block placed anywhere, and a block always beats a
+        // query rule. The candidates are then every other rule, not just the
+        // earlier ones; the rule's own place is its stored one, or last.
+        const ownPosition = ownIndex === -1 ? stored.length : ownIndex;
+        const earlier = family === 'network' ? stored : (ownIndex === -1 ? stored : stored.slice(0, ownIndex));
         const shadowedBy = [];
         // Chrome applies every matching modifyHeaders rule on top of whatever
         // else wins, so a headers rule neither hides nor is hidden by another
@@ -1557,10 +1566,12 @@ class SpliceTapBackground {
         // the popup. Query transforms and all-request block/redirect do
         // compete — only one of those actions applies to a request.
         const combines = (r) => r && r.type === 'headers';
-        for (const other of earlier) {
+        for (let otherIndex = 0; otherIndex < earlier.length; otherIndex++) {
+            const other = earlier[otherIndex];
             // B3-GROUPS: only a rule in force can win a request.
             if (!family || !other || !this._isEffective(other) || other.id === rule.id || familyFor(other, resourceType) !== family) continue;
             if (family === 'network' && (combines(rule) || combines(other))) continue;
+            if (family === 'network' && !dnrBeats(other, otherIndex, rule, ownPosition)) continue;
             let hit = false;
             try {
                 hit = !!explainRule(other, req, forms).matches;
@@ -2254,6 +2265,47 @@ function networkUrlForm(url, pattern) {
 }
 
 // ---- B2-F10: explainMatch -----------------------------------------------------
+
+// BUG-7: Chrome's order among declarativeNetRequest actions at EQUAL priority.
+// Only block, redirect and modifyHeaders are generated (dnr.js), but the whole
+// documented order is kept so a new action type slots in correctly.
+const DNR_ACTION_RANK = {
+    allow: 0, allowAllRequests: 1, block: 2, upgradeScheme: 3, redirect: 4, modifyHeaders: 5
+};
+
+/**
+ * BUG-7: the priority and action type Chrome would hold for `rule` at list
+ * position `index`, built by the same ruleToDnr the sync uses (a not-yet-saved
+ * rule has no dnrRuleId, so a stand-in id is given just to compile it). null
+ * when the rule compiles to nothing.
+ */
+function dnrStanding(rule, index) {
+    let compiled = null;
+    try {
+        compiled = ruleToDnr({ ...rule, dnrRuleId: rule.dnrRuleId || 1 }, index);
+    } catch (error) {
+        compiled = null;
+    }
+    if (!compiled || !compiled.action) return null;
+    const rank = DNR_ACTION_RANK[compiled.action.type];
+    return { priority: compiled.priority, rank: rank === undefined ? Number.MAX_SAFE_INTEGER : rank };
+}
+
+/**
+ * BUG-7: would Chrome pick `a` (at list index `ai`) over `b` (at `bi`) for a
+ * request both match? Higher priority wins; at equal priority the action type
+ * (DNR_ACTION_RANK); at equal action type Chrome does not say, so the earlier
+ * list position is taken. A rule that compiles to nothing is judged by list
+ * order alone.
+ */
+function dnrBeats(a, ai, b, bi) {
+    const x = dnrStanding(a, ai);
+    const y = dnrStanding(b, bi);
+    if (!x || !y) return ai < bi;
+    if (x.priority !== y.priority) return x.priority > y.priority;
+    if (x.rank !== y.rank) return x.rank < y.rank;
+    return ai < bi;
+}
 
 const PAGE_FAMILY_TYPES = new Set(['mock', 'block', 'delay', 'redirect']);
 

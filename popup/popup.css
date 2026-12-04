@@ -694,6 +694,13 @@ body.theme-light .set-note.is-warn {
   background: var(--bg-card-hover);
 }
 
+/* REL-8: "Report a bug" is a link that looks like the buttons beside it. */
+a.mini-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .mini-btn:focus-visible {
   outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
@@ -2300,6 +2307,15 @@ body.theme-light .group-off-chip {
   .rule-panel-select,
   .group-form input[type="text"] {
     border-color: CanvasText;
+  }
+
+  /* REL-8: the support buttons keep an edge and a visible focus ring. */
+  .mini-btn {
+    border-color: ButtonText;
+  }
+
+  .mini-btn:focus-visible {
+    outline-color: Highlight;
   }
 
   .group-filter select:focus-visible,
