@@ -8,7 +8,7 @@
 
 No proxy. No backend changes. No build step.
 
-[![Version](https://img.shields.io/badge/version-0.0.1-1e63f5?style=flat-square)](https://github.com/Nataraaj-Shanmugam/SpliceTap/releases)
+[![Version](https://img.shields.io/badge/version-0.0.1-1e63f5?style=flat-square)](#installation)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-0bbcd4?style=flat-square)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Tests](https://img.shields.io/badge/tests-2107%20unit%20%C2%B7%20779%20headless-22c55e?style=flat-square)](#contributing)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
@@ -145,7 +145,7 @@ The first enabled matching request-body rule applies; then the usual first match
   - `match.payload` — `{ path, operator: 'equals' | 'contains', value }` against the JSON request body (in-page rules only).
   - `match.callFilter` — `{ mode: 'first' | 'after' | 'every', n }`: apply only to the first n matching calls, only after the first n, or to every nth. Counted per rule per page load (reset on reload or any rule change); a call that doesn't qualify falls through to later rules — "fail once, then succeed" is a 500 mock with `first: 1`. In-page rules only.
 - **Try a URL** in the editor checks a URL against the rule you are editing, condition by condition, and warns when an earlier rule would take precedence.
-- **What they reach**: `mock`, `block`, `delay` and `redirect` act on requests the page makes with `fetch` or `XMLHttpRequest`. They do not reach scripts, stylesheets, images or page navigations — a `<script src>` is not redirected and an `<img>` is not blocked.
+- **What they reach**: `mock`, `delay` and request-body rules act on requests the page makes with `fetch`, `XMLHttpRequest` (and, for mock and delay, `EventSource`). `block` and `redirect` do the same, and with "Also apply to scripts, images, styles and pages" ticked (the default for new rules) Chrome's network layer also blocks or redirects scripts, stylesheets, images, fonts, media, frames and page navigations. Unticked, or on older rules, they stop at fetch/XHR. See the reach table under Known Limitations.
 - **Precedence**: For interceptor-handled types (`mock`, `block`, `delay`, `redirect`), enabled rules are evaluated in array order and the **first** rule whose URL + method + headers + GraphQL conditions all match wins — only that rule is applied.
 - `headers` / `queryparams` rules are applied independently by the browser's network layer via declarativeNetRequest and are not part of this first-match ordering.
 
@@ -232,7 +232,7 @@ downgrade, not just a mocking convenience. Widen them only when you mean to.
 Both live in the popup's **Data** tab.
 - Export downloads your rules as a JSON file, for backup or sharing. Export omits hit counts and other runtime fields.
 - Import takes JSON pasted into the panel, with a "Keep existing rules" option
-  for merge-versus-replace. "Keep existing rules" appends after your rules and skips exact duplicates. Replace mode asks for confirmation. There is no file picker: a Chrome popup closes the
+  for merge-versus-replace. "Keep existing rules" appends after your rules and skips exact duplicates of rules from a SpliceTap export; rules converted from other tools (Requestly, ModHeader, Charles, Resource Override) are not de-duplicated, so importing the same export twice adds them twice. Replace mode asks for confirmation. There is no file picker: a Chrome popup closes the
   moment an OS dialog takes focus, which would discard the import mid-flow
 - Every imported rule is validated, and invalid ones are skipped rather than
   failing the whole batch. Skipped or invalid rules are listed with reasons.
@@ -303,7 +303,7 @@ Open Chrome DevTools and select the **SpliceTap** panel. Because mocked/blocked/
 ### Architecture
 SpliceTap intercepts requests through **two independent mechanisms**, depending on rule type:
 
-- **MAIN-world fetch/XHR monkey-patching** (`content/injected.js`) handles `mock`, `block`, `delay`, and `redirect`. A content script declared with `"world": "MAIN"` and `run_at: "document_start"` injects the interceptor before any page script runs, in all frames, including about:blank, srcdoc, blob: and data: frames. The interceptor wraps `window.fetch` and `XMLHttpRequest` so it can synthesize, reject, delay, or reroute requests entirely in-page — these requests never touch the network stack.
+- **MAIN-world fetch/XHR monkey-patching** (`content/injected.js`) handles `mock`, `block`, `delay`, `redirect` and `requestBody` (request-body rules apply to `fetch` and XHR only). A content script declared with `"world": "MAIN"` and `run_at: "document_start"` injects the interceptor before any page script runs, in all frames, including about:blank, srcdoc, blob: and data: frames. The interceptor wraps `window.fetch`, `XMLHttpRequest` and `EventSource` so it can synthesize, reject, delay, or reroute requests entirely in-page — these requests never touch the network stack.
 - **`chrome.declarativeNetRequest` dynamic rules** (`service_worker/dnr.js`) handle `headers` and `queryparams`, and the non-fetch/XHR half of `block` and `redirect` rules that apply to all requests. These are real network-layer modifications applied by the browser, so they affect traffic the in-page interceptor can't see (and correctly show up in the normal DevTools Network tab). Earlier rules in the list get higher DNR priority, so first match wins there too.
 - **Network observer** (`service_worker/background.js`, opt-in): with the optional `webRequest` permission granted, non-blocking listeners match each request against the enabled network-layer rules and log the hits. It observes; it never changes a request.
 
@@ -370,6 +370,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 ## Data Management
 
 ### Storage Structure
+`chrome.storage.local` holds these keys. The rule shapes below are what an export (popup, Data, Export) writes, minus the runtime fields (`hitCount`, `testStatus`, `testError`, `dnrRuleId`) that an export leaves out.
 ```javascript
 {
   "spliceTapRules": [
@@ -377,14 +378,18 @@ SpliceTap's single purpose is local API request mocking and modification for dev
       "id": "rule_123456789",
       "name": "User Profile API",
       "enabled": true,
-      "type": "mock",                 // mock | block | delay | redirect | headers | queryparams
+      "type": "mock",                 // mock | block | delay | redirect | headers | queryparams | requestBody
+      "groupId": "grp_auth",          // optional; absent means ungrouped
       "created": "2026-01-01T00:00:00Z",
       "lastModified": "2026-01-01T00:00:00Z",
       "match": {
-        "method": "GET",
+        "method": "GET",              // GET | POST | ... | * (any)
         "url": "*/api/users/*",
         "headers": {},                // optional; all must match (case-insensitive name, substring value)
-        "graphql": { "operationName": "getUser" }  // optional; mock type only
+        "graphql": { "operationName": "getUser" },  // optional; GraphQL-capable rules in the page
+        "pageDomains": ["localhost"], // optional; only when the page is on one of these domains
+        "payload": { "path": "user.role", "operator": "equals", "value": "admin" },  // optional; in-page rules
+        "callFilter": { "mode": "first", "n": 1 }   // optional; first | after | every
       },
       "response": {                   // mock type only
         "statusCode": 200,
@@ -392,19 +397,37 @@ SpliceTap's single purpose is local API request mocking and modification for dev
         "headers": { "Content-Type": "application/json" },
         "body": { "id": 123, "name": "John Doe" },
         "delay": 0,
-        "mode": "static",             // static | patch
+        "mode": "static",             // static | patch | code
         "patch": {}                   // JSON Merge Patch, used when mode === 'patch'
-      },
-      "testStatus": "passed",
-      "hitCount": 42
+      }
+    },
+    {
+      "id": "rule_987654321",
+      "name": "Force debug flag",
+      "enabled": true,
+      "type": "requestBody",          // POST, PUT, PATCH, DELETE or * (not GET/HEAD)
+      "created": "2026-01-01T00:00:00Z",
+      "lastModified": "2026-01-01T00:00:00Z",
+      "match": { "method": "POST", "url": "*/api/orders" },
+      "requestBody": {
+        "mode": "patch",              // static | patch
+        "patch": { "debug": true }    // mode 'static' uses "body" instead
+      }
     }
   ],
+  "spliceTapGroups": [ { "id": "grp_auth", "name": "Auth", "enabled": true } ],
   "spliceTapActive": true,
-  "spliceTapStats": { "intercepted": 156, "rulesCount": 12, "lastUpdated": "2026-01-01T00:00:00Z" },
-  "spliceTapSettings": { "theme": "auto", "notifications": true, "autoBackup": true, "debugMode": false }
+  "spliceTapStats": { "intercepted": 156, "rulesCount": 12, "lastReset": "2026-01-01T00:00:00Z", "lastUpdated": "2026-01-01T00:00:00Z" },
+  "spliceTapSettings": {
+    "theme": "auto", "debugMode": false,
+    "shortcuts": { "toggle": "Ctrl+Shift+M", "newRule": "Ctrl+Shift+N" },
+    "chaosMode": { "enabled": false, "failureRate": 0.1 },
+    "observeNetworkRules": false, "allowCodeResponses": false
+  },
+  "spliceTapRuleHistory": { "rule_123456789": [ { "savedAt": "2026-01-01T00:00:00Z", "rule": { /* an earlier copy of the rule */ } } ] }
 }
 ```
-Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `headersMod` (headers), `queryParams` (queryparams), and an internal `dnrRuleId` allocated by the background worker for declarativeNetRequest-backed rules.
+`match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`.
 
 ## Contributing
 
@@ -434,9 +457,9 @@ release by accident. Upload the result at the
 
 ### Project Structure
 ```
-splicetap-extension/
+SpliceTap/
 ├── manifest.json              # Extension manifest (MV3)
-├── assets/                    # Icons and static assets
+├── assets/icons/              # Toolbar and store icons
 ├── src/                       # Shared modules (UMD — one copy, loaded everywhere)
 │   ├── rule-schema.js         # The one definition of a valid rule (editors + save boundary)
 │   ├── rule-editor.js         # The one rule editor (in-page overlay + options page)
@@ -444,22 +467,33 @@ splicetap-extension/
 │   ├── matcher.js             # URL / header / GraphQL / rule matching
 │   ├── patch.js               # RFC 7386 JSON Merge Patch
 │   ├── templates.js           # Rule templates + HTTP status reason phrases
+│   ├── redact.js              # URL redaction for the interception log and captures
 │   ├── common.js              # escapeHtml, id generation, shared limits
-│   ├── storage.js             # chrome.storage wrapper + rule migration
-│   └── index.js               # CommonJS entry for tests
+│   ├── storage.js             # chrome.storage wrapper, rule migration, edit history
+│   ├── index.js               # CommonJS entry for tests
+│   └── importers/             # Convert other tools' exports on import
+│       ├── requestly.js
+│       ├── modheader.js
+│       ├── charles.js
+│       └── resource-override.js
 ├── service_worker/
-│   ├── background.js          # State, sync, interception log, context menu
+│   ├── background.js          # State, sync, interception log, network observer, context menu
 │   └── dnr.js                 # declarativeNetRequest rule mapping/sync
 ├── content/
-│   ├── injected.js            # MAIN-world fetch/XHR interceptor
+│   ├── injected.js            # MAIN-world fetch/XHR/EventSource interceptor
 │   ├── content.js             # ISOLATED-world state relay
 │   └── overlay.js             # Mounts the rule editor over the current page
 ├── popup/                     # Toolbar popup (rules, data, settings)
+│   ├── popup.html / popup.css / popup.js
+│   ├── popup-helpers.js       # Pure helpers (groups, export payload, importer lookup, history text)
+│   └── popup-host.js          # Fills the header's host label (kept out of inline script for CSP)
 ├── options/                   # Fallback host for the rule editor
 ├── devtools/
-│   ├── devtools.js            # Panel registration
+│   ├── devtools.html / devtools.js  # Panel registration
 │   ├── panel.html             # DevTools panel markup
-│   └── panel.js               # Interception-log polling + rendering
+│   ├── panel.js               # Interception-log polling + rendering
+│   ├── panel-helpers.js       # Pure helpers for the panel (UMD, unit-tested)
+│   └── har.js                 # HAR 1.2 export of the log and captures (UMD)
 ├── scripts/
 │   ├── validate-manifest.js   # Manifest + shipped-file validation
 │   ├── package-extension.js   # Allowlist ZIP packager
@@ -478,7 +512,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - **Website**: [nataraaj-shanmugam.github.io/SpliceTap](https://nataraaj-shanmugam.github.io/SpliceTap/)
 - **Privacy Policy**: [PRIVACY.md](PRIVACY.md) · [hosted version](https://nataraaj-shanmugam.github.io/SpliceTap/privacy.html)
 - **Issues**: [GitHub Issues](https://github.com/Nataraaj-Shanmugam/SpliceTap/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/Nataraaj-Shanmugam/SpliceTap/discussions)
 
 ---
 

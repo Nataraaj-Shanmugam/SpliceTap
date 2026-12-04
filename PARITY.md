@@ -33,11 +33,11 @@ It is **not** a full Requestly replacement. The largest gaps:
    "point the production bundle at my local build" works. Delay and mock still
    act only on `fetch`/XHR; Requestly delays other resources by routing them
    through its own server, which SpliceTap deliberately does not do.
-2. **Migration.** *Closed for Requestly (16 October 2026):* paste a Requestly export into
+2. **Migration.** *Closed for Requestly (16 October 2026) and the other three importers:* paste a Requestly export into
    Import and SpliceTap converts it, with a report of what was skipped and
    why (Insert Script, local files, code request bodies, compressed bodies)
-   and what was approximated. No importer yet for ModHeader, Charles or
-   Resource Override.
+   and what was approximated. ModHeader, Charles and Resource Override
+   exports convert on import too (Charles: Rewrite, Map Remote, Block List).
 3. **Targeting.** *Closed (16 October 2026):* "only on these sites" (page domains), a
    resource-type filter, and a request-payload (key/value) filter.
 4. **Programmability.** *Closed (15 October 2026):* a **Modify request body**
@@ -61,7 +61,7 @@ It is **not** a full Requestly replacement. The largest gaps:
 | Modify Headers | ✅ | Set and remove on requests and responses, and append on responses (Chrome 120 cannot append request headers), applied by declarativeNetRequest and verified on the wire. fetch/XHR by default; with `match.resourceTypes` they reach documents, scripts, images and other subresources too. |
 | Cancel Request | ✅ | `block`. With "all requests" (default for new rules) it also blocks scripts, stylesheets, images and page navigations via declarativeNetRequest; unticked, fetch/XHR only. |
 | Modify Query Params | ✅ | Add, replace, remove and remove all, on the wire. |
-| Modify User Agent | ◑ | Via a headers rule (and the *Custom User-Agent* template); the header changes, `navigator.userAgent` does not. No device presets. |
+| Modify User Agent | ◑ | Via a headers rule (and the *Custom User-Agent* template); the header changes, `navigator.userAgent` does not. Presets for iPhone (Safari), Android (Chrome) and Googlebot ship as templates. |
 | Redirect / Map Remote | ✅ | `redirect`, with `$1`–`$9` from a regex; keeps method, body and headers, including `fetch(Request)` with a body. With "all requests" (default for new rules, needs a full destination URL) it also redirects scripts, stylesheets, images and page navigations — the "production bundle → local build" workflow. |
 | Replace String (in URL) | ◑ | Achievable with a regex redirect and capture groups, for fetch/XHR. |
 | Delay | ✅ ★ | fetch/XHR up to 30 s (verified at 6 s); Requestly's extension caps fetch/XHR at 5 s. Not applicable to other resources. |
@@ -91,7 +91,7 @@ It is **not** a full Requestly replacement. The largest gaps:
 | Rule order / precedence | ✅ | First match wins; reordering changes the winner. |
 | Rule groups | ✅ | Named groups switched on and off as a unit, with a filter and "Move to group"; imported from Requestly. Precedence still follows the full list order. |
 | "Test" a rule | ✅ | The editor's **Try a URL** box checks a URL (and optionally method, page and body) against the rule, condition by condition, says whether Chrome's network layer would handle it, and warns when an earlier rule takes precedence. Rows show "Shadowed by …" chips and live hit counts. Requestly instead opens a page and reports whether the rule applied. |
-| Templates | ✅ | Eight (Modify request body added), each verified for its stated purpose. Two were broken (see bugs); the persona review found two more gaps — Redirect to localhost on absolute URLs, CORS Unblock on PUT/DELETE — now fixed (PER-9, PER-24). |
+| Templates | ✅ | Eleven (Modify request body and three User-Agent presets added), each verified for its stated purpose. Two were broken (see bugs); the persona review found two more gaps — Redirect to localhost on absolute URLs, CORS Unblock on PUT/DELETE — now fixed (PER-9, PER-24). |
 | Export / import own rules | ✅ | Including v1 files and replace-vs-merge. |
 | Import from Requestly / ModHeader / Charles / Resource Override | ✅ | All four convert on import (Charles: Rewrite, Map Remote, Block List), each with a report of skipped and approximated rules. |
 | Execution visibility | ✅ | DevTools panel log (redacted) of every mock, block, delay, redirect and request-body rule — with the final status for delays and redirects — plus chaos failures and skipped patches; per-rule hit counts; a "Not applied" marker for rules Chrome refused. Header, query-param and all-request rules appear too once you switch on the opt-in network observer (optional `webRequest` permission), marked "Seen on the network" — like Requestly, SpliceTap infers these by matching the request itself, because Chrome does not report which network rule fired. |

@@ -333,7 +333,7 @@
         <h1>Privacy Policy</h1>
         <p>SpliceTap is a local development tool. It does not collect, transmit, sell, or share any data with the
             developer or any third party.</p>
-        <span class="updated">Last updated: 10 October 2026</span>
+        <span class="updated">Last updated: 4 December 2026</span>
     </div>
 
     <main>
@@ -344,6 +344,7 @@
                 <li>Nothing you create or capture ever leaves your device.</li>
                 <li>There is no account, no sign-in, and no user identifier of any kind.</li>
                 <li>Response bodies are stored only if you switch on Capture, and only for the browser session.</li>
+                <li>Your rules, and up to five earlier versions of each, stay in extension storage on your device.</li>
                 <li>The full source is public and auditable under the MIT License.</li>
             </ul>
         </div>
@@ -367,14 +368,31 @@
                         <tr>
                             <td><strong>Rules</strong></td>
                             <td><code>storage.local</code></td>
-                            <td>The rules you create: names, URL patterns, methods, response bodies and headers, how
-                                many times each rule has matched, and the internal rule id used to register header and
-                                query-param rules with <code>chrome.declarativeNetRequest</code>.</td>
+                            <td>The rules you create (mock, block, delay, redirect, headers, query-param and
+                                request-body): names, URL patterns, methods, response bodies and headers,
+                                request-body rewrites, how many times each rule has matched, and the internal rule id
+                                used to register header and query-param rules with
+                                <code>chrome.declarativeNetRequest</code>. If you use code responses (opt-in), the
+                                JavaScript you wrote is stored here too.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Rule groups</strong></td>
+                            <td><code>storage.local</code></td>
+                            <td>The names you give groups of rules and whether each group is switched on.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Rule edit history</strong></td>
+                            <td><code>storage.local</code> (<code>spliceTapRuleHistory</code>)</td>
+                            <td>Up to 5 earlier versions of each rule, so you can restore one. A past version is a
+                                full copy of the rule, so it includes response bodies, request bodies, header values
+                                and code responses exactly as you had saved them. All versions together are capped at
+                                about 500&nbsp;KB (the oldest are dropped first). When you delete a rule, its history
+                                is kept for another 24 hours and then removed. Reset deletes it at once.</td>
                         </tr>
                         <tr>
                             <td><strong>Settings</strong></td>
                             <td><code>storage.local</code></td>
-                            <td>Theme, debug mode, and chaos-mode configuration.</td>
+                            <td>Theme, debug mode, chaos-mode configuration, keyboard shortcut preferences, and whether the optional network observer is switched on.</td>
                         </tr>
                         <tr>
                             <td><strong>Stats</strong></td>
@@ -388,6 +406,14 @@
                             <td>Metadata for the last 200 intercepted requests (URL, method, rule name and type,
                                 response status) so the DevTools panel keeps history across service-worker restarts.
                                 Clears automatically when the browser closes.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Editor drafts</strong></td>
+                            <td><code>storage.session</code></td>
+                            <td>If you close the rule editor with unsaved changes, the half-edited rule is kept so it
+                                can be restored: one draft per browser tab, each up to 200&nbsp;KB, at most 20 drafts,
+                                and a draft expires after 24 hours. Clears when the browser closes, and a draft is
+                                removed when you save or discard it.</td>
                         </tr>
                         <tr>
                             <td><strong>Theme cache</strong></td>
@@ -422,6 +448,33 @@
         </section>
 
         <section class="card">
+            <h2>Optional <code>webRequest</code> permission</h2>
+            <p>SpliceTap can ask Chrome for the optional <code>webRequest</code> permission, only when you switch on
+                <strong>Show header, query-param and all-request rules in the log</strong> in the popup's settings.
+                It is not granted at install, and switching the setting off releases it.</p>
+            <p>The observer only reads: it never blocks, delays or changes a request. It matches each request against
+                your header, query-param and block/redirect rules so the DevTools panel and popup can show that a rule
+                applied. What it stores is the same metadata as the interception log (URL with sensitive parameters
+                redacted, method, rule name and type, status), in session storage. It stores no headers, cookies or
+                bodies.</p>
+        </section>
+
+        <section class="card">
+            <h2>Code responses</h2>
+            <p>Code responses (opt-in) run JavaScript you write through Chrome's User Scripts API; Chrome asks you to
+                turn on 'Allow User Scripts' for SpliceTap. The code is stored locally, never fetched from or sent
+                anywhere.</p>
+        </section>
+
+        <section class="card">
+            <h2>HAR export</h2>
+            <p>The DevTools panel can export the interception log as a HAR file. That file can include response
+                bodies from any Capture you have recorded, and it is written only to a file you choose to save on your
+                own device. Bodies in an exported file are not redacted, so treat it like any other recording of your
+                traffic before you share it. Nothing is uploaded.</p>
+        </section>
+
+        <section class="card">
             <h2>What SpliceTap can see</h2>
             <p>To do its job, SpliceTap's content scripts run on every page you visit (the <code>&lt;all_urls&gt;</code>
                 host permission) and can observe <code>fetch</code> and <code>XMLHttpRequest</code> traffic on those
@@ -443,8 +496,10 @@
 
         <section class="card">
             <h2>Rule import and export</h2>
-            <p>Exporting writes a JSON file of your rules to your own downloads folder. Importing takes JSON you
-                paste into the extension &mdash; there is no file picker, because a Chrome popup closes as soon as an
+            <p>Exporting writes a JSON file of your rules (and groups, if you have any) to your own downloads folder;
+                it contains your rules' bodies, headers and any code responses in clear text. Importing takes JSON you
+                paste into the extension, including rule exports from Requestly, ModHeader, Charles and Resource Override, which
+                SpliceTap converts. In the popup there is no file picker, because a Chrome popup closes as soon as an
                 operating-system dialog takes focus. Pasted JSON is validated and applied on your own device.
                 Neither operation uploads anything.</p>
         </section>
@@ -470,8 +525,8 @@
                 <li>Clear the interception log with <strong>Clear</strong> in the SpliceTap DevTools panel, and
                     captured responses from the popup's <strong>Data</strong> tab.</li>
                 <li>Use <strong>Reset</strong> in the popup's <strong>Data</strong> tab to delete everything at
-                    once: rules, settings, stats, the interception log, captured responses and the theme cache.
-                    Reset also switches Capture off.</li>
+                    once: rules, groups, settings, stats, the interception log, captured responses, editor drafts, rule
+                    edit history and the theme cache. Reset also switches Capture off.</li>
                 <li>Uninstalling the extension removes everything Chrome has stored for it.</li>
             </ul>
         </section>
