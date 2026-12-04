@@ -1,10 +1,10 @@
 {
   "name": "splicetap-browser-extension",
-  "version": "0.0.1",
-  "description": "Mock, block, delay, redirect and rewrite API requests directly in your browser. Six rule types, GraphQL matching, no proxy needed.",
+  "version": "0.1.0",
+  "description": "Mock, block, delay, redirect and rewrite API requests directly in your browser. Seven rule types, GraphQL matching, no proxy needed.",
   "main": "manifest.json",
   "scripts": {
-    "build": "npm run validate && npm run lint && npm run test && npm run package && npm run test:e2e",
+    "build": "npm run validate && npm run lint && npm run test && npm run test:e2e && npm run package",
     "test": "jest",
     "package": "node scripts/package-extension.js",
     "dev": "echo 'Load unpacked extension in Chrome from this directory'",
@@ -42,11 +42,9 @@
     "puppeteer": "^24.43.1"
   },
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=20.19"
   },
   "browserslist": [
-    "Chrome >= 120",
-    "Firefox >= 109",
-    "Edge >= 120"
+    "Chrome >= 120"
   ]
 }

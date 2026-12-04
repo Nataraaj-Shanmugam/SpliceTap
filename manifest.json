@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SpliceTap",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Mock, block, delay, redirect and rewrite API requests directly in your browser. Seven rule types, GraphQL matching, no proxy needed.",
   "permissions": [
     "storage",

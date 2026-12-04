@@ -252,9 +252,9 @@
      *             matches an existing one is not added; its rules join the
      *             existing group (`remap` records the id change).
      *   replace - the incoming groups are the whole set.
-     *   An incoming group whose on/off state differs from the match is added as a
- *   separate group (listed in `separated`) rather than joined.
- * Returns { groups, remap, added, separated, skipped }.
+     *   An incoming group whose on/off state differs from the match is added
+     *   as a separate group (listed in `separated`) rather than joined.
+     * Returns { groups, remap, added, separated, skipped }.
      */
     function planGroupImport(existing, incoming, { merge = true, mint } = {}) {
         const clean = sanitizeGroups(incoming, mint);

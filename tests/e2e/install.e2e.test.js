@@ -78,7 +78,10 @@ describe('install from the packaged Web Store zip', () => {
 
     beforeAll(async () => {
         execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-extension.js')], { stdio: 'pipe' });
-        const zipPath = path.join(ROOT, 'dist', `splicetap-v${manifest.version}.zip`);
+        const zips = fs.readdirSync(path.join(ROOT, 'dist')).filter((f) => /^splicetap-v.*\.zip$/.test(f));
+        expect(zips).toHaveLength(1);
+        expect(zips[0]).toContain(`splicetap-v${manifest.version}`);
+        const zipPath = path.join(ROOT, 'dist', zips[0]);
         extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'splicetap-zip-'));
         extractZip(zipPath, extractDir);
         h = await launch({ extensionPath: extractDir });

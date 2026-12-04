@@ -5,16 +5,19 @@ Thank you for your interest in contributing to SpliceTap! This document provides
 ## 🚀 Getting Started
 
 ### Prerequisites
-- Node.js 16+ (for development scripts)
-- Chrome/Chromium browser for testing
+- Node.js 20.19 or later (`.nvmrc` pins 22; run `nvm use`)
+- Chrome or Chromium for the browser tests (see "End-to-end tests" below)
 - Basic knowledge of JavaScript, HTML, and CSS
 - Familiarity with Chrome Extension APIs
 
 ### Development Setup
-1. Fork the repository
-2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/splicetap-extension.git`
-3. Navigate to the project: `cd splicetap-extension`
-4. Load the extension in Chrome:
+1. Fork the repository on GitHub
+2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/SpliceTap.git`
+   (or the upstream repository: `https://github.com/Nataraaj-Shanmugam/SpliceTap.git`)
+3. Navigate to the project: `cd SpliceTap`
+4. Install the exact dependencies from the lockfile: `npm ci`
+5. Check the setup: `npm test`
+6. Load the extension in Chrome:
    - Open `chrome://extensions/`
    - Enable "Developer mode"
    - Click "Load unpacked" and select the project directory
@@ -47,15 +50,50 @@ Thank you for your interest in contributing to SpliceTap! This document provides
 
 ### Running Tests
 ```bash
-# Run all tests
+# Unit tests (jsdom/node, no browser needed)
 npm test
 
-# Run specific test file
-node tests/test-extension.js
+# One unit test file
+npx jest tests/matcher.test.js
 
-# Validate manifest
+# Lint
+npm run lint
+
+# Validate manifest.json
 npm run validate
+
+# End-to-end tests (launch Chrome with the extension loaded)
+npm run test:e2e
+
+# One end-to-end file
+npx jest --config jest.e2e.config.js tests/e2e/install.e2e.test.js
 ```
+
+### End-to-end tests
+The browser tests load the extension into a real Chrome. They need
+Chrome for Testing, because branded Chrome 137 and later ignores
+`--load-extension`. `npm ci` downloads the Chrome that Puppeteer pins and the
+tests use it by default. To test against a specific version instead, install it
+and point `PUPPETEER_EXECUTABLE_PATH` at it:
+
+```bash
+# prints "chrome@<version> <path to the binary>"; install is a no-op if already present
+CHROME="$(npx puppeteer browsers install chrome@120.0.6099.109 | awk '{print $2}')"
+PUPPETEER_EXECUTABLE_PATH="$CHROME" npm run test:e2e
+```
+
+CI runs the same steps on Chrome 120.0.6099.109 (the minimum supported
+version) and on current stable.
+
+### Building the package
+```bash
+npm run build      # validate, lint, unit tests, e2e, then package
+./build.sh         # same gates, plus the install-from-ZIP test
+./build.sh --fast  # package only, skipping the gates
+```
+The ZIP is written to `dist/splicetap-v<version>-<shortsha>.zip` with a
+`.sha256` file beside it. It is reproducible: the same commit gives the same
+bytes (set `SOURCE_DATE_EPOCH` to override the timestamp).
 
 ### Test Requirements
 - All new features must include tests
@@ -64,16 +102,14 @@ npm run validate
 - UI changes should include accessibility tests
 
 ### Test Categories
-1. **Unit Tests**: Test individual functions and utilities
-2. **Integration Tests**: Test component interactions
-3. **Extension Tests**: Test extension lifecycle and APIs
-4. **Performance Tests**: Test response times and memory usage
+1. **Unit Tests** (`tests/*.test.js`): individual functions, utilities and UI logic
+2. **End-to-end Tests** (`tests/e2e/*.e2e.test.js`): the real extension in Chrome, including the packaged ZIP
 
 ## 🔧 Making Changes
 
 ### Before You Start
 1. Check existing issues to avoid duplicate work
-2. Create an issue for discussion if adding major features
+2. Open an issue to discuss major features before building them
 3. Ensure your development environment is set up correctly
 
 ### Development Process
@@ -98,7 +134,7 @@ Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
 ### Pull Request Process
 1. Ensure all tests pass
 2. Update README.md if needed
-3. Update CHANGELOG.md with your changes
+3. Add your changes to the Unreleased section of CHANGELOG.md
 4. Create a pull request with:
    - Clear title and description
    - Reference to related issues
@@ -232,8 +268,7 @@ will be reviewed and investigated.
 - [WebExtensions API](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API)
 
 ### Community
-- [GitHub Discussions](https://github.com/Nataraaj-Shanmugam/SpliceTap/discussions) — questions, ideas and general inquiries
-- [GitHub Issues](https://github.com/Nataraaj-Shanmugam/SpliceTap/issues) — bugs and feature requests
+- [GitHub Issues](https://github.com/Nataraaj-Shanmugam/SpliceTap/issues) — bugs, questions and feature requests
 
 Public threads are preferable to email for anything non-sensitive: the
 answer stays searchable for the next person who hits the same thing.
@@ -243,6 +278,5 @@ answer stays searchable for the next person who hits the same thing.
 Contributors are recognized in:
 - The repository's [contributors list](https://github.com/Nataraaj-Shanmugam/SpliceTap/graphs/contributors)
 - Release notes for significant contributions
-- Extension credits in the options page
 
 Thank you for contributing to SpliceTap!
