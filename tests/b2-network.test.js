@@ -594,6 +594,51 @@ describe('B2-F10: explainMatch — shadowedBy', () => {
         expect(await shadows(rules, { ruleId: 't' })).toEqual(['q1']);
     });
 
+    // BUG-7: Chrome's winner is by DNR priority (all-request block/redirect:
+    // 100000 - list index; query rule: 1), then action type; not by list order.
+    describe('BUG-7: network winner follows the generated DNR priority', () => {
+        const img = { resourceTypes: ['image'] };
+        const q = (over = {}) => queryRule({ match: { url: '*/api/*', method: '*', ...img }, ...over });
+        const blk = (over = {}) => blockAll({ match: { url: '*/api/*', method: '*', ...img }, ...over });
+        const redir = (over = {}) => blockAll({
+            type: 'redirect', redirect: { destination: 'https://example.test/other' }, match: { url: '*/api/*', method: '*', ...img }, ...over
+        });
+
+        test('a later all-request block shadows an earlier query rule (list order says the opposite)', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), blk({ id: 'b1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual(['b1']);
+        });
+
+        test('an earlier query rule does not shadow a later all-request block', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), blk({ id: 'b1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'b1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('a later all-request redirect still beats a query rule', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), redir({ id: 'r1', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual(['r1']);
+            expect(await shadows(rules, { ruleId: 'r1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('between two all-request rules the earlier index has the higher priority', async () => {
+            const rules = [blk({ id: 'b1', dnrRuleId: 11 }), blk({ id: 'b2', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'b2', resourceType: 'image' })).toEqual(['b1']);
+            expect(await shadows(rules, { ruleId: 'b1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('two query rules share priority 1 and the action type: list order breaks the tie', async () => {
+            const rules = [q({ id: 'q1', dnrRuleId: 11 }), q({ id: 'q2', dnrRuleId: 12 })];
+            expect(await shadows(rules, { ruleId: 'q2', resourceType: 'image' })).toEqual(['q1']);
+            expect(await shadows(rules, { ruleId: 'q1', resourceType: 'image' })).toEqual([]);
+        });
+
+        test('a rule not yet saved is judged at the end of the list', async () => {
+            const rules = [blk({ id: 'b1', dnrRuleId: 11 })];
+            expect(await shadows(rules, { rule: q({ id: undefined, dnrRuleId: undefined }), resourceType: 'image' })).toEqual(['b1']);
+            expect(await shadows(rules, { rule: blk({ id: undefined, dnrRuleId: undefined }), resourceType: 'image' })).toEqual(['b1']);
+        });
+    });
+
     test('an all-request block is a page rule for fetch/XHR and a network rule for an image', async () => {
         const rules = [
             mock({ id: 'm1' }),
