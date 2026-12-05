@@ -48,7 +48,7 @@ function loadStylesheet(page, href) {
     return page.evaluate((u) => new Promise((resolve) => {
         const link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.onload = () => resolve(getComputedStyle(document.getElementById('status')).color);
+        link.onload = () => resolve(window.getComputedStyle(document.getElementById('status')).color);
         link.onerror = () => resolve('error');
         link.href = u;
         document.head.appendChild(link);
