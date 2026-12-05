@@ -100,6 +100,11 @@ function startServer() {
             res.end(`window.__assetFrom = ${JSON.stringify(url.pathname)};`);
             return;
         }
+        if (url.pathname === '/assets/style.css') {
+            res.writeHead(200, { 'Content-Type': 'text/css' });
+            res.end('#status { color: rgb(1, 2, 3); }');
+            return;
+        }
         if (url.pathname === '/assets/pixel.png') {
             // 1x1 transparent PNG.
             res.writeHead(200, { 'Content-Type': 'image/png' });
