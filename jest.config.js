@@ -9,8 +9,9 @@
 module.exports = {
     testEnvironment: 'node',
     // The headless browser suite launches Chrome; it runs separately via
-    // `npm run test:e2e` (jest.e2e.config.js) so `npm test` stays fast.
-    testPathIgnorePatterns: ['/node_modules/', '/tests/e2e/', '/\\.claude/'],
+    // `npm run test:e2e` (jest.e2e.config.js) so `npm test` stays fast; the
+    // real-site suite needs the network and runs via `npm run test:real`.
+    testPathIgnorePatterns: ['/node_modules/', '/tests/e2e/', '/tests/real/', '/\\.claude/'],
     // Agent worktrees (.claude/worktrees) hold whole copies of the repo.
     modulePathIgnorePatterns: ['/\\.claude/']
 };

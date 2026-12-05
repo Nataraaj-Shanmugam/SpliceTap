@@ -225,7 +225,8 @@ async function launch(options = {}) {
         headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
         ...loader,
-        args: ['--no-first-run', '--no-default-browser-check', ...loader.args]
+        // options.args: extra flags, e.g. tests/real's proxy settings.
+        args: ['--no-first-run', '--no-default-browser-check', ...loader.args, ...(options.args || [])]
     });
 
     const swTarget = await browser.waitForTarget(
