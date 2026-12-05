@@ -353,8 +353,10 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 | navigator.sendBeacon | no | yes, with "all requests" (the call still returns `true`) | no |
 | WebSocket | no | yes, with "all requests" (the handshake fails) | no |
 | `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked | no |
+| Scripts, styles, images and other files a page's **service worker** answers from its cache | no | no | no |
 
 - Mock, delay and request-body rules act on **fetch and XHR only**. Block and redirect reach scripts, styles, images and navigations only when "Also apply to scripts, images, styles and pages" is ticked (see Rule Types).
+- **Pages run by a service worker.** When a service worker controls the page, a file it answers from its cache never reaches the network, so declarativeNetRequest never sees it: block and redirect rules (even with "all requests" ticked), header rules and query-parameter rules do not apply to it. The page's own fetch and XHR calls are still handled by the in-page rules. The interception log and hit counts show this correctly: they count only what SpliceTap or Chrome applied. To test such a rule, open DevTools → Application → Service workers and tick **Bypass for network**, then reload.
 - Until a page (or frame) has received its rules, its first fetch, XHR and EventSource requests are **held for up to 300 ms** so they are matched once the rules arrive; after that nothing is held. A synchronous XHR can't wait and passes through.
 - A **delayed XHR** fires `loadstart` when the request actually leaves, after the delay, rather than immediately. `fetch` is unaffected.
 - Rules created from the *CORS Unblock* or *Custom User-Agent* templates before 10 October 2026 used a pattern that missed local ports; recreate them from the template.

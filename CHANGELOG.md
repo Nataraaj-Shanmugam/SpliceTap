@@ -6,6 +6,24 @@ All notable changes to SpliceTap are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Test tooling: `waitForRulesInPage` finds the content script's world after a
+  code response has run in the page, instead of taking the user-script world,
+  which is a second isolated context with the same origin (TT-1).
+
+### Changed
+- Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,
+  describes code responses as user scripts that need "Allow User Scripts" and
+  are not subject to the page's CSP, and says delay and mock reach fetch, XHR
+  and EventSource (DOC-10 to DOC-12); REQUESTLY-ANALYSIS.md lists `userScripts`
+  and the optional `webRequest` and marks the Requestly repository claim as
+  unverified (DOC-14); README's reach table covers files a service worker
+  answers from its cache (DOC-15, RB-3).
+- `tests/e2e/parity-limits.e2e.test.js` pins the limits that will remain
+  (mock and patch only on fetch, XHR and EventSource; delay not on scripts or
+  images; no Insert Script; no Map Local or `file://`). PARITY.md lists the
+  limits that are planned to be lifted under "Planned" instead (DOC-13).
+
 ## [0.1.0] - 2026-12-04
 
 First versioned release for upload to the Chrome Web Store.
