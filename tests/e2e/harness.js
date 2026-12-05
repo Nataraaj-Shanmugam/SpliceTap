@@ -320,22 +320,34 @@ async function launch(options = {}) {
         const ids = Array.isArray(ruleIds) ? ruleIds : [ruleIds];
         const cdp = await page.createCDPSession();
         try {
-            const contexts = [];
-            cdp.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
+            // The extension has more than one isolated world in a frame: the
+            // content scripts', and the USER_SCRIPT world code responses run
+            // in (same origin, a different context). Only the content script's
+            // sets `__spliceTapAppliedState`, so ask every one and accept the
+            // first that has it. Contexts come and go (a user-script world
+            // appears when a code response first runs), so track them live.
+            const contexts = new Map();
+            cdp.on('Runtime.executionContextCreated', (e) => contexts.set(e.context.id, e.context));
+            cdp.on('Runtime.executionContextDestroyed', (e) => contexts.delete(e.executionContextId));
+            cdp.on('Runtime.executionContextsCleared', () => contexts.clear());
             await cdp.send('Runtime.enable');
             const { frameTree } = await cdp.send('Page.getFrameTree');
-            const ctx = contexts.find((c) => c.auxData && c.auxData.type === 'isolated'
-                && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(extensionId));
-            if (!ctx) throw new Error('content-script world not found');
             const expression = `(() => {
+                if (!('__spliceTapAppliedState' in window)) return null;
                 const s = window.__spliceTapAppliedState;
                 const have = new Set(((s && s.rules) || []).map((r) => r && r.id));
                 const want = ${JSON.stringify(ids)};
                 return ${absent ? 'want.every((id) => !have.has(id))' : 'want.every((id) => have.has(id))'};
             })()`;
             await waitFor(async () => {
-                const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true });
-                return result.value === true;
+                const candidates = [...contexts.values()].filter((c) => c.auxData && c.auxData.type === 'isolated'
+                    && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(extensionId));
+                for (const ctx of candidates) {
+                    const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true })
+                        .catch(() => ({ result: {} }));
+                    if (result.value === true) return true;
+                }
+                return false;
             }, { timeout, label: `rules ${ids.join(', ')} ${absent ? 'gone from' : 'in'} the page` });
         } finally {
             await cdp.detach().catch(() => {});
