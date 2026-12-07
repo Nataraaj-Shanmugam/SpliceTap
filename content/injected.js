@@ -1649,6 +1649,195 @@
         return essence === 'text/xml' || essence === 'application/xml' || matches(/\+xml$/, essence);
     }
 
+    // --- RC-6: XHR's text decoding ---
+    //
+    // A real response the XHR wrapper delivers (patch mode, a code
+    // response's fallthrough, a mocked redirect's network hop) is decoded as
+    // XHR decodes it: a byte order mark wins; then the overrideMimeType()
+    // charset, else the response's; then, for responseType '' and an XML
+    // type, the document's own XML declaration; else UTF-8. responseType
+    // 'json' is always UTF-8. It was a bare UTF-8 TextDecoder: latin-1 text
+    // came out as U+FFFD, and so did binary read through x-user-defined.
+
+    const MIME_TOKEN_CHARS = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+    const MIME_VALUE_CHARS = /^[\t\x20-\x7e\x80-\xff]*$/;
+    const isHttpSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+    /**
+     * A MIME type as WHATWG MIME Sniffing parses one: its essence and the
+     * first valid `charset` parameter (null for none), or null when the
+     * value is not a MIME type. `charset = x` (spaces) is no charset.
+     */
+    function parseMimeType(value) {
+        if (typeof value !== 'string') return null;
+        const text = trimHttpWhitespace(value);
+        const slash = indexOf(text, '/');
+        if (slash <= 0) return null;
+        const type = slice(text, 0, slash);
+        let pos = slash + 1;
+        while (pos < text.length && text[pos] !== ';') pos++;
+        const subtype = trimHttpWhitespace(slice(text, slash + 1, pos));
+        if (!matches(MIME_TOKEN_CHARS, type) || !matches(MIME_TOKEN_CHARS, subtype)) return null;
+        let charset = null;
+        while (pos < text.length) {
+            pos++; // past ';'
+            while (pos < text.length && isHttpSpace(text[pos])) pos++;
+            const nameStart = pos;
+            while (pos < text.length && text[pos] !== ';' && text[pos] !== '=') pos++;
+            const name = lower(slice(text, nameStart, pos));
+            if (pos >= text.length) break;
+            if (text[pos] === ';') continue;
+            pos++; // past '='
+            if (pos >= text.length) break;
+            let parameterValue = '';
+            if (text[pos] === '"') {
+                pos++;
+                while (pos < text.length && text[pos] !== '"') {
+                    if (text[pos] === '\\' && pos + 1 < text.length) pos++;
+                    parameterValue += text[pos];
+                    pos++;
+                }
+                while (pos < text.length && text[pos] !== ';') pos++;
+            } else {
+                const valueStart = pos;
+                while (pos < text.length && text[pos] !== ';') pos++;
+                parameterValue = trimHttpWhitespace(slice(text, valueStart, pos));
+                if (parameterValue === '') continue;
+            }
+            if (charset === null && name === 'charset' && matches(MIME_VALUE_CHARS, parameterValue)) {
+                charset = parameterValue;
+            }
+        }
+        return { __proto__: null, essence: lower(type) + '/' + lower(subtype), charset };
+    }
+
+    // Labels the Encoding Standard maps to its "replacement" encoding, which
+    // TextDecoder refuses: the whole body decodes to one U+FFFD.
+    const REPLACEMENT_LABELS = ['csiso2022kr', 'hz-gb-2312', 'iso-2022-cn', 'iso-2022-cn-ext', 'iso-2022-kr', 'replacement'];
+    const textDecoderDecode = NativeTextDecoder ? NativeTextDecoder.prototype.decode : null;
+    const textDecoderEncodingGet = protoGetter(NativeTextDecoder, 'encoding');
+    const stringFromCharCode = String.fromCharCode;
+    const STREAM_DECODE = { __proto__: null, stream: true };
+
+    /** The encoding a charset label names ('x-user-defined', 'replacement', or a TextDecoder name), or null. */
+    function encodingForLabel(label) {
+        if (typeof label !== 'string' || !NativeTextDecoder) return null;
+        const name = lower(trimHttpWhitespace(label));
+        if (name === 'x-user-defined') return name;
+        if (contains(REPLACEMENT_LABELS, name)) return 'replacement';
+        try {
+            const decoder = new NativeTextDecoder(name);
+            return textDecoderEncodingGet ? reflectApply(textDecoderEncodingGet, decoder, []) : name;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /** x-user-defined: ASCII as it is, 0x80-0xFF to U+F780-U+F7FF. */
+    function decodeUserDefined(bytes) {
+        let text = '';
+        const codes = [];
+        for (let i = 0; i < bytes.length; i++) {
+            const byte = bytes[i];
+            codes[codes.length] = byte < 0x80 ? byte : 0xf700 + byte;
+            if (codes.length === 4096) {
+                text += reflectApply(stringFromCharCode, null, codes);
+                codes.length = 0;
+            }
+        }
+        return codes.length ? text + reflectApply(stringFromCharCode, null, codes) : text;
+    }
+
+    /** The encoding an XML declaration at the start of `bytes` names, or null. */
+    function xmlDeclaredEncoding(bytes) {
+        const head = decodeUserDefined(bytes.length > 1024 ? new NativeUint8Array(bytes.buffer, bytes.byteOffset, 1024) : bytes);
+        const found = reflectApply(regexpExec, /^<\?xml\s[^>]*?\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')/, [head]);
+        if (!found) return null;
+        return encodingForLabel(found[1] !== undefined ? found[1] : found[2]);
+    }
+
+    /**
+     * A streaming decoder for an XHR response's bytes. `charset`: the
+     * overrideMimeType() or response charset label (null for none);
+     * `sniffXml`: responseType '' with an XML type, where the declaration
+     * names the encoding. `push(bytes)` returns the text those bytes end
+     * (it may hold back the first few until it has seen the BOM or the
+     * declaration); `end()` returns the rest.
+     */
+    function createXhrDecoder(charset, sniffXml, utf8Only) {
+        let encoding = null;
+        let decoder = null;
+        let held = null;
+        let replaced = false;
+        function choose(head, final) {
+            if (head.length < 3 && !final) return false;
+            let skip = 0;
+            const b0 = head[0];
+            const b1 = head[1];
+            if (b0 === 0xef && b1 === 0xbb && head[2] === 0xbf) { encoding = 'utf-8'; skip = 3; }
+            else if (!utf8Only && b0 === 0xfe && b1 === 0xff) { encoding = 'utf-16be'; skip = 2; }
+            else if (!utf8Only && b0 === 0xff && b1 === 0xfe) { encoding = 'utf-16le'; skip = 2; }
+            else if (utf8Only) encoding = 'utf-8';
+            else {
+                encoding = encodingForLabel(charset);
+                if (encoding === null && sniffXml) {
+                    if (!final && head.length < 1024 && indexOf(decodeUserDefined(head), '>') === -1) {
+                        encoding = null;
+                        return false;
+                    }
+                    encoding = xmlDeclaredEncoding(head);
+                }
+                if (encoding === null) encoding = 'utf-8';
+            }
+            if (encoding !== 'x-user-defined' && encoding !== 'replacement') {
+                decoder = new NativeTextDecoder(encoding, { __proto__: null, ignoreBOM: true });
+            }
+            held = skip ? new NativeUint8Array(head.buffer, head.byteOffset + skip, head.length - skip) : head;
+            return true;
+        }
+        function run(bytes, final) {
+            if (encoding === 'x-user-defined') return decodeUserDefined(bytes);
+            if (encoding === 'replacement') {
+                if (replaced || bytes.length === 0) return '';
+                replaced = true;
+                return '�';
+            }
+            return final
+                ? reflectApply(textDecoderDecode, decoder, [bytes])
+                : reflectApply(textDecoderDecode, decoder, [bytes, STREAM_DECODE]);
+        }
+        function join(a, b) {
+            if (!a || a.length === 0) return b;
+            const out = new NativeUint8Array(a.length + b.length);
+            out.set(a, 0);
+            out.set(b, a.length);
+            return out;
+        }
+        return {
+            __proto__: null,
+            push(chunk) {
+                const bytes = new NativeUint8Array(chunk.buffer || chunk, chunk.byteOffset || 0, chunk.byteLength);
+                if (encoding === null) {
+                    held = join(held, bytes);
+                    if (!choose(held, false)) return '';
+                    const first = held;
+                    held = null;
+                    return run(first, false);
+                }
+                return run(bytes, false);
+            },
+            end() {
+                if (encoding === null) {
+                    choose(held || new NativeUint8Array(0), true);
+                    const first = held;
+                    held = null;
+                    return run(first, true);
+                }
+                return run(new NativeUint8Array(0), true);
+            }
+        };
+    }
+
     /** A header's value from a plain header object, by name in any letter case. */
     function headerValue(headers, name) {
         if (!headers) return undefined;
@@ -2418,6 +2607,9 @@
         // redirects it has followed.
         let requestBody = null;
         let redirectHops = 0;
+        // RC-6: what overrideMimeType() set ({ essence, charset }), or null.
+        // Kept across open(), as the native override is.
+        let overrideMime = null;
 
         /** EARLY: a log outcome with elapsedMs from send() when the request was held. */
         function xhrTiming(fields) {
@@ -2431,6 +2623,7 @@
         const originalSetRequestHeader = xhr.setRequestHeader;
         const originalGetResponseHeader = xhr.getResponseHeader;
         const originalGetAllResponseHeaders = xhr.getAllResponseHeaders;
+        const originalOverrideMimeType = xhr.overrideMimeType;
 
         // Build the header set exposed to the page for a mocked response —
         // user headers (defaulted) plus the x-splicetap markers (Q-7).
@@ -2699,6 +2892,33 @@
             overridden.responseXML = true;
         }
 
+        /** RC-6: the response's type, as overrideMimeType() left it ('' for none). */
+        function finalEssence(headers) {
+            return overrideMime ? overrideMime.essence : mimeEssence(headerValue(headers, 'content-type'));
+        }
+
+        /**
+         * RC-6: a decoder for a real response with this Content-Type, as XHR
+         * decodes for the current responseType and overrideMimeType().
+         */
+        function responseDecoder(contentType) {
+            const responseType = xhr.responseType || '';
+            if (responseType === 'json') return createXhrDecoder(null, false, true);
+            const response = parseMimeType(contentType);
+            const charset = overrideMime && overrideMime.charset !== null
+                ? overrideMime.charset
+                : (response ? response.charset : null);
+            // Without a (valid) Content-Type, XHR takes the response as text/xml.
+            const essence = overrideMime ? overrideMime.essence : (response ? response.essence : 'text/xml');
+            const sniffXml = (responseType === '' || responseType === 'document') && isXmlMime(essence);
+            return createXhrDecoder(charset, sniffXml, false);
+        }
+
+        function decodeResponse(buffer, contentType) {
+            const decoder = responseDecoder(contentType);
+            return decoder.push(new NativeUint8Array(buffer)) + decoder.end();
+        }
+
         // `rawBody` (optional): the response's own bytes, for a real
         // response delivered unchanged (PER-13), so arraybuffer and blob
         // reads see them rather than a UTF-8 re-encoding of the text.
@@ -2720,7 +2940,7 @@
 
                 // Q-7: respect responseType instead of always returning text.
                 const responseType = xhr.responseType || '';
-                const essence = mimeEssence(headerValue(headers, 'content-type'));
+                const essence = finalEssence(headers);
                 let responseValue = responseText;
                 if (responseType === 'json') {
                     try {
@@ -2738,7 +2958,8 @@
                     }
                 } else if (responseType === 'blob' && typeof Blob !== 'undefined') {
                     try {
-                        responseValue = new Blob([rawBody || responseText], { type: essence });
+                        // RC-6: Chrome's type for a response with none is text/xml.
+                        responseValue = new Blob([rawBody || responseText], { type: essence || 'text/xml' });
                     } catch (e) {
                         // keep text fallback
                     }
@@ -3131,7 +3352,7 @@
                 if (stale()) return;
                 patchAbort = null;
 
-                const realText = new TextDecoder().decode(rawBody);
+                const realText = decodeResponse(rawBody, real.headers.get('content-type')); // RC-6
                 let mergedText;
                 try {
                     const data = jsonParse(realText);
@@ -3222,7 +3443,7 @@
             let text = '';
             if (real.body) {
                 const reader = real.body.getReader();
-                const decoder = new TextDecoder();
+                const decoder = responseDecoder(real.headers.get('content-type')); // RC-6
                 for (;;) {
                     let step;
                     try {
@@ -3238,7 +3459,7 @@
                     if (step.done) break;
                     chunks.push(step.value);
                     loaded += step.value.byteLength;
-                    text += decoder.decode(step.value, { stream: true });
+                    text += decoder.push(step.value);
                     advanceTo(3, status, statusText, headers);
                     if (textual) {
                         setState('responseText', text);
@@ -3246,7 +3467,7 @@
                     }
                     fireProgress(xhr, 'progress', loaded, total, total > 0);
                 }
-                text += decoder.decode();
+                text += decoder.end();
             }
             patchAbort = null;
             const raw = new Uint8Array(loaded);
@@ -3395,6 +3616,18 @@
                 return value !== undefined ? String(value) : null;
             }
             return reflectApply(originalGetResponseHeader, this, arguments);
+        });
+
+        // RC-6: overrideMimeType() is recorded, so a response this wrapper
+        // delivers is decoded (and typed) by it, as a native one is.
+        defineOwn(xhr, 'overrideMimeType', function overrideMimeType(mime) {
+            if (isMocked && overridden.readyState && (xhr.readyState === 3 || xhr.readyState === 4)) {
+                throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.",
+                    'InvalidStateError');
+            }
+            const result = reflectApply(originalOverrideMimeType, this, arguments);
+            overrideMime = parseMimeType(String(mime)) || { __proto__: null, essence: 'application/octet-stream', charset: null };
+            return result;
         });
 
         defineOwn(xhr, 'getAllResponseHeaders', function getAllResponseHeaders() {

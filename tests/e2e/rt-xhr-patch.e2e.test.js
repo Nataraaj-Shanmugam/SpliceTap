@@ -150,6 +150,59 @@ describe('rt-xhr-patch: patched and mocked XHRs behave as native ones', () => {
         });
     });
 
+    describe('RC-6: charsets and overrideMimeType', () => {
+        test('every case decodes (and types) as the native XHR does', async () => {
+            await open([patchRule]);
+            const hex = (s) => Array.from(s, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+            const allBytes = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0')).join('');
+            const xml = hex('<?xml version="1.0" encoding="ISO-8859-1"?><r>\xe9</r>');
+            const cases = {
+                latin1: { type: 'text/plain;charset=ISO-8859-1', hex: hex('caf\xe9 \x80\x9f') },
+                userDefined: { type: 'application/octet-stream', hex: allBytes, mime: 'text/plain; charset=x-user-defined' },
+                overrideUtf8: { type: 'text/plain;charset=latin1', hex: hex('caf\xe9'), mime: 'text/x;charset=utf-8' },
+                overrideBare: { type: 'text/plain;charset=latin1', hex: hex('caf\xe9'), mime: 'text/plain' },
+                overrideBogus: { type: 'text/plain;charset=latin1', hex: hex('caf\xe9'), mime: 'text/plain;charset=bogus' },
+                quoted: { type: 'text/plain;charset="ISO-8859-1"', hex: hex('caf\xe9') },
+                spaced: { type: 'text/plain; charset = latin1', hex: hex('caf\xe9') },
+                bom: { type: 'text/plain;charset=latin1', hex: 'efbbbf63c3a9' },
+                utf16Bom: { type: 'text/plain;charset=utf-8', hex: 'fffe63006100' },
+                xmlDecl: { type: 'application/xml', hex: xml },
+                xmlDeclText: { type: 'application/xml', hex: xml, rt: 'text' },
+                blob: { type: 'Text/Plain; Charset=latin1', hex: '6162', rt: 'blob' },
+                blobOverride: { type: 'text/plain', hex: '6162', rt: 'blob', mime: 'Application/X-Thing; A=B' },
+                jsonLatin1: { type: 'application/json; charset=ISO-8859-1', hex: hex('{"v":"caf\xe9"}') },
+                jsonLatin1Json: { type: 'application/json; charset=ISO-8859-1', hex: hex('{"v":"caf\xe9"}'), rt: 'json' }
+            };
+            const out = await page.evaluate(async (cases) => {
+                const codes = (t) => Array.from(t, (c) => c.charCodeAt(0).toString(16)).join(' ');
+                const get = (path, c) => new Promise((resolve) => {
+                    const x = new XMLHttpRequest();
+                    x.open('GET', path + '?' + new URLSearchParams({ type: c.type, hex: c.hex }));
+                    if (c.mime) x.overrideMimeType(c.mime);
+                    if (c.rt) x.responseType = c.rt;
+                    x.onloadend = () => {
+                        if (c.rt === 'blob') resolve({ type: x.response.type, size: x.response.size });
+                        else if (c.rt === 'json') resolve({ v: x.response && x.response.v });
+                        else if (/json/.test(c.type)) resolve({ v: JSON.parse(x.responseText).v });
+                        else resolve({ text: codes(x.responseText) });
+                    };
+                    x.send();
+                });
+                const o = {};
+                for (const [name, c] of Object.entries(cases)) {
+                    o[name] = { native: await get('/rt/native/bytes', c), patched: await get('/rt/patched/bytes', c) };
+                }
+                return o;
+            }, cases);
+            for (const [name, { native, patched }] of Object.entries(out)) {
+                expect([name, patched]).toEqual([name, native]);
+            }
+            expect(out.latin1.native.text).toBe('63 61 66 e9 20 20ac 178');
+            expect(out.userDefined.native.text).toContain('7f f780 f781');
+            expect(out.jsonLatin1.native.v).toBe('café');
+        });
+    });
+
     test('the page logged no errors across the suite', () => {
         expect(h.allErrors.filter((e) => e.where === 'page')).toEqual([]);
     });

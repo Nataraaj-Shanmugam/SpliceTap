@@ -201,3 +201,96 @@ describe('RC-9: a patched XHR keeps the real reason phrase', () => {
         expect([xhr.status, xhr.statusText]).toEqual([404, 'Not Found']);
     });
 });
+
+describe('RC-6: a re-delivered response is decoded as XHR decodes it', () => {
+    const latin1 = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+    const codes = (text) => Array.from(text, (c) => c.charCodeAt(0).toString(16));
+    /** A real response of `chunks` with Content-Type `type` (none for null). */
+    function answer(type, ...chunks) {
+        return () => new Response(new globalThis.ReadableStream({
+            start(c) {
+                for (const chunk of chunks) c.enqueue(chunk);
+                c.close();
+            }
+        }), { status: 200, headers: type === null ? {} : { 'Content-Type': type } });
+    }
+
+    test('a latin-1 JSON response is read as latin-1, then patched', async () => {
+        const { h } = patched([patchRule()], answer('application/json; charset=ISO-8859-1', latin1('{"v":"caf\xe9 \x80"}')));
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null);
+        expect(JSON.parse(xhr.responseText)).toEqual({ v: 'café €', patched: true });
+    });
+
+    test("responseType 'json' is always UTF-8, as natively", async () => {
+        const { h } = patched([patchRule()], answer('application/json; charset=ISO-8859-1', latin1('{"v":"caf\xe9"}')));
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null, (x) => { x.responseType = 'json'; });
+        expect(xhr.response).toEqual({ v: 'caf�', patched: true });
+    });
+
+    test('overrideMimeType x-user-defined keeps every byte (U+F780-U+F7FF), across chunks', async () => {
+        const { h } = patched([patchRule()], answer('application/octet-stream', new Uint8Array([0x61, 0xe9]), new Uint8Array([0x80, 0xff, 0x00])));
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null,
+            (x) => x.overrideMimeType('text/plain; charset=x-user-defined'));
+        expect(codes(xhr.responseText)).toEqual(['61', 'f7e9', 'f780', 'f7ff', '0']);
+    });
+
+    test("an override's charset wins over the response's; one without a charset keeps it", async () => {
+        const body = latin1('caf\xe9');
+        const { h } = patched([patchRule()], answer('text/plain;charset=latin1', body));
+        const utf8 = await run(h, 'GET', 'https://example.test/api/x', null, (x) => x.overrideMimeType('text/x; charset=utf-8'));
+        const bare = await run(h, 'GET', 'https://example.test/api/x', null, (x) => x.overrideMimeType('text/plain'));
+        const bogus = await run(h, 'GET', 'https://example.test/api/x', null, (x) => x.overrideMimeType('text/plain;charset=bogus'));
+        expect([utf8.responseText, bare.responseText, bogus.responseText]).toEqual(['caf�', 'café', 'caf�']);
+    });
+
+    test('a quoted charset counts; `charset = x` (spaces) does not', async () => {
+        const body = latin1('caf\xe9');
+        const quoted = patched([patchRule()], answer('text/plain;charset="ISO-8859-1"', body));
+        const spaced = patched([patchRule()], answer('text/plain; charset = latin1', body));
+        expect((await run(quoted.h, 'GET', 'https://example.test/api/x', null)).responseText).toBe('café');
+        expect((await run(spaced.h, 'GET', 'https://example.test/api/x', null)).responseText).toBe('caf�');
+    });
+
+    test('a byte order mark wins over the declared charset', async () => {
+        const { h } = patched([patchRule()], answer('text/plain;charset=latin1', new Uint8Array([0xef, 0xbb]), new Uint8Array([0xbf, 0x63, 0xc3, 0xa9])));
+        const utf16 = patched([patchRule()], answer('text/plain;charset=utf-8', new Uint8Array([0xff, 0xfe, 0x63, 0x00])));
+        expect((await run(h, 'GET', 'https://example.test/api/x', null)).responseText).toBe('cé');
+        expect((await run(utf16.h, 'GET', 'https://example.test/api/x', null)).responseText).toBe('c');
+    });
+
+    test("an XML declaration names the encoding for responseType '' only", async () => {
+        const body = latin1('<?xml version="1.0" encoding="ISO-8859-1"?><r>\xe9</r>');
+        const { h } = patched([patchRule()], answer('application/xml', body.slice(0, 10), body.slice(10)));
+        const plain = await run(h, 'GET', 'https://example.test/api/x', null);
+        const text = await run(h, 'GET', 'https://example.test/api/x', null, (x) => { x.responseType = 'text'; });
+        expect(plain.responseText).toBe('<?xml version="1.0" encoding="ISO-8859-1"?><r>é</r>');
+        expect(text.responseText).toBe('<?xml version="1.0" encoding="ISO-8859-1"?><r>�</r>');
+    });
+
+    test('UTF-8 split across chunks decodes whole; arraybuffer keeps the raw bytes', async () => {
+        const { h } = patched([patchRule()], answer('text/plain', new Uint8Array([0x63, 0xc3]), new Uint8Array([0xa9])));
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null);
+        const buffer = await run(h, 'GET', 'https://example.test/api/x', null, (x) => { x.responseType = 'arraybuffer'; });
+        expect(xhr.responseText).toBe('cé');
+        expect([...new Uint8Array(buffer.response)]).toEqual([0x63, 0xc3, 0xa9]);
+    });
+
+    test("a blob's type is the overridden type's essence", async () => {
+        const { h } = patched([patchRule()], answer('Text/Plain; Charset=latin1', latin1('ab')));
+        const typed = await run(h, 'GET', 'https://example.test/api/x', null, (x) => { x.responseType = 'blob'; });
+        const over = await run(h, 'GET', 'https://example.test/api/x', null, (x) => {
+            x.responseType = 'blob';
+            x.overrideMimeType('Application/X-Thing; A=B');
+        });
+        expect([typed.response.type, over.response.type]).toEqual(['text/plain', 'application/x-thing']);
+    });
+
+    test('overrideMimeType() once a mocked response is DONE throws, as natively', async () => {
+        const { h } = patched([{
+            id: 'm', name: 'M', enabled: true, type: 'mock', match: { url: '*/api/*', method: '*' },
+            response: { mode: 'static', statusCode: 200, headers: {}, body: { a: 1 }, delay: 0 }
+        }]);
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null);
+        expect(() => xhr.overrideMimeType('text/plain')).toThrow(/LOADING or DONE/);
+    });
+});
