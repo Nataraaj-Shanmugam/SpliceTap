@@ -206,7 +206,15 @@
             try {
                 new RegExp(body, 'i');
             } catch (error) {
-                return { isValid: false, error: `Invalid regex: ${error.message}` };
+                // RD-10: the engine's message repeats its own prefix and prints
+                // the compiled source with the /i flag we added. Say it once,
+                // with the pattern as the user typed it.
+                const engine = String(error.message);
+                const echoed = `Invalid regular expression: /${body}/i: `;
+                const reason = engine.startsWith(echoed)
+                    ? engine.slice(echoed.length)
+                    : engine.replace(/^Invalid regular expression:\s*/, '').replace(/^\/.*\/[a-z]*:\s*/s, '');
+                return { isValid: false, error: `Invalid regex ${pattern}: ${reason}` };
             }
             // SEC-1: compiling only proves the syntax is legal, not that the
             // pattern terminates. /(a|a)+$/ compiles and then hangs the tab.

@@ -582,7 +582,7 @@ describe('batch 2: popup and DevTools panel', () => {
             await clickCapture('mock');
             const stored = await waitFor(async () => (await storedRules())[0], { label: 'the new rule' });
             await waitFor(async () => (await created()).length === 1, { label: 'the fallback tab' });
-            expect(await created()).toEqual([h.extUrl(`options/options.html?editRule=${encodeURIComponent(stored.id)}`)]);
+            expect(await created()).toEqual([h.extUrl(`options/options.html?editRule=${encodeURIComponent(stored.id)}&fromCapture=1`)]);
             expect(await popup.$eval('#tabRules', (t) => t.getAttribute('aria-selected'))).toBe('true');
             // No "Reload this tab" banner: the rule was made, and it needs editing.
             expect(await popup.$('#reloadNotice')).toBeNull();

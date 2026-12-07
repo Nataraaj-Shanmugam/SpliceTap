@@ -2922,7 +2922,7 @@ class SpliceTapPopup {
         }
         if (!opened) {
             try {
-                await chrome.tabs.create({ url: chrome.runtime.getURL(`options/options.html?editRule=${encodeURIComponent(rule.id)}`) });
+                await chrome.tabs.create({ url: chrome.runtime.getURL(`options/options.html?editRule=${encodeURIComponent(rule.id)}&fromCapture=1`) });
             } catch (error) {
                 console.warn('Could not open the editor for the new rule:', error);
                 return;
@@ -3000,7 +3000,9 @@ class SpliceTapPopup {
         const rule = {
             id: this.generateId(),
             name: isPatch ? `Patch ${urlPattern}` : `Mock ${urlPattern}`,
-            enabled: false, // never start intercepting without the user looking
+            // Saved off so nothing intercepts before the user has seen it; the
+            // editor it opens in switches it on when they Save (RD-1).
+            enabled: false,
             type: 'mock',
             created: new Date().toISOString(),
             lastModified: new Date().toISOString(),
@@ -3042,8 +3044,8 @@ class SpliceTapPopup {
             this.restoreListFocus(rule.id);
             this.showNotification(
                 isPatch
-                    ? 'Patch rule created (off) — add the fields to change, then switch it on'
-                    : 'Mock rule created (off) — switch it on when you are ready'
+                    ? 'Patch rule created — add the fields to change, then Save to switch it on'
+                    : 'Mock rule created — edit it, then Save to switch it on'
             );
             // PER-60: and open it in the editor, with the captured response beside it.
             await this.handOffToEditor(this.rules.find((r) => r.id === rule.id) || rule, capture.body);
