@@ -335,10 +335,63 @@
     function markStateApplied() {
         if (stateApplied) return;
         stateApplied = true;
+        releaseHolds();
+    }
+
+    function releaseHolds() {
         const waiters = stateWaiters;
         stateWaiters = [];
         for (let i = 0; i < waiters.length; i++) waiters[i]();
     }
+
+    // RA-1: a frame removed from its page (the "clean realm" pattern: a
+    // throw-away about:blank iframe whose fetch or XMLHttpRequest a library
+    // keeps) never gets a first state — its relay went with it — and its
+    // timers never fire, EARLY_HOLD_MS's included, so a call made through it
+    // waited forever. A call from such a realm is not held: it goes straight
+    // to the native function (fetch bound to the parent resolves; XHR throws
+    // that the document is detached, as without SpliceTap). A removed frame's
+    // document has no window any more; pagehide (fired in the frame as it is
+    // removed, and on every navigation away) releases what is already held.
+    const documentDefaultView = (() => {
+        try {
+            // Off globalThis: eslint's browser globals do not list Document.
+            const descriptor = Object.getOwnPropertyDescriptor(globalThis.Document.prototype, 'defaultView');
+            return descriptor && typeof descriptor.get === 'function' ? descriptor.get : null;
+        } catch (e) {
+            return null;
+        }
+    })();
+    let pageHidden = false;
+
+    function realmDetached() {
+        if (!documentDefaultView) return false;
+        try {
+            return reflectApply(documentDefaultView, document, []) === null;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** RA-1: may a call made now wait for the first state? */
+    function mayHold() {
+        return !pageHidden && !realmDetached();
+    }
+
+    try {
+        const windowAddListener = typeof window.addEventListener === 'function' ? window.addEventListener : null;
+        if (windowAddListener) {
+            reflectApply(windowAddListener, window, ['pagehide', (event) => {
+                if (event && event.persisted === true) return; // into the back/forward cache: it comes back
+                pageHidden = true;
+                releaseHolds();
+            }, { __proto__: null, capture: true }]);
+        }
+    } catch (e) { /* no window events: nothing to release */ }
+
+    // RA-1: the hold's timer, as this realm had it before any page script.
+    const holdTimeout = typeof setTimeout === 'function' ? setTimeout : null;
+    const holdClearTimeout = typeof clearTimeout === 'function' ? clearTimeout : null;
 
     /**
      * EARLY: resolves when the first state is applied or EARLY_HOLD_MS pass;
@@ -356,20 +409,21 @@
             }
             let settled = false;
             let timer = null;
+            const stopTimer = () => { if (timer !== null && holdClearTimeout) holdClearTimeout(timer); };
             const onAbort = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                stopTimer();
                 reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                stopTimer();
                 if (signal) signal.removeEventListener('abort', onAbort);
                 resolve();
             };
-            timer = setTimeout(finish, EARLY_HOLD_MS);
+            if (holdTimeout) timer = holdTimeout(finish, EARLY_HOLD_MS);
             stateWaiters[stateWaiters.length] = finish;
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -1861,7 +1915,10 @@
         // throws, as the native one.
         spliceTapFetch = ({
             fetch(...args) {
-                if (!stateApplied) return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+                if (!stateApplied) {
+                    if (!mayHold()) return reflectApply(originalFetch, this, args); // RA-1
+                    return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+                }
                 if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                     return originalFetch.apply(this, args);
                 }
@@ -2216,6 +2273,7 @@
             if (stateApplied && (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed()))) {
                 return xhr;
             }
+            if (!stateApplied && realmDetached()) return xhr; // RA-1: nothing will ever answer here
             interceptXHR(xhr);
             return xhr;
         };
@@ -3292,7 +3350,13 @@
                 let current = 0;
                 try { current = xhr.timeout; } catch (e) { /* no timeout */ }
                 passTimeoutBudget(current, Date.now() - heldSince);
-                reflectApply(sendOverride, xhr, args);
+                try {
+                    reflectApply(sendOverride, xhr, args);
+                } catch (error) {
+                    // RA-1: released because the frame was removed — its
+                    // document is gone, and so is anyone to tell.
+                    if (!realmDetached()) throw error;
+                }
             });
         }
 
@@ -3303,6 +3367,11 @@
                 // As natively: send() again while the first is in flight.
                 throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.",
                     'InvalidStateError');
+            }
+            // RA-1: a removed frame's (or a page going away) cannot wait.
+            if (!stateApplied && heldSince === 0 && !mayHold()) {
+                sendFlag = true;
+                return reflectApply(originalSend, this, arguments);
             }
             // EARLY: synchronous XHR cannot wait, and passes through.
             if (!stateApplied && requestIsAsync && heldSince === 0) {
@@ -3673,6 +3742,7 @@
             return reflectConstruct(NativeEventSource, args, newTarget);
         }
 
+        if (!stateApplied && !mayHold()) return reflectConstruct(NativeEventSource, args, newTarget); // RA-1
         if (!stateApplied) {
             // EARLY: CONNECTING on a stand-in until the first state (or
             // EARLY_HOLD_MS); then the rule now present, or the real stream.

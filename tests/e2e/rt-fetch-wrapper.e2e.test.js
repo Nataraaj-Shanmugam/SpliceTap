@@ -3,6 +3,7 @@
  * Sixth pass, fix lane FX-1, in a real browser: the page-world wrappers —
  * fetch, XMLHttpRequest and EventSource — as a page sees them.
  *
+ *   RA-1  fetch/XHR from a removed frame never settled;
  *   RA-5  window.EventSource (and an XHR's own accessors) printed source;
  *   RA-6  another frame's Function.prototype.toString printed a wrapper's
  *         source.
@@ -17,6 +18,21 @@ const { launch, waitFor, sleep } = require('./harness');
 const HTML = (head, body = '') => '<!doctype html><html><head><meta charset="utf-8"><title>rt</title>' + head +
     '</head><body>' + body + '</body></html>';
 
+// RA-1: the "clean realm" pattern — a head script takes fetch and
+// XMLHttpRequest from a throw-away iframe, removes it, and uses them.
+const DETACHED_HEAD = '<script>' +
+    'window.R = {};' +
+    'var race = function (p) { return Promise.race([p, new Promise(function (r) { setTimeout(function () { r("never settled"); }, 4000); })]); };' +
+    'var f = document.createElement("iframe"); f.style.display = "none"; document.head.appendChild(f);' +
+    // Held in the frame (it has no state yet), then the frame is removed.
+    'var held = f.contentWindow.fetch.call(window, "/api/rt-held-then-removed");' +
+    'window.cleanFetch = f.contentWindow.fetch.bind(window);' +
+    'window.CleanXHR = f.contentWindow.XMLHttpRequest;' +
+    'f.remove();' +
+    'race(held.then(function (r) { return "status " + r.status; }, function (e) { return "rejected " + e.message; })).then(function (v) { R.held = v; });' +
+    'race(cleanFetch("/api/rt-detached-early").then(function (r) { return "status " + r.status; }, function (e) { return "rejected " + e.message; })).then(function (v) { R.early = v; });' +
+    '</script>';
+
 function startServer() {
     const requests = [];
     const server = http.createServer((req, res) => {
@@ -29,6 +45,11 @@ function startServer() {
             if (url.pathname === '/page') {
                 res.writeHead(200, { 'Content-Type': 'text/html' });
                 res.end(HTML('', '<p>rt</p>'));
+                return;
+            }
+            if (url.pathname === '/detached') {
+                res.writeHead(200, { 'Content-Type': 'text/html' });
+                res.end(HTML(DETACHED_HEAD, '<p>detached</p>'));
                 return;
             }
             if (url.pathname === '/xml') {
@@ -85,6 +106,36 @@ describe('rt-fetch-wrapper: fetch, XHR and EventSource as the page sees them', (
             .catch(() => null))) === 'true', { label: 'rules on page' });
         return page;
     }
+
+    describe('RA-1: a removed frame\'s fetch and XMLHttpRequest', () => {
+        test('settle as they do without SpliceTap: fetch resolves, XHR throws that the document is detached', async () => {
+            await setRules([]);
+            page = await h.browser.newPage();
+            await page.goto(srv.base + '/detached', { waitUntil: 'load' });
+            const early = await waitFor(() => page.evaluate(() => (window.R.held && window.R.early ? window.R : null)),
+                { timeout: 6000, label: 'early calls settled' });
+            expect(early).toEqual({ held: 'status 200', early: 'status 200' });
+
+            const late = await page.evaluate(async () => {
+                const race = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('never settled'), 4000))]);
+                const fetched = await race(window.cleanFetch('/api/rt-detached-late').then((r) => 'status ' + r.status, (e) => 'rejected ' + e.message));
+                let xhr;
+                try {
+                    xhr = await race(new Promise((resolve) => {
+                        const x = new window.CleanXHR();
+                        x.open('GET', '/api/rt-detached-xhr');
+                        x.onloadend = () => resolve('loadend ' + x.status);
+                        x.send();
+                    }));
+                } catch (e) {
+                    xhr = 'threw ' + e.name + ': ' + e.message;
+                }
+                return { fetched, xhr };
+            });
+            expect(late.fetched).toBe('status 200');
+            expect(late.xhr).toMatch(/^threw NetworkError: .*Document is already detached/);
+        });
+    });
 
     describe('RA-5 / RA-6: every wrapper reads native, from any frame', () => {
         test('window.EventSource, fetch and XMLHttpRequest', async () => {
