@@ -18,7 +18,7 @@
  * at the top of content/content.js for why.
  */
 
-(function () {
+(function spliceTapInterceptor() {
     // PER-2: take the shared modules into this closure, then remove their
     // globals. The page shares this realm, and these functions receive every
     // rule: the request path used to look them up on `window` per request, so
@@ -208,12 +208,58 @@
         } catch (e) { /* leave it */ }
         return fn;
     }
+
+    // RA-6: the registry is per realm, and every frame has its own copy of
+    // this file. A frame's toString asked about another frame's wrapper
+    // (`frame.contentWindow.Function.prototype.toString.call(top.fetch)`)
+    // found nothing in its registry and printed the source. Every realm's
+    // copy has the same source text, so a function from another realm whose
+    // source is part of this file's own is one of ours, and reads native.
+    // Same-realm functions are only ever judged by the registry (this realm's
+    // own functions are all registered), so a page's own functions cost one
+    // prototype comparison. What stays out of reach: a realm this file never
+    // ran in — a same-origin document Chrome injects no content script into
+    // (for instance a frame or popup whose URL no manifest pattern matches)
+    // — keeps its untouched toString and can still print a wrapper's source.
+    const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const thisRealmFunctionProtos = [Function.prototype];
+    try {
+        thisRealmFunctionProtos[1] = getPrototypeOf(async function () { /* probe */ });
+        thisRealmFunctionProtos[2] = getPrototypeOf(function* () { /* probe */ });
+        thisRealmFunctionProtos[3] = getPrototypeOf(async function* () { /* probe */ });
+    } catch (e) { /* older engine: plain functions only */ }
+    const foreignVerdicts = new NativeWeakMap();
+    let ownSource = null;
+    const MIN_OWN_SOURCE = 24;
+    function maskedForeign(fn, source) {
+        // Native, bound and proxied functions already read as native.
+        const length = source.length;
+        if (length < MIN_OWN_SOURCE || indexOf(source, '[native code]') !== -1) return source;
+        // Not a proxy (that reads as native), so this runs no page code.
+        if (contains(thisRealmFunctionProtos, getPrototypeOf(fn))) return source;
+        const known = reflectApply(weakMapGet, foreignVerdicts, [fn]);
+        if (known !== undefined) return known === '' ? source : known;
+        if (ownSource === null) {
+            try { ownSource = reflectApply(functionToString, spliceTapInterceptor, []); } catch (e) { ownSource = ''; }
+        }
+        let verdict = '';
+        if (indexOf(ownSource, source) !== -1) {
+            const named = reflectApply(objectGetOwnPropertyDescriptor, null, [fn, 'name']);
+            const name = named && typeof named.value === 'string' ? named.value : '';
+            verdict = 'function ' + name + '() { [native code] }';
+        }
+        try { reflectApply(weakMapSet, foreignVerdicts, [fn, verdict]); } catch (e) { /* leave it */ }
+        return verdict === '' ? source : verdict;
+    }
+
     // Method syntax: like the native one, it has no `prototype` and cannot
     // be constructed (a plain function expression would give both away).
     const maskedToString = ({
         toString() {
             const masked = reflectApply(weakMapGet, nativeSources, [this]);
-            return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+            if (masked !== undefined) return masked;
+            const source = reflectApply(functionToString, this, []);
+            return maskedForeign(this, source);
         }
     }).toString;
     maskNative(maskedToString);
@@ -2494,13 +2540,16 @@
             let pageValue = limit;
             const budget = (value) => (value > 0 ? Math.max(1, value - elapsed) : value);
             reflectApply(setter, xhr, [budget(limit)]);
-            defineProperty(xhr, 'timeout', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
                 enumerable: true,
                 get() { return pageValue; },
                 set(value) { pageValue = value; reflectApply(setter, xhr, [budget(value)]); }
-            });
+            };
+            maskNative(accessor.get, 'get timeout'); // RA-5
+            maskNative(accessor.set, 'set timeout');
+            defineProperty(xhr, 'timeout', accessor);
             overridden.timeout = true;
             restoreTimeout = () => reflectApply(setter, xhr, [pageValue]);
         }
@@ -2519,7 +2568,7 @@
             }
             let parsed;
             let built = false;
-            defineProperty(xhr, 'responseXML', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
                 enumerable: true,
@@ -2530,7 +2579,9 @@
                     }
                     return parsed;
                 }
-            });
+            };
+            maskNative(accessor.get, 'get responseXML'); // RA-5
+            defineProperty(xhr, 'responseXML', accessor);
             overridden.responseXML = true;
         }
 
@@ -3571,6 +3622,7 @@
             }
             return openEventSource(args, new.target);
         };
+        maskNative(EventSourceWrapper); // RA-5
         installEventSourceWrapper(EventSourceWrapper);
     }
 
