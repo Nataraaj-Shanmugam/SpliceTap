@@ -36,6 +36,10 @@
     // /regex/ pattern carries `regexSafe`. This world has no matcher.
     const processDynamicResponse = sharedPlaceholders && sharedPlaceholders.processDynamicResponse;
     const jsonMergePatch = sharedPatch && sharedPatch.jsonMergePatch;
+    // RC-11: the merge applied to the body's text, so what it does not
+    // touch keeps its source text (big integers, 1e400, -0, formatting).
+    const jsonMergePatchText = sharedPatch && sharedPatch.jsonMergePatchText;
+    const isJsonMimeEssence = sharedPatch && sharedPatch.isJsonMimeEssence; // RC-10
     const isPatchApplicable = sharedPatch && sharedPatch.isPatchApplicable;
     const reasonPhrase = (sharedPatch && sharedPatch.reasonPhrase) || (() => ''); // B2-F8
 
@@ -448,7 +452,8 @@
     // once and leave fetch/XHR unpatched rather than throwing.
     const spliceTapGlobalsReady = !!(
         typeof processDynamicResponse === 'function' &&
-        typeof jsonMergePatch === 'function'
+        typeof jsonMergePatch === 'function' &&
+        typeof jsonMergePatchText === 'function'
     );
 
     if (!spliceTapGlobalsReady) {
@@ -1174,7 +1179,8 @@
             out.note = skipped;
             return out;
         }
-        out.body = jsonStringify(toNullProto(jsonMergePatch(data, patch)));
+        // RC-11: on the text, so what the patch does not touch is sent as written.
+        out.body = jsonMergePatchText(text, patch, true);
         out.changed = true;
         out.note = REQUEST_BODY_PATCHED;
         return out;
@@ -1462,8 +1468,11 @@
         return out;
     }
 
+    // RC-10: a JSON MIME type as the WHATWG MIME Sniffing standard defines
+    // it — application/json, text/json, or a "+json" subtype. text/json
+    // responses were never patched.
     function isJsonMime(essence) {
-        return essence === 'application/json' || matches(/\+json$/, essence);
+        return isJsonMimeEssence(essence);
     }
 
     /**
@@ -2035,9 +2044,13 @@
                     return withServedStatus(real, cfg, served);
                 }
 
+                // RC-11: the text, as .json() would decode it (UTF-8), so the
+                // merge can keep what it does not touch byte for byte.
+                let realText;
                 let data;
                 try {
-                    data = await real.clone().json();
+                    realText = await real.clone().text();
+                    data = jsonParse(realText);
                 } catch (e) {
                     log('Patch mode: real response is not valid JSON, returning it unmodified', e);
                     logInterception(rule, url, method, served.status, timing({ note: PATCH_NOT_JSON_NOTE }));
@@ -2052,7 +2065,7 @@
                     logInterception(rule, url, method, served.status, timing({ note: skipped }));
                     return withServedStatus(real, cfg, served);
                 }
-                const merged = jsonMergePatch(data, patchPayload);
+                const mergedText = jsonMergePatchText(realText, patchPayload, true);
 
                 if (cfg.delay > 0) {
                     await sleepAbortable(cfg.delay, signal);
@@ -2071,7 +2084,7 @@
                 // Q-28: a freshly constructed Response can't carry url,
                 // redirected or type, but patch mode is "the real response,
                 // plus a merge" — restore them from the real response.
-                return buildMockResponse(jsonStringify(toNullProto(merged)), served.status, served.statusText, mergedHeaders,
+                return buildMockResponse(mergedText, served.status, served.statusText, mergedHeaders,
                     { url: real.url, redirected: real.redirected, type: real.type });
             }
 
@@ -2951,7 +2964,7 @@
                         finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                         return;
                     }
-                    mergedText = jsonStringify(toNullProto(jsonMergePatch(data, patchPayload)));
+                    mergedText = jsonMergePatchText(realText, patchPayload, true); // RC-11
                 } catch (error) {
                     // Not JSON (or nothing to merge into): deliver the real
                     // response unchanged, as fetch does.
