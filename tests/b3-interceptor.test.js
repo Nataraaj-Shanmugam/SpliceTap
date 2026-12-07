@@ -681,8 +681,10 @@ describe('PER-42: XHR follows a mocked 3xx', () => {
         expect(url).toBe('https://example.test/api/next');
         expect(init.method).toBe(nextMethod);
         expect(init.body).toBe(bodyKept ? '{"a":1}' : undefined);
-        expect(init.headers['content-type']).toBe(bodyKept ? 'application/json' : undefined);
-        expect(init.headers['x-keep']).toBe('1');
+        // Read as fetch reads them (RC-4 sends a Headers, which a plain record could not combine).
+        const sent = new Headers(init.headers);
+        expect(sent.get('content-type')).toBe(bodyKept ? 'application/json' : null);
+        expect(sent.get('x-keep')).toBe('1');
     });
 
     test('a 303 of a HEAD stays a HEAD', async () => {
