@@ -7,6 +7,23 @@ All notable changes to SpliceTap are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never
+  settled; such calls now go straight to the browser (RA-1).
+- With any GraphQL or payload rule, every `fetch(request)` read the request's
+  body first and a streaming upload waited for its stream to close; a body is
+  now read only when such a rule's URL and method match, and `request.bodyUsed`
+  is true once `fetch` returns (RA-2).
+- `fetch()` passed on only the RequestInit members it knew, dropping newer ones
+  such as `targetAddressSpace` and `privateToken` (RC-2), and could throw
+  synchronously or reject with an internal message (RC-1). The browser's own
+  `Request` constructor now reads the init once, every member it read is passed
+  on, and refused arguments get Chrome's own rejection.
+- An XHR sent before the rules arrived fired `loadstart` after `send()`
+  returned, and an early `EventSource` carried own properties that bypassed
+  `EventSource.prototype` (RA-3, partly: its events still have
+  `isTrusted: false`).
+- `EventSource` and the XHR accessors printed their source from `toString`
+  (RA-5), and another frame's `toString` printed every wrapper's source (RA-6).
 - Capture to mock: Save now switches the captured rule on. The rule stays off
   while it is open in the editor, the "Rule enabled" switch sits beside the
   name, and the saved message says when a rule was saved off (RD-1).
