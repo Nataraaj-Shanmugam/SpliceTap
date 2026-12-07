@@ -203,6 +203,83 @@ describe('rt-xhr-patch: patched and mocked XHRs behave as native ones', () => {
         });
     });
 
+    describe('RC-7: progress and readystatechange events', () => {
+        const mockRule = {
+            id: 'rt-mock', name: 'rt-mock', enabled: true, type: 'mock',
+            match: { url: '*/rt/mock/*', method: '*' },
+            response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: '{"a":"é"}', delay: 0 }
+        };
+
+        /** In the page: run one XHR and return its event log (as tests/rt-xhr-patch.test.js records it). */
+        async function eventLogs(requests) {
+            return page.evaluate(async (requests) => {
+                const run = ({ method = 'GET', url, body }) => new Promise((resolve) => {
+                    const x = new XMLHttpRequest();
+                    const log = [];
+                    x.addEventListener('readystatechange', () => log.push('rs:' + x.readyState));
+                    for (const type of ['progress', 'load', 'loadend']) {
+                        x.addEventListener(type, (e) => log.push(`${type}:${x.readyState}[${e.loaded}/${e.total}${e.lengthComputable ? ',c' : ''}]`));
+                    }
+                    x.upload.addEventListener('loadstart', (e) => log.push('u.loadstart:' + e.total));
+                    x.addEventListener('loadend', () => setTimeout(() => resolve(log), 0));
+                    x.open(method, url);
+                    if (body === 'formdata') {
+                        const fd = new FormData();
+                        fd.append('na"me\nx', 'line1\nline2\rline3\r\n');
+                        fd.append('f', new globalThis.File(['abc'], 'fi"le\n.txt'));
+                        fd.append('é', '\ud800');
+                        x.send(fd);
+                    } else {
+                        x.send(body || null);
+                    }
+                });
+                const out = {};
+                for (const [name, pair] of Object.entries(requests)) {
+                    out[name] = { native: await run(pair.native), other: await run(pair.other) };
+                }
+                return out;
+            }, requests);
+        }
+
+        test('patched and mocked responses fire the events a native one fires', async () => {
+            await open([patchRule, mockRule]);
+            const both = (path, extra = {}) => ({ native: { url: '/rt/native/' + path, ...extra }, other: { url: '/rt/patched/' + path, ...extra } });
+            const out = await eventLogs({
+                drip: both('drip?chunks=3&size=2000&gap=200&length=1'),
+                dripNoLength: both('drip?chunks=3&size=2000&gap=200'),
+                noContent: both('status?code=204'),
+                head: both('text?type=text/plain&body=hello', { method: 'HEAD' }),
+                json: both('text?type=application/json&body=' + encodeURIComponent('{"a":"é"}')),
+                mock: {
+                    native: { url: '/rt/native/text?type=application/json&body=' + encodeURIComponent('{"a":"é"}') },
+                    other: { url: '/rt/mock/json' }
+                },
+                formUpload: {
+                    native: { method: 'POST', url: '/rt/native/echo', body: 'formdata' },
+                    other: { method: 'POST', url: '/rt/mock/echo', body: 'formdata' }
+                }
+            });
+            for (const name of ['drip', 'dripNoLength', 'noContent', 'head', 'mock']) {
+                expect([name, out[name].other]).toEqual([name, out[name].native]);
+            }
+            // A patched JSON body is longer than the real one: same events, its own size.
+            const shape = (log) => log.map((e) => e.replace(/\[\d+\/\d+/, '[n/n'));
+            expect(shape(out.json.other)).toEqual(shape(out.json.native));
+            expect(out.formUpload.other[1]).toBe(out.formUpload.native[1]);
+            expect(out.drip.native.filter((e) => e === 'rs:3')).toHaveLength(3);
+            expect(out.noContent.native).not.toContain('rs:3');
+        });
+
+        test('a gzip body has no computable total, natively and patched', async () => {
+            await open([patchRule]);
+            const out = await eventLogs({ gzip: { native: { url: '/rt/native/gzip?size=50000' }, other: { url: '/rt/patched/gzip?size=50000' } } });
+            const finals = (log) => log.filter((e) => /^load:/.test(e));
+            expect(finals(out.gzip.other)).toEqual(finals(out.gzip.native));
+            expect(finals(out.gzip.native)).toEqual(['load:4[50000/0]']);
+            expect(out.gzip.other.filter((e) => e.startsWith('progress') && /,c\]$/.test(e))).toEqual([]);
+        });
+    });
+
     test('the page logged no errors across the suite', () => {
         expect(h.allErrors.filter((e) => e.where === 'page')).toEqual([]);
     });

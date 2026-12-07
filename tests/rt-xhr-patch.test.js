@@ -294,3 +294,116 @@ describe('RC-6: a re-delivered response is decoded as XHR decodes it', () => {
         expect(() => xhr.overrideMimeType('text/plain')).toThrow(/LOADING or DONE/);
     });
 });
+
+describe('RC-7: progress and readystatechange as Chrome fires them', () => {
+    /** Records "type:readyState[loaded/total(,c)]" for every event, as the e2e probe does. */
+    function recorder(log) {
+        return (xhr) => {
+            xhr.addEventListener('readystatechange', () => log.push('rs:' + xhr.readyState));
+            for (const type of ['progress', 'load', 'loadend']) {
+                xhr.addEventListener(type, (e) => log.push(`${type}:${xhr.readyState}[${e.loaded}/${e.total}${e.lengthComputable ? ',c' : ''}]`));
+            }
+        };
+    }
+    const mockRule = (response) => ({
+        id: 'm', name: 'M', enabled: true, type: 'mock', match: { url: '*/api/*', method: '*' },
+        response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'text/plain' }, body: 'é', delay: 0, ...response }
+    });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    /** A real response that streams `chunks` with `gap` ms between them. */
+    function streamed(headers, chunks, gap) {
+        return () => new Response(new globalThis.ReadableStream({
+            async start(c) {
+                for (let i = 0; i < chunks.length; i++) {
+                    if (i && gap) await sleep(gap);
+                    c.enqueue(new TextEncoder().encode(chunks[i]));
+                }
+                c.close();
+            }
+        }), { status: 200, headers });
+    }
+
+    test('a mock fires LOADING and one progress event, counting bytes', async () => {
+        const { h } = patched([mockRule()]);
+        const log = [];
+        await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        expect(log).toEqual(['rs:2', 'rs:3', 'progress:3[2/2,c]', 'rs:4', 'load:4[2/2,c]', 'loadend:4[2/2,c]']);
+    });
+
+    test('a 204, a HEAD and an empty body never reach LOADING, and total is not computable', async () => {
+        for (const [method, response] of [['GET', { statusCode: 204 }], ['HEAD', {}], ['GET', { body: '' }]]) {
+            const { h } = patched([mockRule(response)]);
+            const log = [];
+            await run(h, method, 'https://example.test/api/x', null, recorder(log));
+            expect([method, log]).toEqual([method, ['rs:2', 'rs:4', 'load:4[0/0]', 'loadend:4[0/0]']]);
+        }
+    });
+
+    test('a delayed mock reports whole, rising byte counts and never 100% twice', async () => {
+        const { h } = patched([mockRule({ body: 'x'.repeat(1003), delay: 400 })]);
+        const log = [];
+        await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        const progress = log.filter((e) => e.startsWith('progress'));
+        const loaded = progress.map((e) => Number(/\[(\d+)\//.exec(e)[1]));
+        expect(loaded.length).toBeGreaterThanOrEqual(2);
+        for (let i = 1; i < loaded.length; i++) expect(loaded[i]).toBeGreaterThan(loaded[i - 1]);
+        expect(loaded[loaded.length - 1]).toBe(1003);
+        expect(loaded.every(Number.isInteger)).toBe(true);
+        // Each progress event after the first follows a readystatechange (LOADING), or comes at DONE.
+        for (let i = log.indexOf(progress[1]); i < log.length; i++) {
+            if (log[i].startsWith('progress:3')) expect(log[i - 1]).toBe('rs:3');
+        }
+        expect(log.slice(-3)).toEqual(['rs:4', 'load:4[1003/1003,c]', 'loadend:4[1003/1003,c]']);
+    });
+
+    test('a streamed response fires LOADING and progress per part, 50 ms apart', async () => {
+        const { h } = patched([patchRule()], streamed({ 'Content-Type': 'text/plain', 'Content-Length': '9' }, ['aaa', 'bbb', 'ccc'], 120));
+        const log = [];
+        await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        expect(log).toEqual([
+            'rs:2', 'rs:3', 'progress:3[3/9,c]', 'rs:3', 'progress:3[6/9,c]', 'rs:3', 'progress:3[9/9,c]',
+            'rs:4', 'load:4[9/9,c]', 'loadend:4[9/9,c]'
+        ]);
+    });
+
+    test('parts inside 50 ms are throttled, and DONE flushes the last at readyState 4', async () => {
+        const { h } = patched([patchRule()], streamed({ 'Content-Type': 'text/plain' }, ['aaa', 'bbb', 'ccc'], 5));
+        const log = [];
+        await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        expect(log).toEqual(['rs:2', 'rs:3', 'progress:3[3/0]', 'progress:4[9/0]', 'rs:4', 'load:4[9/0]', 'loadend:4[9/0]']);
+    });
+
+    test('a content-encoded body has no computable total (its Content-Length is of the encoded bytes)', async () => {
+        const { h } = patched([patchRule()], streamed({ 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip', 'Content-Length': '4' }, ['decoded text'], 0));
+        const log = [];
+        await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        expect(log.filter((e) => /^(progress|load):/.test(e))).toEqual(['progress:3[12/0]', 'load:4[12/0]']);
+    });
+
+    test('a buffered patch fires LOADING and progress before DONE', async () => {
+        const { h } = patched([patchRule()], () => new Response('{"a":"é"}', {
+            headers: { 'Content-Type': 'application/json', 'Content-Length': '10' }
+        }));
+        const log = [];
+        const xhr = await run(h, 'GET', 'https://example.test/api/x', null, recorder(log));
+        const size = new TextEncoder().encode(xhr.responseText).byteLength;
+        expect(log).toEqual(['rs:2', 'rs:3', `progress:3[${size}/${size},c]`, 'rs:4', `load:4[${size}/${size},c]`, `loadend:4[${size}/${size},c]`]);
+    });
+
+    test("a FormData upload reports its encoded size (Chrome's multipart encoding)", async () => {
+        const { h } = patched([mockRule()]);
+        const fd = new FormData();
+        fd.append('na"me\nx', 'line1\nline2\rline3\r\n');
+        fd.append('f', new globalThis.File(['abc'], 'fi"le\n.txt'));
+        fd.append('b', new Blob(['zz'], { type: 'text/x' }));
+        fd.append('é', '\ud800');
+        const totals = [];
+        await run(h, 'POST', 'https://example.test/api/x', fd, (xhr) => {
+            xhr.upload = new EventTarget();
+            xhr.upload.addEventListener('loadstart', (e) => totals.push(e.total));
+            xhr.upload.addEventListener('load', (e) => totals.push(e.total));
+        });
+        // 545 is what Chrome 158 sends for this FormData (measured).
+        expect(totals).toEqual([545, 545]);
+    });
+});

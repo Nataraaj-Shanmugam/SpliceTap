@@ -1864,10 +1864,107 @@
             if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
                 return new TextEncoder().encode(body.toString()).byteLength;
             }
+            if (NativeFormData && body instanceof NativeFormData) return multipartByteLength(body);
         } catch (e) {
             // Unknown size: reported as 0.
         }
         return 0;
+    }
+
+    // RC-7: the size of a FormData as Chrome encodes it (multipart/form-data
+    // with a 38-character boundary): per entry a delimiter line, the
+    // Content-Disposition (name escaped, newlines normalised to CRLF; a file
+    // adds its filename and Content-Type), a blank line, the value (CRLF
+    // newlines) and CRLF; then the closing delimiter. Uploads of a FormData
+    // reported 0 bytes.
+    const MULTIPART_BOUNDARY_LENGTH = 38; // '----WebKitFormBoundary' + 16
+    const DELIMITER_LENGTH = 2 + MULTIPART_BOUNDARY_LENGTH + 2; // '--' boundary CRLF
+
+    /** Bytes `text` gains when each lone CR or LF becomes CRLF. */
+    function loneNewlines(text) {
+        let count = 0;
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '\r') {
+                if (text[i + 1] === '\n') i++;
+                else count++;
+            } else if (c === '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** UTF-8 length of a multipart header value: '"', CR and LF become %22, %0D, %0A. */
+    function escapedLength(text) {
+        let extra = 0;
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '"' || c === '\r' || c === '\n') extra += 2;
+        }
+        return utf8ByteLength(text) + extra;
+    }
+
+    function multipartByteLength(formData) {
+        let total = 0;
+        const entries = reflectApply(formDataEntries, formData, []);
+        for (let step = entries.next(); !step.done; step = entries.next()) {
+            const name = step.value[0];
+            const value = step.value[1];
+            // The name's newlines are normalised (one CRLF each), then escaped (%0D%0A).
+            const nameLength = escapedLength(name) + loneNewlines(name) * 3;
+            total += DELIMITER_LENGTH + 39 /* 'Content-Disposition: form-data; name=""' */ + nameLength;
+            if (typeof value === 'string') {
+                total += 4 + utf8ByteLength(value) + loneNewlines(value);
+            } else {
+                const type = value.type === '' ? 'application/octet-stream' : value.type;
+                total += 13 /* '; filename=""' */ + escapedLength(value.name) + 2 + 14 /* 'Content-Type: ' */ + utf8ByteLength(type) + 4 + value.size;
+            }
+            total += 2;
+        }
+        return total + 2 + MULTIPART_BOUNDARY_LENGTH + 4; // '--' boundary '--' CRLF
+    }
+
+    /** UTF-8 bytes of `text` (lone surrogates as U+FFFD), or null without TextEncoder. */
+    function utf8Bytes(text) {
+        try {
+            return new TextEncoder().encode(text);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function utf8ByteLength(text) {
+        const bytes = utf8Bytes(text);
+        return bytes ? bytes.byteLength : text.length;
+    }
+
+    /**
+     * RC-7: the length XHR expects a body to have — Content-Length, but
+     * only when the body is not content-encoded: Chrome's loaded counts
+     * decoded bytes, so an encoded body's length is not computable (0).
+     */
+    function expectedLengthOf(contentLength, contentEncoding) {
+        if (contentEncoding !== null && contentEncoding !== undefined && `${contentEncoding}` !== '') return 0;
+        if (contentLength === null || contentLength === undefined) return 0;
+        const text = trimHttpWhitespace(`${contentLength}`);
+        return matches(/^[0-9]+$/, text) ? Number(text) : 0;
+    }
+
+    function realExpectedLength(response) {
+        return expectedLengthOf(response.headers.get('content-length'), response.headers.get('content-encoding'));
+    }
+
+    /**
+     * A mock's expected length: its own Content-Length header when it sets
+     * one, else its body's length (it is a complete body, as a server with
+     * a Content-Length sends); none when it claims a Content-Encoding.
+     */
+    function mockExpectedLength(headers, bytes) {
+        const encoding = headerValue(headers, 'content-encoding');
+        const length = headerValue(headers, 'content-length');
+        if (length === undefined || length === null) return expectedLengthOf(bytes, encoding);
+        return expectedLengthOf(length, encoding);
     }
 
     // PER-47: DOMParser's input is a Trusted Types sink, so on a page that
@@ -2571,7 +2668,7 @@
         let patchAbort = null;   // QA-6: AbortController for patch mode's real request
         let headersTimer = null;
         let mockTimeout = null;
-        let progressInterval = null;
+        let chunkTimer = null; // RC-7: the next part of a delayed mock's body
         let timeoutTimer = null; // PER-17
         let mockResponseHeaders = null; // Q-7: headers exposed via getResponseHeader(All)?
         let sendStart = 0;
@@ -2607,6 +2704,15 @@
         // redirects it has followed.
         let requestBody = null;
         let redirectHops = 0;
+        // RC-7: the response body's progress, as Chrome reports it — bytes
+        // received, the expected length (Content-Length when not
+        // content-encoded; null until a flow sets it), and the 50 ms
+        // progress throttle (XMLHttpRequestProgressEventThrottle).
+        let receivedBytes = 0;
+        let expectedBytes = null;
+        let progressThrottle = null;
+        let progressDeferred = false;
+        let progressSent = false;
         // RC-6: what overrideMimeType() set ({ essence, charset }), or null.
         // Kept across open(), as the native override is.
         let overrideMime = null;
@@ -2654,7 +2760,9 @@
         function clearTimers() {
             if (headersTimer) { clearTimeout(headersTimer); headersTimer = null; }
             if (mockTimeout) { clearTimeout(mockTimeout); mockTimeout = null; }
-            if (progressInterval) { clearInterval(progressInterval); progressInterval = null; }
+            if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
+            // A deferred progress event survives: DONE flushes it (RC-7).
+            if (progressThrottle) { clearTimeout(progressThrottle); progressThrottle = null; }
             if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
         }
 
@@ -2759,6 +2867,66 @@
             }
         }
 
+        // RC-7: progress as Chrome reports it. Each part of the body that
+        // arrives moves to LOADING (the first) and fires `progress` —
+        // at most one per 50 ms: a part inside that window is deferred to
+        // its end, with readystatechange (LOADING) fired again before it,
+        // and DONE flushes one still deferred (readyState 4) before its
+        // readystatechange. `loaded` counts bytes; `total` is the expected
+        // length while `loaded` is within it, else 0 (not computable). A
+        // response with no body never reaches LOADING.
+        function fireBodyProgress(type) {
+            const expected = expectedBytes || 0;
+            const computable = expected > 0 && receivedBytes <= expected;
+            fireProgress(xhr, type, receivedBytes, computable ? expected : 0, computable);
+        }
+
+        function dispatchBodyProgress() {
+            if (xhr.readyState === 3 && progressSent) {
+                const gen = generation;
+                xhr.dispatchEvent(new Event('readystatechange'));
+                if (gen !== generation || mockDone || xhr.readyState !== 3) return;
+            }
+            progressSent = true;
+            fireBodyProgress('progress');
+        }
+
+        function armProgressThrottle() {
+            progressThrottle = later(() => {
+                progressThrottle = null;
+                if (!progressDeferred || mockDone) return;
+                progressDeferred = false;
+                dispatchBodyProgress();
+                if (!mockDone) armProgressThrottle();
+            }, 50);
+        }
+
+        /** `count` more bytes of the body arrived (the text state already includes them). */
+        function receiveBytes(count) {
+            receivedBytes += count;
+            if (!requestIsAsync) return;
+            if (xhr.readyState < 3) {
+                const gen = generation;
+                setState('readyState', 3);
+                xhr.dispatchEvent(new Event('readystatechange'));
+                if (gen !== generation || mockDone) return;
+            }
+            if (progressThrottle) {
+                progressDeferred = true;
+                return;
+            }
+            dispatchBodyProgress();
+            if (!mockDone) armProgressThrottle();
+        }
+
+        /** The text a textual responseType shows while LOADING. */
+        function setLoadingText(text) {
+            const responseType = xhr.responseType || '';
+            if (responseType !== '' && responseType !== 'text') return;
+            setState('responseText', text);
+            setState('response', text);
+        }
+
         /**
          * Take the request over from the native XHR. A real XHR fires
          * `loadstart` from inside send() (async requests only), and every
@@ -2806,6 +2974,7 @@
                 fireProgress(xhr, 'loadstart', 0, 0, false);
             }
             mockDone = true;
+            progressDeferred = false; // RC-7: an error drops a deferred progress event
             mockResponseHeaders = objectCreate(null);
             const responseType = xhr.responseType || '';
             if (overridden.responseText) setState('responseText', '');
@@ -2926,9 +3095,11 @@
         function finishMock(responseText, status, statusText, headers, rawBody, responseUrl) {
             if (isAborted || mockDone) return;
             clearTimers();
+            const gen = generation;
             try {
                 completeUpload();
-                advanceTo(3, status, statusText, headers);
+                advanceTo(2, status, statusText, headers);
+                if (gen !== generation || mockDone) return;
                 // Real responses report the URL that was fetched; a mock
                 // left it empty. (fetch mocks already set response.url.)
                 try {
@@ -2937,6 +3108,16 @@
                     // unparseable URL — leave responseURL as the browser has it
                 }
                 mockResponseHeaders = headers || {};
+
+                // RC-7: what has not arrived yet arrives now, in one part:
+                // LOADING and a progress event (not for an empty body).
+                const bytes = rawBody ? rawBody.byteLength : utf8ByteLength(responseText);
+                if (expectedBytes === null) expectedBytes = mockExpectedLength(headers, bytes);
+                if (bytes > receivedBytes) {
+                    setLoadingText(responseText);
+                    receiveBytes(bytes - receivedBytes);
+                    if (gen !== generation || mockDone) return;
+                }
 
                 // Q-7: respect responseType instead of always returning text.
                 const responseType = xhr.responseType || '';
@@ -2981,9 +3162,17 @@
                 // handler is the silent after-completion kind.
                 mockDone = true;
 
+                // RC-7: a progress event the throttle still holds fires
+                // now, at DONE, before its readystatechange.
+                if (progressThrottle) { clearTimeout(progressThrottle); progressThrottle = null; }
+                if (progressDeferred && requestIsAsync) {
+                    progressDeferred = false;
+                    fireBodyProgress('progress');
+                    if (gen !== generation) return;
+                }
                 xhr.dispatchEvent(new Event('readystatechange'));
-                fireProgress(xhr, 'load', responseText.length, responseText.length, true);
-                fireProgress(xhr, 'loadend', responseText.length, responseText.length, true);
+                fireBodyProgress('load');
+                fireBodyProgress('loadend');
             } catch (error) {
                 console.error('Error processing mock response:', error);
                 if (!mockDone) failRequest('error');
@@ -3009,8 +3198,6 @@
 
         // The timers that deliver a built response (static mocks, F4 code).
         function scheduleMockDelivery(responseText, status, statusText, headers, delay) {
-            const totalBytes = responseText.length;
-
             // PER-42: a 3xx with a Location is followed, as a real one is —
             // invisibly: readyState stays OPENED until the final response.
             const location = redirectLocation(status, headers);
@@ -3026,37 +3213,51 @@
                 return;
             }
 
-            // The upload finishes, then HEADERS_RECEIVED and LOADING, on a
-            // later task — as a real response's do, never inside send().
+            const wait = delay > 10 ? delay : 10;
+            const encoded = utf8Bytes(responseText);
+            const bytes = encoded ? encoded.byteLength : responseText.length;
+            expectedBytes = mockExpectedLength(headers, bytes);
+
+            // The upload finishes, then HEADERS_RECEIVED, on a later task —
+            // as a real response's do, never inside send().
             headersTimer = later(() => {
                 headersTimer = null;
                 completeUpload();
-                advanceTo(3, status, statusText, headers);
-
-                if (delay > 50) {
-                    // Genuinely delayed mocks: emit a few incremental progress
-                    // ticks sized to the real body so percentage-based UIs see
-                    // real, non-fictitious movement.
-                    let bytesLoaded = 0;
-                    const stepSize = (totalBytes / 5) || 1;
-                    progressInterval = setInterval(() => {
-                        bytesLoaded = Math.min(bytesLoaded + stepSize, totalBytes);
-                        fireProgress(xhr, 'progress', bytesLoaded, totalBytes, true);
-                    }, 50);
-                }
+                advanceTo(2, status, statusText, headers);
             }, 0);
+
+            // RC-7: a delayed mock's body arrives over the delay, in four
+            // parts of whole bytes (the fifth is delivered with DONE), each
+            // reported as a native part is: LOADING with the text so far
+            // and a progress event, never the same total twice. A mock
+            // with no delay arrives in one part.
+            if (delay > 50 && requestIsAsync && encoded && bytes > 1) {
+                const PARTS = 5;
+                let part = 1;
+                const prefixDecoder = NativeTextDecoder ? new NativeTextDecoder() : null;
+                let shown = '';
+                const nextPart = () => {
+                    chunkTimer = null;
+                    if (mockDone || isAborted) return;
+                    const loaded = Math.floor(bytes * part / PARTS);
+                    if (loaded > receivedBytes && loaded < bytes && xhr.readyState >= 2) {
+                        if (prefixDecoder) {
+                            shown += reflectApply(textDecoderDecode, prefixDecoder,
+                                [new NativeUint8Array(encoded.buffer, receivedBytes, loaded - receivedBytes), STREAM_DECODE]);
+                        }
+                        setLoadingText(shown);
+                        receiveBytes(loaded - receivedBytes);
+                    }
+                    part++;
+                    if (part < PARTS) chunkTimer = later(nextPart, wait / PARTS);
+                };
+                chunkTimer = later(nextPart, wait / PARTS);
+            }
 
             mockTimeout = later(() => {
                 mockTimeout = null;
-                if (progressInterval) {
-                    clearInterval(progressInterval);
-                    progressInterval = null;
-                }
-                // Always land on a 100%-loaded progress event right before
-                // delivery, whether or not the interval above ran.
-                fireProgress(xhr, 'progress', totalBytes, totalBytes, true);
                 finishMock(responseText, status, statusText, headers);
-            }, delay > 10 ? delay : 10);
+            }, wait);
         }
 
         /**
@@ -3362,6 +3563,7 @@
                     const skipped = patchSkipReason(data, patchPayload);
                     if (skipped) {
                         logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: skipped }));
+                        expectedBytes = realExpectedLength(real);
                         finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                         return;
                     }
@@ -3371,6 +3573,7 @@
                     // response unchanged, as fetch does.
                     log('XHR patch mode: real response is not valid JSON, delivering it unmodified', error);
                     logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: PATCH_NOT_JSON_NOTE }));
+                    expectedBytes = realExpectedLength(real);
                     finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                     return;
                 }
@@ -3385,6 +3588,9 @@
 
                 // RC-9: the real reason phrase as it is — '' over HTTP/2 —
                 // as the fetch path serves it (it was `|| 'OK'`).
+                // RC-7: a length was announced for the real body: the
+                // patched one's is reported instead (no length, none).
+                expectedBytes = realExpectedLength(real) > 0 ? utf8ByteLength(mergedText) : 0;
                 finishMock(mergedText, served.status, served.statusText, mergedHeaders, undefined, real.url);
             })();
         }
@@ -3435,9 +3641,9 @@
             const statusText = served ? served.statusText : real.statusText;
             completeUpload();
             advanceTo(2, status, statusText, headers);
-            const responseType = xhr.responseType || '';
-            const textual = responseType === '' || responseType === 'text';
-            const total = Number(real.headers.get('content-length')) || 0;
+            // RC-7: Content-Length is the expected length only when the body
+            // is not content-encoded (it counts encoded bytes; loaded does not).
+            expectedBytes = realExpectedLength(real);
             const chunks = [];
             let loaded = 0;
             let text = '';
@@ -3460,12 +3666,12 @@
                     chunks.push(step.value);
                     loaded += step.value.byteLength;
                     text += decoder.push(step.value);
-                    advanceTo(3, status, statusText, headers);
-                    if (textual) {
-                        setState('responseText', text);
-                        setState('response', text);
+                    setLoadingText(text);
+                    receiveBytes(step.value.byteLength);
+                    if (stale()) {
+                        reader.cancel().catch(() => {});
+                        return;
                     }
-                    fireProgress(xhr, 'progress', loaded, total, total > 0);
                 }
                 text += decoder.end();
             }
@@ -3503,6 +3709,10 @@
             held = false;
             requestBody = null;
             redirectHops = 0;
+            receivedBytes = 0;
+            expectedBytes = null;
+            progressDeferred = false;
+            progressSent = false;
 
             // RC-5: normalised as XHR's open() does — only DELETE, GET, HEAD,
             // OPTIONS, POST and PUT are upper-cased; open('patch') sends
