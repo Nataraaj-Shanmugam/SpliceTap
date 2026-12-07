@@ -1745,6 +1745,152 @@
         return null;
     }
 
+    // --- RC-3: an XHR body as XHR send() transmits it ---
+    //
+    // A request the XHR wrapper takes over is re-issued through fetch (patch
+    // mode, a code response that falls through, a mocked redirect's next
+    // hop). fetch's BodyInit is not XHR's: fetch has no Document body (it
+    // sent "[object XMLDocument]" as text/plain), and it streams a
+    // ReadableStream that XHR sends as the text "[object ReadableStream]".
+    // These helpers do what Chrome's send() does (measured on Chrome 158):
+    // an HTML document is serialised as HTML with text/html;charset=UTF-8,
+    // any other document with XMLSerializer and application/xml;charset=UTF-8
+    // (a bare `new Document()` gets no type); a Blob, buffer or FormData goes
+    // as it is; anything else becomes a string. For a string, Document or
+    // URLSearchParams body, a charset the page put in Content-Type is
+    // rewritten to UTF-8, since that is what the body is.
+    const NativeXMLSerializer = typeof window.XMLSerializer === 'function' ? window.XMLSerializer : null;
+    const xmlSerializeToString = NativeXMLSerializer ? NativeXMLSerializer.prototype.serializeToString : null;
+    function protoGetter(Ctor, name) {
+        const descriptor = typeof Ctor === 'function' && Ctor.prototype
+            ? Object.getOwnPropertyDescriptor(Ctor.prototype, name)
+            : null;
+        return descriptor && typeof descriptor.get === 'function' ? descriptor.get : null;
+    }
+    const nodeTypeGet = protoGetter(window.Node, 'nodeType');
+    const childNodesGet = protoGetter(window.Node, 'childNodes');
+    const documentContentTypeGet = protoGetter(window.Document, 'contentType');
+    const outerHTMLGet = protoGetter(window.Element, 'outerHTML');
+    const doctypeNameGet = protoGetter(window.DocumentType, 'name');
+    const characterDataGet = protoGetter(window.CharacterData, 'data');
+    const piTargetGet = protoGetter(window.ProcessingInstruction, 'target');
+    const objectToString = Object.prototype.toString;
+    const NODE_ELEMENT = 1;
+    const NODE_PI = 7;
+    const NODE_COMMENT = 8;
+    const NODE_DOCUMENT = 9;
+    const NODE_DOCTYPE = 10;
+
+    /** A DOM node's nodeType (of any realm), or 0 for anything else. */
+    function nodeTypeOf(value) {
+        if (!nodeTypeGet || value === null || typeof value !== 'object') return 0;
+        try {
+            return reflectApply(nodeTypeGet, value, []);
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    /** 'html' for an HTML document, 'xml' for an XMLDocument, '' for a bare Document. */
+    function documentKind(doc) {
+        try {
+            if (documentContentTypeGet && reflectApply(documentContentTypeGet, doc, []) === 'text/html') return 'html';
+        } catch (e) {
+            // Not readable: judged by its class below.
+        }
+        return reflectApply(objectToString, doc, []) === '[object XMLDocument]' ? 'xml' : '';
+    }
+
+    function serializeDocument(doc, kind) {
+        if (kind !== 'html') {
+            return xmlSerializeToString ? reflectApply(xmlSerializeToString, new NativeXMLSerializer(), [doc]) : '';
+        }
+        // The HTML serialisation of the document's children — doctype,
+        // comments and the root element — which is what XHR sends.
+        let out = '';
+        const children = reflectApply(childNodesGet, doc, []);
+        for (let i = 0; i < children.length; i++) {
+            const node = children[i];
+            const type = nodeTypeOf(node);
+            if (type === NODE_ELEMENT) out += reflectApply(outerHTMLGet, node, []);
+            else if (type === NODE_DOCTYPE) out += '<!DOCTYPE ' + reflectApply(doctypeNameGet, node, []) + '>';
+            else if (type === NODE_COMMENT) out += '<!--' + reflectApply(characterDataGet, node, []) + '-->';
+            else if (type === NODE_PI) out += '<?' + reflectApply(piTargetGet, node, []) + ' ' + reflectApply(characterDataGet, node, []) + '>';
+        }
+        return out;
+    }
+
+    /**
+     * RC-3: the body XHR send() extracts, for a request re-issued through
+     * fetch: a record with `body` (a fetch body with the same bytes, copied
+     * as it is now — BUG-1), `type` (the Content-Type send() sets when the
+     * page set none, or null) and `utf8` (send() rewrites the page's
+     * charset to UTF-8). Null when nothing is sent: no body, GET or HEAD.
+     * Throws where send() would (a Symbol cannot become a string).
+     */
+    function extractXhrBody(body, method) {
+        if (body === null || body === undefined || method === 'GET' || method === 'HEAD') return null;
+        const out = objectCreate(null);
+        out.type = null;
+        out.utf8 = false;
+        if (typeof body === 'string') {
+            out.body = body;
+            out.utf8 = true;
+            return out;
+        }
+        if (nodeTypeOf(body) === NODE_DOCUMENT) {
+            const kind = documentKind(body);
+            out.body = serializeDocument(body, kind);
+            out.type = kind === 'html' ? 'text/html;charset=UTF-8' : (kind === 'xml' ? 'application/xml;charset=UTF-8' : null);
+            out.utf8 = true;
+            return out;
+        }
+        const kind = bodyKind(body);
+        if (kind === 'bytes' || kind === 'FormData' || kind === 'Blob' || kind === 'URLSearchParams') {
+            out.body = snapshotBody(body);
+            out.utf8 = kind === 'URLSearchParams';
+            return out;
+        }
+        out.body = `${body}`;
+        out.utf8 = true;
+        return out;
+    }
+
+    // Chrome's send(): every charset parameter's value becomes UTF-8. The
+    // parameter must start a word (after ';' or whitespace, never at the
+    // start), and the header's spacing and quotes are kept.
+    const CHARSET_PARAM = '([\\x00-\\x20;])(charset[\\x00-\\x20]*=[\\x00-\\x20"\']*)([^\\x00-\\x20"\';]+)';
+    function withUtf8Charset(value) {
+        const regex = new NativeRegExp(CHARSET_PARAM, 'gi');
+        let out = '';
+        let last = 0;
+        for (let match = reflectApply(regexpExec, regex, [value]); match !== null; match = reflectApply(regexpExec, regex, [value])) {
+            const start = match.index + match[1].length + match[2].length;
+            out += slice(value, last, start) + 'UTF-8';
+            last = start + match[3].length;
+        }
+        return out + slice(value, last);
+    }
+
+    /** RC-4: a header value as XHR stores it: without leading or trailing HTTP whitespace. */
+    function trimHttpWhitespace(value) {
+        let start = 0;
+        let end = value.length;
+        const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+        while (start < end && space(value[start])) start++;
+        while (end > start && space(value[end - 1])) end--;
+        return slice(value, start, end);
+    }
+
+    // RC-5: the methods the Fetch standard normalises (upper-cases) when
+    // they match case-insensitively; any other method is sent as written.
+    const NORMALIZED_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+    const stringToUpperCase = String.prototype.toUpperCase;
+    function normalizeMethod(method) {
+        const upper = reflectApply(stringToUpperCase, method, []);
+        return contains(NORMALIZED_METHODS, upper) ? upper : method;
+    }
+
     /** The body as text when it is text or bytes, else null — readable synchronously. */
     function bodyAsText(body) {
         const kind = bodyKind(body);
@@ -2998,10 +3144,10 @@
         // loadend before the response's headers arrive. Mocks fired none of
         // them, so upload progress UIs stayed at 0%. GET and HEAD send no
         // body, and a synchronous request reports no upload, as natively.
-        function startUpload(body) {
-            uploadPending = requestIsAsync && body !== null && body !== undefined &&
-                requestMethod !== 'GET' && requestMethod !== 'HEAD';
-            uploadTotal = uploadPending ? bodyByteLength(body) : 0;
+        // `extracted`: the body as send() extracts it (RC-3), null for none.
+        function startUpload(extracted) {
+            uploadPending = requestIsAsync && extracted !== null;
+            uploadTotal = uploadPending ? bodyByteLength(extracted.body) : 0;
             const upload = uploadPending && uploadTarget();
             if (upload) fireProgress(upload, 'loadstart', 0, uploadTotal, true);
         }
@@ -3064,12 +3210,18 @@
          * it. One late loadstart is better than two.
          */
         function takeOver(body) {
+            // RC-3: extracted now, as send() does: a Document serialised, a
+            // stream or object stringified, a mutable body copied. Every
+            // later re-issue (patch, code fallthrough, a redirect hop) and
+            // the upload's size use this. A body send() refuses throws here,
+            // before anything has changed.
+            const extracted = extractXhrBody(body, requestMethod);
             isMocked = true;
-            requestBody = body === undefined ? null : body;
+            requestBody = extracted;
             if (!requestIsAsync) return;
             startFired = true;
             fireProgress(xhr, 'loadstart', 0, 0, false);
-            startUpload(body);
+            startUpload(extracted);
         }
 
         /**
@@ -3372,7 +3524,7 @@
             if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
 
             const rule = findRule({
-                url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(requestBody)
+                url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(requestBody ? requestBody.body : null)
             }, target, null, true);
             if (!rule || !relayAlive()) {
                 hopToNetwork();
@@ -3403,13 +3555,13 @@
             }
             const cfg = getResponseConfig(rule);
             if (cfg.mode === 'patch') {
-                runPatchFlow(rule, requestBody);
+                runPatchFlow(rule);
                 return;
             }
             if (cfg.mode === 'code') {
                 const fn = codeFunction(rule, cfg.codeKey);
                 if (typeof fn === 'function') {
-                    runCodeFlow(rule, fn, requestBody);
+                    runCodeFlow(rule, fn);
                 } else {
                     logAtLoadend(rule, target, requestMethod, { __proto__: null, startedAt: sendStart, note: fn.note });
                     hopToNetwork();
@@ -3498,10 +3650,35 @@
             const stale = () => gen !== generation || mockDone;
             armTimeout();
             (async () => {
-                const real = await fetchForXHR(requestBody, stale);
+                const real = await fetchForXHR(stale);
                 if (!real || stale()) return;
                 await deliverStreaming(real, responseHeaderRecord(real), stale);
             })();
+        }
+
+        /**
+         * RC-3 / RC-4: the request headers a re-issued request sends, as
+         * XHR's author request headers: setRequestHeader() calls in order, a
+         * repeated name combined ("first, second" — the record kept only the
+         * last value), without those a redirect's GET conversion dropped;
+         * then the Content-Type send() derives from the body.
+         */
+        function headersForFetch(extracted) {
+            const headers = new NativeHeaders();
+            for (let i = 0; i < requestHeaderList.length; i++) {
+                const entry = requestHeaderList[i];
+                if (!hasOwn(requestHeaders, lower(String(entry[0])))) continue;
+                headers.append(entry[0], entry[1]);
+            }
+            if (extracted) {
+                const type = headers.get('content-type');
+                if (type === null) {
+                    if (extracted.type) headers.set('Content-Type', extracted.type);
+                } else if (extracted.utf8) {
+                    headers.set('Content-Type', withUtf8Charset(type));
+                }
+            }
+            return headers;
         }
 
         /**
@@ -3513,19 +3690,22 @@
          * patch failure used to fall back to originalSend(), so a non-JSON
          * or empty response (text, a 204) reached the server twice.
          */
-        async function fetchForXHR(body, stale) {
+        async function fetchForXHR(stale) {
             try {
                 // S-7/Q-18: map withCredentials instead of hard-coding
                 // 'include'. QA-6: with a signal, so xhr.abort() cancels
                 // the request itself, not just its delivery. No prototype:
                 // fetch reads the members an init lacks through it (F3's
-                // body may be rule data).
+                // body may be rule data). RC-3: the body send() extracted
+                // (none once a redirect made the request a GET); RC-4: every
+                // header value the page set.
+                const extracted = requestMethod === 'GET' || requestMethod === 'HEAD' ? null : requestBody;
                 patchAbort = new AbortController();
                 return await originalFetch(requestUrl, {
                     __proto__: null,
                     method: requestMethod,
-                    headers: requestHeaders,
-                    body: body ?? undefined,
+                    headers: headersForFetch(extracted),
+                    body: extracted ? extracted.body : undefined,
                     credentials: xhr.withCredentials ? 'include' : 'same-origin',
                     signal: patchAbort.signal
                 });
@@ -3546,14 +3726,14 @@
         }
 
         // Patch mode: one real request through fetch, merged and delivered.
-        function runPatchFlow(rule, body) {
+        function runPatchFlow(rule) {
             const cfg = getResponseConfig(rule);
             const gen = generation;
             const stale = () => gen !== generation || mockDone;
             armTimeout();
 
             (async () => {
-                const real = await fetchForXHR(body, stale);
+                const real = await fetchForXHR(stale);
                 if (!real || stale()) return;
 
                 const realHeaders = responseHeaderRecord(real);
@@ -3611,8 +3791,9 @@
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
 
-                finishMock(mergedText, served.status, cfg.patchStatus !== null ? served.statusText : (real.statusText || 'OK'),
-                    mergedHeaders, undefined, real.url);
+                // RC-9: the real reason phrase as it is — '' over HTTP/2 —
+                // as the fetch path serves it (it was `|| 'OK'`).
+                finishMock(mergedText, served.status, served.statusText, mergedHeaders, undefined, real.url);
             })();
         }
 
@@ -3622,21 +3803,22 @@
          * that throws hands the request to the network through fetch, as
          * patch mode does — the native send() would announce it twice.
          */
-        function runCodeFlow(rule, fn, body) {
+        function runCodeFlow(rule, fn) {
             const cfg = getResponseConfig(rule);
             const gen = generation;
             const stale = () => gen !== generation || mockDone;
             armTimeout();
 
             (async () => {
-                const request = codeRequest(requestAbsUrl, requestMethod, requestHeaders, await bodyTextForCode(body));
+                const request = codeRequest(requestAbsUrl, requestMethod, requestHeaders,
+                    await bodyTextForCode(requestBody ? requestBody.body : null));
                 const produced = await runCode(fn, request, rule);
                 if (stale()) return;
 
                 if (produced.note !== undefined) {
                     log(`Code response not served for XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name}): ${produced.note}`);
                     logAtLoadend(rule, requestAbsUrl, requestMethod, { __proto__: null, startedAt: sendStart, note: produced.note });
-                    const real = await fetchForXHR(body, stale);
+                    const real = await fetchForXHR(stale);
                     if (!real || stale()) return;
                     await deliverStreaming(real, responseHeaderRecord(real), stale);
                     return;
@@ -3730,7 +3912,10 @@
             requestBody = null;
             redirectHops = 0;
 
-            requestMethod = String(method).toUpperCase();
+            // RC-5: normalised as XHR's open() does — only DELETE, GET, HEAD,
+            // OPTIONS, POST and PUT are upper-cased; open('patch') sends
+            // "patch" (it was sent as PATCH, which hid the app's bug).
+            requestMethod = normalizeMethod(String(method));
             requestUrl = url instanceof NativeURL ? url.href : String(url);
             requestAbsUrl = resolveUrl(requestUrl);
             sourceUrl = requestUrl;
@@ -4116,7 +4301,7 @@
 
                 if (cfg.mode === 'patch') {
                     takeOver(body);
-                    runPatchFlow(rule, body);
+                    runPatchFlow(rule);
                     return undefined;
                 }
 
@@ -4130,7 +4315,7 @@
                         return reflectApply(originalSend, this, sendArgs);
                     }
                     takeOver(body);
-                    runCodeFlow(rule, fn, body);
+                    runCodeFlow(rule, fn);
                     return undefined;
                 }
 
@@ -4157,9 +4342,16 @@
                 throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.",
                     'InvalidStateError');
             }
-            requestHeaders[String(name).toLowerCase()] = value;
-            requestHeaderList.push([name, value]);
-            return reflectApply(originalSetRequestHeader, this, arguments);
+            // The native call first: a name or value it refuses throws
+            // before anything is recorded.
+            const result = reflectApply(originalSetRequestHeader, this, arguments);
+            // RC-4: a repeated name combines ("first, second"), as XHR's
+            // author request headers do; the record kept only the last.
+            const key = lower(String(name));
+            const text = trimHttpWhitespace(String(value));
+            requestHeaders[key] = hasOwn(requestHeaders, key) ? requestHeaders[key] + ', ' + text : text;
+            requestHeaderList[requestHeaderList.length] = [name, value];
+            return result;
         });
     }
 

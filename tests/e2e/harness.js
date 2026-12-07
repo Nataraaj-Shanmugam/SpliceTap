@@ -28,6 +28,93 @@ const { execFileSync } = require('child_process');
 const EXTENSION_PATH = path.resolve(__dirname, '..', '..');
 
 /**
+ * Endpoints for comparing a native XHR with a patched or mocked one in the
+ * same browser (tests/e2e/rt-xhr-patch.e2e.test.js). The last path segment
+ * picks the endpoint, so `/rt/native/text` and `/rt/patched/text` answer the
+ * same and only a rule's URL pattern tells them apart. No response is cached.
+ *
+ *   echo      the request as the server received it (method, type, body)
+ *   text      ?type=&body=&reason=  the body as UTF-8 text (and that reason phrase)
+ *   bytes     ?type=&hex=   the body as raw bytes
+ *   drip      ?chunks=&size=&gap=&length=1  chunks `gap` ms apart, with a
+ *             Content-Length only when `length` is set
+ *   gzip      ?size=  a gzip-encoded text body with its (encoded) Content-Length
+ *   status    ?code=  an empty or one-byte body with that status
+ *   redirect  ?to=    a 302 to `to`
+ */
+function rtEndpoint(req, res, url) {
+    const name = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+    const q = url.searchParams;
+    const base = { 'Cache-Control': 'no-store' };
+    const send = (status, headers, buffer, reason) => {
+        const all = { ...base, 'Content-Length': buffer.length, ...headers };
+        if (reason === undefined) res.writeHead(status, all);
+        else res.writeHead(status, reason, all);
+        res.end(req.method === 'HEAD' ? undefined : buffer);
+    };
+    if (name === 'echo') {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            const body = Buffer.concat(chunks);
+            send(200, { 'Content-Type': 'application/json' }, Buffer.from(JSON.stringify({
+                method: req.method,
+                contentType: req.headers['content-type'] === undefined ? null : req.headers['content-type'],
+                headers: req.headers,
+                length: body.length,
+                body: body.toString('utf8')
+            })));
+        });
+        return;
+    }
+    if (name === 'text') {
+        const reason = q.get('reason');
+        send(200, { 'Content-Type': q.get('type') || 'text/plain' }, Buffer.from(q.get('body') || '', 'utf8'), reason === null ? undefined : reason);
+        return;
+    }
+    if (name === 'bytes') {
+        send(200, { 'Content-Type': q.get('type') || 'application/octet-stream' }, Buffer.from(q.get('hex') || '', 'hex'));
+        return;
+    }
+    if (name === 'drip') {
+        const chunks = Number(q.get('chunks') || 4);
+        const size = Number(q.get('size') || 1000);
+        const gap = Number(q.get('gap') || 120);
+        const headers = { ...base, 'Content-Type': q.get('type') || 'text/plain' };
+        if (q.get('length')) headers['Content-Length'] = chunks * size;
+        res.writeHead(200, headers);
+        let sent = 0;
+        const next = () => {
+            res.write(Buffer.alloc(size, 0x61));
+            sent += 1;
+            if (sent === chunks) res.end();
+            else setTimeout(next, gap);
+        };
+        next();
+        return;
+    }
+    if (name === 'gzip') {
+        const raw = Buffer.alloc(Number(q.get('size') || 5000), 0x62);
+        send(200, { 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip' }, require('zlib').gzipSync(raw));
+        return;
+    }
+    if (name === 'status') {
+        const code = Number(q.get('code') || 200);
+        const empty = code === 204 || code === 304;
+        res.writeHead(code, { ...base, 'Content-Type': 'text/plain', ...(empty ? {} : { 'Content-Length': 1 }) });
+        res.end(empty || req.method === 'HEAD' ? undefined : 'x');
+        return;
+    }
+    if (name === 'redirect') {
+        res.writeHead(302, { ...base, Location: q.get('to') || '/rt/native/text' });
+        res.end();
+        return;
+    }
+    res.writeHead(404, base);
+    res.end();
+}
+
+/**
  * Local test origin. Endpoints are designed so an assertion can tell a mocked
  * response from a real one, and so DNR effects — which happen in the network
  * stack, invisible to page JavaScript — can be read back from the server's
@@ -135,6 +222,11 @@ function startServer() {
             let body = '';
             req.on('data', (chunk) => { body += chunk; });
             req.on('end', () => json(200, { real: true, received: body }));
+            return;
+        }
+
+        if (url.pathname.startsWith('/rt/')) {
+            rtEndpoint(req, res, url);
             return;
         }
 
