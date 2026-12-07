@@ -2520,9 +2520,12 @@
             kvLoad('tmMatchHeaders', match.headers);
             kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
             renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
+            // RD-2: a JSON body as it was written, keys in its order (the
+            // stored object's keys come back sorted); older rules have none.
             $('tmBody').value = res.body === undefined
                 ? ''
-                : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body, null, 2));
+                : (typeof res.body === 'string' ? res.body
+                    : (typeof res.bodyText === 'string' ? res.bodyText : JSON.stringify(res.body, null, 2)));
             $('tmPatch').value = res.patch ? JSON.stringify(res.patch, null, 2) : '';
             $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
             $('tmCode').value = typeof res.code === 'string' ? res.code : '';
@@ -2693,6 +2696,12 @@
                     response.body = readBody($('tmBody').value);
                     delete response.patch;
                     delete response.code;
+                }
+                // RD-2: a JSON body is also kept as the text typed, which is
+                // what is served: chrome.storage sorts the object's keys.
+                delete response.bodyText;
+                if (response.body !== null && typeof response.body === 'object') {
+                    response.bodyText = $('tmBody').value.trim();
                 }
                 rule.response = response;
             } else if (type === 'requestBody') {

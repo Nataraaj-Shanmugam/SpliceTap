@@ -168,6 +168,49 @@
         return false;
     }
 
+    /**
+     * RD-2: a JSON value as text with every object's keys in one order, so
+     * two values compare equal whatever order their keys were written in.
+     * Only called on values within JSON_DEPTH_MAX.
+     */
+    function sortedJson(value) {
+        if (Array.isArray(value)) return '[' + value.map(sortedJson).join(',') + ']';
+        if (value !== null && typeof value === 'object') {
+            return '{' + Object.keys(value).filter((k) => value[k] !== undefined).sort()
+                .map((k) => JSON.stringify(k) + ':' + sortedJson(value[k])).join(',') + '}';
+        }
+        const text = JSON.stringify(value);
+        return text === undefined ? 'null' : text;
+    }
+
+    /**
+     * RD-2: `response.bodyText` is the body's JSON text exactly as it was
+     * typed, imported or captured, and it is what the page is served:
+     * chrome.storage sorts an object's keys, so the parsed `body` comes back
+     * alphabetised. It must be the text OF the body (the same JSON, keys in
+     * any order), so the two never disagree about what a rule serves. Its
+     * depth is the body's, which is checked on its own. '' when it is fine.
+     */
+    function bodyTextError(text, body) {
+        const lead = 'The response body\'s text (bodyText) ';
+        const fix = ' Remove bodyText, or set it to the body\'s JSON text.';
+        if (typeof text !== 'string') return lead + 'must be a string.' + fix;
+        if (body === null || typeof body !== 'object') {
+            return lead + 'only goes with a JSON object or array body.' + fix;
+        }
+        if (exceedsDepth(body, JSON_DEPTH_MAX)) return ''; // reported for the body
+        let parsed;
+        try {
+            parsed = JSON.parse(text);
+        } catch (e) {
+            return lead + 'is not valid JSON.' + fix;
+        }
+        if (exceedsDepth(parsed, JSON_DEPTH_MAX) || sortedJson(parsed) !== sortedJson(body)) {
+            return lead + 'is not the same JSON as the body.' + fix;
+        }
+        return '';
+    }
+
     function getMatcher() {
         return global.SpliceTapMatcher
             || (typeof require === 'function' ? require('./matcher.js') : null);
@@ -844,6 +887,10 @@
                 }
                 if (r.body !== undefined && exceedsDepth(r.body, JSON_DEPTH_MAX)) {
                     errors.push(`The response body is nested more than ${JSON_DEPTH_MAX} levels deep, which cannot be stored reliably. Flatten it.`);
+                }
+                if (r.bodyText !== undefined) { // RD-2
+                    const textError = bodyTextError(r.bodyText, r.body);
+                    if (textError) errors.push(textError);
                 }
                 if (r.patch !== undefined && exceedsDepth(r.patch, JSON_DEPTH_MAX)) {
                     errors.push(`The response patch is nested more than ${JSON_DEPTH_MAX} levels deep, which cannot be stored reliably. Flatten it.`);

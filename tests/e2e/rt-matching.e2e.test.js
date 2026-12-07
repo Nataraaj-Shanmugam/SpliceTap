@@ -5,10 +5,14 @@
  *          URL agrees with both.
  *   RB-1 — a header rule with a path-anchored regex is refused, rather than
  *          saved to never apply.
+ *   RA-7 — every frame gets the background's ReDoS verdicts with the rules.
+ *   RD-2 — a JSON mock body typed in the editor, or captured, is served with
+ *          its keys in their order, not chrome.storage's sorted one.
  * Unit coverage: tests/rt-matching.test.js.
  */
 
 const { launch, pageFetch, pageXHR, waitFor } = require('./harness');
+const ed = require('./editor-driver');
 
 const mock = (id, url, body = { mocked: id }) => ({
     id, name: 'Mock ' + id, type: 'mock', enabled: true,
@@ -149,6 +153,82 @@ describe('RB-2 / RB-1: URL patterns as the browser sends the URL', () => {
         expect(Object.values(table).every((v) => v === true)).toBe(true);
         expect((await pageFetch(page, '/api/ra7-49/v2')).body).toEqual({ n: 49 });
         expect((await pageFetch(page, '/api/ra7-7/v12')).body).toEqual({ n: 7 });
+    });
+
+    // ---- RD-2 -------------------------------------------------------------------
+
+    /** The response text a fetch from the page gets (not re-serialised). */
+    const fetchText = (target, url) => target.evaluate(async (u) => (await fetch(u)).text(), url);
+
+    test('RD-2: a JSON body typed in the editor is served with its keys in the order typed', async () => {
+        const typed = '{\n  "zebra": 1,\n  "apple": 2,\n  "mango": {"z": true, "a": [3, 1.50]}\n}';
+        const editor = await h.browser.newPage();
+        try {
+            await editor.setViewport({ width: 1100, height: 900 });
+            await editor.goto(h.extUrl('options/options.html?action=new'), { waitUntil: 'load' });
+            await waitFor(() => ed.isOpen(editor), { label: 'the editor to open' });
+            await ed.fill(editor, 'tmName', 'Typed order');
+            await ed.fill(editor, 'tmUrl', '*/api/rd2-typed*');
+            await ed.fill(editor, 'tmBody', typed);
+            await ed.click(editor, 'tmSave');
+            const rule = await waitFor(async () => ((await h.bg({ type: 'getRules' })).rules || [])
+                .find((r) => r.name === 'Typed order'), { label: 'the rule to be saved' });
+            // chrome.storage hands the object back with its keys sorted ...
+            expect(Object.keys(rule.response.body)).toEqual(['apple', 'mango', 'zebra']);
+            // ... and the text as typed is kept beside it, and served.
+            expect(rule.response.bodyText).toBe(typed);
+            await h.waitForRulesInPage(page, rule.id);
+            expect(await fetchText(page, '/api/rd2-typed')).toBe(typed);
+            expect(await page.evaluate(() => new Promise((resolve) => {
+                const xhr = new XMLHttpRequest();
+                xhr.onload = () => resolve(xhr.responseText);
+                xhr.open('GET', '/api/rd2-typed');
+                xhr.send();
+            }))).toBe(typed);
+
+            // Opened again, the editor shows it as written.
+            await editor.goto(h.extUrl('options/options.html?editRule=' + encodeURIComponent(rule.id)), { waitUntil: 'load' });
+            await waitFor(() => ed.isOpen(editor), { label: 'the editor to reopen' });
+            expect(await ed.value(editor, 'tmBody')).toBe(typed);
+        } finally {
+            await editor.close();
+        }
+    });
+
+    test('RD-2: a rule saved before bodyText still serves its body', async () => {
+        await h.saveRule(mock('rd2-old', '*/api/rd2-old*', { zebra: 1, apple: 2 }));
+        await h.waitForRulesInPage(page, 'rd2-old');
+        expect(await fetchText(page, '/api/rd2-old')).toBe('{"apple":2,"zebra":1}');
+    });
+
+    test('RD-2: a captured response turned into a mock is served as it arrived', async () => {
+        await h.bg({ type: 'setCaptureArmed', armed: true });
+        const original = await fetchText(page, '/api/rd2-cap');
+        expect(Object.keys(JSON.parse(original))).toEqual(['real', 'id', 'name', 'keep', 'path']);
+        await waitFor(async () => (await h.bg({ type: 'getCaptures' })).captures.length === 1, { label: 'a capture' });
+        await h.bg({ type: 'setCaptureArmed', armed: false });
+
+        const before = new Set(await h.browser.pages());
+        const popup = await h.browser.newPage();
+        try {
+            await popup.goto(h.extUrl('popup/popup.html'), { waitUntil: 'load' });
+            await popup.click('#tabData');
+            await popup.waitForSelector('[data-capture-action="mock"]');
+            await popup.click('[data-capture-action="mock"]');
+            const rule = await waitFor(async () => ((await h.bg({ type: 'getRules' })).rules || [])[0], { label: 'the rule from the capture' });
+            expect(rule.response.bodyText).toBe(original);
+            await h.bg({ type: 'toggleRule', ruleId: rule.id, enabled: true });
+            await h.waitForRulesInPage(page, rule.id);
+            const served = await waitFor(async () => {
+                const r = await pageFetch(page, '/api/rd2-cap');
+                return r.marker === 'true' ? r : null;
+            }, { label: 'the captured mock' });
+            expect(served.originHeader).toBeNull(); // the mock, not the server
+            expect(await fetchText(page, '/api/rd2-cap')).toBe(original);
+        } finally {
+            // The popup hands the new rule to the editor (a tab) and closes.
+            for (const p of await h.browser.pages()) if (!before.has(p) && !p.isClosed()) await p.close();
+        }
     });
 
     test('ran without errors', () => {

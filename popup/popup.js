@@ -3010,6 +3010,8 @@ class SpliceTapPopup {
                 statusText: capture.statusText || '',
                 headers: capture.contentType ? { 'Content-Type': capture.contentType } : {},
                 body: isPatch ? {} : (parsedBody !== null ? parsedBody : capture.body),
+                // RD-2: the captured JSON as it arrived, keys in its order.
+                ...(!isPatch && typeof capture.body === 'string' && parsedBody !== null && typeof parsedBody === 'object' ? { bodyText: capture.body } : {}),
                 delay: 0,
                 mode: isPatch ? 'patch' : 'static',
                 patch: isPatch ? {} : {}

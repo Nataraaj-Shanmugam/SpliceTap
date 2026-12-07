@@ -7,6 +7,12 @@
  *   RB-1 — "Try a URL" said a header/query-parameter rule with a path-anchored
  *          regex matched, though Chrome only sees absolute URLs; it saved
  *          without a word.
+ *   RA-7 — every frame probed every regex rule for ReDoS before its first
+ *          request; the background's verdicts now come with the rules.
+ *   RD-2 — a JSON mock body was served with its keys alphabetised (as
+ *          chrome.storage returns an object); the text as written is kept
+ *          (`response.bodyText`) and served. The editor's half is in
+ *          tests/b3-editor.test.js.
  *
  * What only Chrome can show (the request on the wire, DNR accepting the
  * compiled filter) is in tests/e2e/rt-matching.e2e.test.js.
@@ -369,5 +375,101 @@ describe('RA-7: regex verdicts are computed once, by the background, not per fra
         const ask = (url) => relay.query({ seq: 1, kind: 'match', url, method: 'GET' });
         expect(ask('https://a.test/ra7-relay-refused')).toBeNull(); // the verdict, not the probe (which passes it)
         expect(ask('https://a.test/ra7-relay-allowed')).toMatchObject({ id: 'yes' });
+    });
+});
+
+// ---- RD-2 ---------------------------------------------------------------------
+
+describe('RD-2: a JSON mock body is served as it was written', () => {
+    const { createInterceptor } = require('./helpers/injected-harness');
+    // As chrome.storage hands the rule back: the object's keys sorted, and
+    // the text exactly as the user typed it.
+    const TYPED = '{\n  "zebra": 1,\n  "apple": 2,\n  "mango": {"z": true, "a": [3, 1.50]}\n}';
+    const stored = (response = {}) => ({
+        id: 'rd2', name: 'rd2', type: 'mock', enabled: true,
+        match: { url: '*/api/*', method: '*' },
+        response: {
+            statusCode: 200, headers: { 'Content-Type': 'application/json' }, delay: 0, mode: 'static',
+            body: { apple: 2, mango: { a: [3, 1.5], z: true }, zebra: 1 }, bodyText: TYPED, ...response
+        }
+    });
+    function xhrText(h, url) {
+        return new Promise((resolve, reject) => {
+            const xhr = h.newXHR();
+            const timer = setTimeout(() => reject(new Error('XHR never settled')), 3000);
+            xhr.addEventListener('loadend', () => { clearTimeout(timer); resolve(xhr.responseText); });
+            xhr.open('GET', url);
+            xhr.send();
+        });
+    }
+
+    test('fetch and XHR serve the text, keys in the order written', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [stored()] });
+        const response = await h.fetch('https://example.test/api/rd2');
+        expect(await response.text()).toBe(TYPED);
+        expect(await xhrText(h, 'https://example.test/api/rd2')).toBe(TYPED);
+        expect(h.passthroughCalls).toHaveLength(0);
+    });
+
+    test('placeholders are filled in the text, escaped for a JSON string', async () => {
+        const text = '{"zebra":"{{request.url}}","apple":"{{request.method}}","n":1}';
+        const h = createInterceptor();
+        h.syncState({ rules: [stored({ body: { apple: '{{request.method}}', n: 1, zebra: '{{request.url}}' }, bodyText: text })] });
+        // A backslash survives in a query string, and would break the JSON raw.
+        const url = 'https://example.test/api/rd2?q=\\d+';
+        const served = await (await h.fetch(url)).text();
+        expect(Object.keys(JSON.parse(served))).toEqual(['zebra', 'apple', 'n']);
+        expect(JSON.parse(served)).toEqual({ zebra: url, apple: 'GET', n: 1 });
+    });
+
+    test('a rule saved before bodyText is served from its body, as before', async () => {
+        const h = createInterceptor();
+        const old = stored();
+        delete old.response.bodyText;
+        h.syncState({ rules: [old] });
+        expect(await (await h.fetch('https://example.test/api/rd2')).text()).toBe('{"apple":2,"mango":{"a":[3,1.5],"z":true},"zebra":1}');
+    });
+
+    test('a text body is served as it is, whatever else the rule carries', async () => {
+        const h = createInterceptor();
+        h.syncState({ rules: [stored({ body: 'plain text', bodyText: '{"other":1}' })] });
+        expect(await (await h.fetch('https://example.test/api/rd2')).text()).toBe('plain text');
+    });
+
+    describe('the schema keeps bodyText the text of the body', () => {
+        const rule = (response) => stored(response);
+        test('the same JSON, keys and spacing as written, is valid', () => {
+            expect(S.validateRule(rule())).toEqual({ valid: true, errors: [] });
+            expect(S.validateRule(rule({ body: [{ b: 1, a: 2 }], bodyText: '[{"b":1,"a":2}]' })).valid).toBe(true);
+            expect(S.validateRule(rule({ body: { n: 100 }, bodyText: '{"n":1e2}' })).valid).toBe(true);
+        });
+        test.each([
+            ['not a string', { bodyText: 42 }, /must be a string/],
+            ['not JSON', { bodyText: '{"zebra":1,' }, /is not valid JSON/],
+            ['other JSON', { bodyText: '{"zebra":1,"apple":2,"mango":{}}' }, /is not the same JSON as the body/],
+            ['an array for an object', { bodyText: '[1]' }, /is not the same JSON as the body/],
+            ['with a text body', { body: 'plain', bodyText: '"plain"' }, /only goes with a JSON object or array body/],
+            ['with no body', { body: undefined }, /only goes with a JSON object or array body/]
+        ])('%s is refused, on the body field', (label, response, message) => {
+            const verdict = S.validateRule(rule(response));
+            expect(verdict.valid).toBe(false);
+            expect(verdict.errors).toHaveLength(1);
+            expect(verdict.errors[0]).toMatch(message);
+            expect(verdict.errors[0]).toMatch(/^The response body's text \(bodyText\) .* Remove bodyText, or set it to the body's JSON text\.$/);
+        });
+    });
+
+    test('the background stores the text with the rule, sends it to tabs, and refuses one that disagrees', async () => {
+        const { send } = await setup();
+        const saved = await send({ type: 'saveRule', rule: stored() });
+        expect(saved.success).toBe(true);
+        const forTabs = await send({ type: 'getRules', scope: 'interceptor' });
+        expect(forTabs.rules.find((r) => r.id === 'rd2').response.bodyText).toBe(TYPED);
+
+        const stale = stored({ bodyText: '{"zebra":2,"apple":2,"mango":{"z":true,"a":[3,1.5]}}' });
+        const refused = await send({ type: 'saveRule', rule: { ...stale, id: 'rd2-stale' } });
+        expect(refused.success).toBe(false);
+        expect(refused.error).toMatch(/is not the same JSON as the body/);
     });
 });

@@ -618,6 +618,58 @@ describe('PER-61 the Save guard', () => {
     });
 });
 
+// ---- RD-2 the body as typed ------------------------------------------------------
+
+describe('RD-2 a JSON body keeps the text as typed', () => {
+    // chrome.storage sorts an object's keys; the text typed is what is served.
+    const TYPED = '{\n  "zebra": 1,\n  "apple": 2,\n  "mango": 3\n}';
+    const saved = () => h.sent.filter((m) => m.type === 'saveRule').map((m) => m.rule);
+    async function save() {
+        h.editor.save();
+        await flush();
+    }
+
+    test('saving a JSON body stores the text typed beside the parsed body', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('mock');
+        h.set('tmBody', '  ' + TYPED + '\n');
+        await save();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].response.body).toEqual({ zebra: 1, apple: 2, mango: 3 });
+        expect(saved()[0].response.bodyText).toBe(TYPED);
+    });
+
+    test('reopening shows the text as written, not the stored object\'s sorted keys', () => {
+        h = mount();
+        h.editor.open({ rule: mockRule({ response: { ...mockRule().response, body: { apple: 2, mango: 3, zebra: 1 }, bodyText: TYPED } }) });
+        expect(h.$('tmBody').value).toBe(TYPED);
+    });
+
+    test('a rule saved before bodyText opens pretty-printed, and saving it keeps that text', async () => {
+        const rule = mockRule({ response: { ...mockRule().response, body: { b: 1, a: 2 } } });
+        h = mount({ rules: [rule] }); // Save checks the rule still exists
+        h.editor.open({ rule });
+        expect(h.$('tmBody').value).toBe('{\n  "b": 1,\n  "a": 2\n}');
+        await save();
+        expect(saved()[0].response.bodyText).toBe('{\n  "b": 1,\n  "a": 2\n}');
+    });
+
+    test.each([
+        ['a text body', (x) => x.set('tmBody', 'hello')],
+        ['patch mode', (x) => { x.set('tmMode', 'patch'); x.set('tmPatch', '{"a":1}'); }],
+        ['code mode', (x) => { x.set('tmMode', 'code'); x.set('tmCode', 'return { body: {} };'); }]
+    ])('%s drops the text the rule had', async (label, change) => {
+        const rule = mockRule({ response: { ...mockRule().response, body: { a: 1 }, bodyText: '{"a":1}' } });
+        h = mount({ rules: [rule] });
+        h.editor.open({ rule });
+        change(h);
+        await save();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].response).not.toHaveProperty('bodyText');
+    });
+});
+
 // ---- Group field --------------------------------------------------------------
 
 describe('B3-GROUPS the Group select', () => {
