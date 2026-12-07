@@ -18,7 +18,7 @@
  * at the top of content/content.js for why.
  */
 
-(function () {
+(function spliceTapInterceptor() {
     // PER-2: take the shared modules into this closure, then remove their
     // globals. The page shares this realm, and these functions receive every
     // rule: the request path used to look them up on `window` per request, so
@@ -54,7 +54,7 @@
     const isArray = Array.isArray;
     const NativeURL = URL;
     const NativeRequest = Request;
-    const NativeHeaders = Headers; // BUG-1
+    const NativeHeaders = Headers; // RC-4: re-issued XHR headers
     const reflectApply = Reflect.apply;
     const reflectConstruct = Reflect.construct;
     const reflectDeleteProperty = Reflect.deleteProperty;
@@ -213,12 +213,58 @@
         } catch (e) { /* leave it */ }
         return fn;
     }
+
+    // RA-6: the registry is per realm, and every frame has its own copy of
+    // this file. A frame's toString asked about another frame's wrapper
+    // (`frame.contentWindow.Function.prototype.toString.call(top.fetch)`)
+    // found nothing in its registry and printed the source. Every realm's
+    // copy has the same source text, so a function from another realm whose
+    // source is part of this file's own is one of ours, and reads native.
+    // Same-realm functions are only ever judged by the registry (this realm's
+    // own functions are all registered), so a page's own functions cost one
+    // prototype comparison. What stays out of reach: a realm this file never
+    // ran in — a same-origin document Chrome injects no content script into
+    // (for instance a frame or popup whose URL no manifest pattern matches)
+    // — keeps its untouched toString and can still print a wrapper's source.
+    const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const thisRealmFunctionProtos = [Function.prototype];
+    try {
+        thisRealmFunctionProtos[1] = getPrototypeOf(async function () { /* probe */ });
+        thisRealmFunctionProtos[2] = getPrototypeOf(function* () { /* probe */ });
+        thisRealmFunctionProtos[3] = getPrototypeOf(async function* () { /* probe */ });
+    } catch (e) { /* older engine: plain functions only */ }
+    const foreignVerdicts = new NativeWeakMap();
+    let ownSource = null;
+    const MIN_OWN_SOURCE = 24;
+    function maskedForeign(fn, source) {
+        // Native, bound and proxied functions already read as native.
+        const length = source.length;
+        if (length < MIN_OWN_SOURCE || indexOf(source, '[native code]') !== -1) return source;
+        // Not a proxy (that reads as native), so this runs no page code.
+        if (contains(thisRealmFunctionProtos, getPrototypeOf(fn))) return source;
+        const known = reflectApply(weakMapGet, foreignVerdicts, [fn]);
+        if (known !== undefined) return known === '' ? source : known;
+        if (ownSource === null) {
+            try { ownSource = reflectApply(functionToString, spliceTapInterceptor, []); } catch (e) { ownSource = ''; }
+        }
+        let verdict = '';
+        if (indexOf(ownSource, source) !== -1) {
+            const named = reflectApply(objectGetOwnPropertyDescriptor, null, [fn, 'name']);
+            const name = named && typeof named.value === 'string' ? named.value : '';
+            verdict = 'function ' + name + '() { [native code] }';
+        }
+        try { reflectApply(weakMapSet, foreignVerdicts, [fn, verdict]); } catch (e) { /* leave it */ }
+        return verdict === '' ? source : verdict;
+    }
+
     // Method syntax: like the native one, it has no `prototype` and cannot
     // be constructed (a plain function expression would give both away).
     const maskedToString = ({
         toString() {
             const masked = reflectApply(weakMapGet, nativeSources, [this]);
-            return masked !== undefined ? masked : reflectApply(functionToString, this, []);
+            if (masked !== undefined) return masked;
+            const source = reflectApply(functionToString, this, []);
+            return maskedForeign(this, source);
         }
     }).toString;
     maskNative(maskedToString);
@@ -294,10 +340,63 @@
     function markStateApplied() {
         if (stateApplied) return;
         stateApplied = true;
+        releaseHolds();
+    }
+
+    function releaseHolds() {
         const waiters = stateWaiters;
         stateWaiters = [];
         for (let i = 0; i < waiters.length; i++) waiters[i]();
     }
+
+    // RA-1: a frame removed from its page (the "clean realm" pattern: a
+    // throw-away about:blank iframe whose fetch or XMLHttpRequest a library
+    // keeps) never gets a first state — its relay went with it — and its
+    // timers never fire, EARLY_HOLD_MS's included, so a call made through it
+    // waited forever. A call from such a realm is not held: it goes straight
+    // to the native function (fetch bound to the parent resolves; XHR throws
+    // that the document is detached, as without SpliceTap). A removed frame's
+    // document has no window any more; pagehide (fired in the frame as it is
+    // removed, and on every navigation away) releases what is already held.
+    const documentDefaultView = (() => {
+        try {
+            // Off globalThis: eslint's browser globals do not list Document.
+            const descriptor = Object.getOwnPropertyDescriptor(globalThis.Document.prototype, 'defaultView');
+            return descriptor && typeof descriptor.get === 'function' ? descriptor.get : null;
+        } catch (e) {
+            return null;
+        }
+    })();
+    let pageHidden = false;
+
+    function realmDetached() {
+        if (!documentDefaultView) return false;
+        try {
+            return reflectApply(documentDefaultView, document, []) === null;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** RA-1: may a call made now wait for the first state? */
+    function mayHold() {
+        return !pageHidden && !realmDetached();
+    }
+
+    try {
+        const windowAddListener = typeof window.addEventListener === 'function' ? window.addEventListener : null;
+        if (windowAddListener) {
+            reflectApply(windowAddListener, window, ['pagehide', (event) => {
+                if (event && event.persisted === true) return; // into the back/forward cache: it comes back
+                pageHidden = true;
+                releaseHolds();
+            }, { __proto__: null, capture: true }]);
+        }
+    } catch (e) { /* no window events: nothing to release */ }
+
+    // RA-1: the hold's timer, as this realm had it before any page script.
+    const holdTimeout = typeof setTimeout === 'function' ? setTimeout : null;
+    const holdClearTimeout = typeof clearTimeout === 'function' ? clearTimeout : null;
 
     /**
      * EARLY: resolves when the first state is applied or EARLY_HOLD_MS pass;
@@ -315,20 +414,21 @@
             }
             let settled = false;
             let timer = null;
+            const stopTimer = () => { if (timer !== null && holdClearTimeout) holdClearTimeout(timer); };
             const onAbort = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                stopTimer();
                 reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                stopTimer();
                 if (signal) signal.removeEventListener('abort', onAbort);
                 resolve();
             };
-            timer = setTimeout(finish, EARLY_HOLD_MS);
+            if (holdTimeout) timer = holdTimeout(finish, EARLY_HOLD_MS);
             stateWaiters[stateWaiters.length] = finish;
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -776,6 +876,20 @@
     }
 
     /**
+     * RA-2: does a rule whose URL and method match this request have a
+     * GraphQL or payload condition (so the body must be read)? Asked of the
+     * relay, which holds the rules.
+     */
+    function bodyConditionApplies(absUrl, rawUrl, method) {
+        const query = objectCreate(null);
+        query.kind = 'needsBody';
+        query.url = absUrl;
+        query.altUrl = rawUrl;
+        query.method = method;
+        return askRelay(query) === true;
+    }
+
+    /**
      * PER-32: confirm the relay's extension still exists before applying a
      * rule. After a reload, update or uninstall the relay in an open tab is
      * cut off, but this frame would keep serving its last rules. The relay
@@ -1013,20 +1127,55 @@
     // graphql-upload FormData convention (an "operations" field carrying the
     // JSON payload), and Request objects. Returns null (rather than throwing)
     // when the body can't be read as text.
+    //
+    // RA-2: an init's body is the body (a Request's own is not read in its
+    // place), and a body that is a stream is never waited on: a streaming
+    // upload (duplex: 'half') ends when the page closes it, and the request
+    // used to wait for that before it left. Unreadable: no body condition
+    // matches it.
     async function readBodyText(resource, config, isRequestObj) {
-        const raw = config && 'body' in config ? config.body : undefined;
-        if (typeof raw === 'string') return raw;
-        if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
-            return raw.toString();
+        const raw = config && typeof config === 'object' && 'body' in config ? config.body : undefined;
+        if (raw !== undefined && raw !== null) {
+            if (typeof raw === 'string') return raw;
+            if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
+                return raw.toString();
+            }
+            if (typeof FormData !== 'undefined' && raw instanceof FormData) {
+                const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
+                return typeof ops === 'string' ? ops : null;
+            }
+            return null;
         }
-        if (typeof FormData !== 'undefined' && raw instanceof FormData) {
-            const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
-            return typeof ops === 'string' ? ops : null;
-        }
-        if (isRequestObj) {
-            return await resource.clone().text().catch(() => null);
-        }
+        if (isRequestObj) return readRequestText(resource);
         return null;
+    }
+
+    // RA-2: a Request built from a stream cannot be made 'no-cors' (Chrome
+    // refuses only that body), so this probe tells one apart without
+    // touching the stream; any other body is read from the probe, a copy.
+    const STREAM_PROBE = { __proto__: null, mode: 'no-cors', method: 'POST', cache: 'default' };
+    async function readRequestText(request) {
+        let probe;
+        try {
+            probe = new NativeRequest(request.clone(), STREAM_PROBE);
+        } catch (e) {
+            return null; // a stream (or an unusable Request): not waited on
+        }
+        try {
+            return await probe.text();
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // RC-1: a Request whose body a fetch() call took (as fetch does) -> the
+    // page's own Request, whose signal is the one the page aborts.
+    const takenRequests = new NativeWeakMap();
+
+    /** The page's own signal for a Request this file may have taken over. */
+    function requestSignal(request) {
+        const original = reflectApply(weakMapGet, takenRequests, [request]);
+        return (original || request).signal;
     }
 
     // PER-11: everything a Request carries, as a fetch init for a new URL.
@@ -1043,7 +1192,7 @@
             referrerPolicy: request.referrerPolicy,
             integrity: request.integrity,
             keepalive: request.keepalive,
-            signal: request.signal
+            signal: requestSignal(request)
         };
         if (request.mode !== 'navigate') init.mode = request.mode;
         if (request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null) {
@@ -1667,6 +1816,9 @@
     const MAX_REDIRECTS = 20;
     // Marks an init this file built to follow a mocked redirect, with the hop count.
     const REDIRECT_HOPS = typeof Symbol === 'function' ? Symbol('splicetapRedirectHops') : '__splicetapRedirectHops';
+    // RC-2: the inits this file builds to follow a mocked redirect, with
+    // their hop count (the snapshot of an init reads no symbol of it).
+    const redirectInitHops = new NativeWeakMap();
     // Headers that describe a request body, dropped when a redirect turns the request into a GET.
     const REQUEST_BODY_HEADERS = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 
@@ -1701,7 +1853,7 @@
             init.headers = headers;
         }
         init.redirect = 'follow';
-        init[REDIRECT_HOPS] = hops;
+        reflectApply(weakMapSet, redirectInitHops, [init, hops]);
 
         // Through this file's own fetch, not window.fetch: a page wrapper
         // around fetch would otherwise see one call twice.
@@ -2432,11 +2584,16 @@
         // throws, as the native one.
         spliceTapFetch = ({
             fetch(...args) {
-                if (!stateApplied) return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+                if (!stateApplied) {
+                    if (!mayHold()) return reflectApply(originalFetch, this, args); // RA-1
+                    const held = snapshotFetchArgs(this, args); // EARLY
+                    return isArray(held) ? heldFetch(this, held) : held;
+                }
                 if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                     return originalFetch.apply(this, args);
                 }
-                return reflectApply(handleInterceptedFetch, this, [Date.now(), snapshotFetchArgs(args), false]);
+                const call = snapshotFetchArgs(this, args);
+                return isArray(call) ? reflectApply(handleInterceptedFetch, this, [Date.now(), call, false]) : call;
             }
         }).fetch;
 
@@ -2444,31 +2601,168 @@
         // init — its headers and body — before it returns; the interceptor
         // may wait (for the first state, a body read, a delay) before the
         // request leaves, and used to send whatever the page's shared init
-        // object held by then. The init's members are read once, here, in a
-        // null-prototype copy; headers and a mutable body are copied.
-        const INIT_KEYS = ['method', 'headers', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer',
-            'referrerPolicy', 'integrity', 'keepalive', 'signal', 'priority', 'duplex', 'window', 'attributionReporting'];
-        function snapshotFetchArgs(args) {
-            const init = args[1];
-            if (init === null || init === undefined || typeof init !== 'object') return args;
-            const copy = objectCreate(null);
-            for (let i = 0; i < INIT_KEYS.length; i++) {
-                const key = INIT_KEYS[i];
-                const value = init[key];
-                if (value !== undefined) copy[key] = value;
+        // object held by then.
+        //
+        // RC-2: which members are read is the browser's business, not a list
+        // here: a fixed list dropped every member it lacked
+        // (targetAddressSpace, privateToken, browsingTopics,
+        // adAuctionHeaders, sharedStorageWritable, and whatever comes next),
+        // so Chrome never saw them. The init is read once, by the browser's
+        // own Request constructor through a recording proxy; what it read is
+        // what the copy holds, and what is passed on.
+        //
+        // RC-1: fetch() never throws: arguments that constructor refuses go to
+        // the native fetch with what was read (a member whose getter threw
+        // throws again), so the page gets the browser's own rejection, with
+        // the browser's own message.
+        const requestGetter = (name) => (objectGetOwnPropertyDescriptor(NativeRequest.prototype, name) || EMPTY_RECORD).get;
+        const requestUrlOf = requestGetter('url');
+        const requestMethodOf = requestGetter('method');
+        const requestHeadersOf = requestGetter('headers');
+        const requestBodyOf = requestGetter('body');
+        const requestBodyUsed = requestGetter('bodyUsed');
+        const requestClone = NativeRequest.prototype.clone;
+        const NativeProxy = Proxy;
+        const reflectGet = Reflect.get;
+
+        /** A Request object of this realm's (a brand check, not instanceof: no page code runs). */
+        function isRequestObject(value) {
+            if (value === null || typeof value !== 'object' || !requestUrlOf) return false;
+            try {
+                reflectApply(requestUrlOf, value, []);
+                return true;
+            } catch (e) {
+                return false;
             }
-            if (init[REDIRECT_HOPS] !== undefined) copy[REDIRECT_HOPS] = init[REDIRECT_HOPS];
-            if (copy.headers !== undefined && copy.headers !== null) {
+        }
+
+        /** A Request whose body native fetch() would take, unread and unused. */
+        function hasUnusedBody(request) {
+            try {
+                return !reflectApply(requestBodyUsed, request, []) &&
+                    (!requestBodyOf || reflectApply(requestBodyOf, request, []) !== null);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        /**
+         * The call's arguments as they are now ([resource, init, ...rest]),
+         * or — when fetch() itself must answer — its promise.
+         */
+        function snapshotFetchArgs(thisArg, args) {
+            try {
+                return snapshotFetchCall(thisArg, args);
+            } catch (e) {
+                // Not expected: leave the call to the browser.
+                return reflectApply(originalFetch, thisArg, args);
+            }
+        }
+
+        function snapshotFetchCall(thisArg, args) {
+            const input = args[0];
+            const init = args[1];
+            const inputIsRequest = isRequestObject(input);
+            let resource = input;
+            if (!inputIsRequest) {
+                if (args.length === 0 || typeof input === 'symbol') return reflectApply(originalFetch, thisArg, args);
+                // Converted once, as fetch does: a URL object changed after
+                // the call does not change the request.
                 try {
-                    copy.headers = new NativeHeaders(copy.headers);
-                } catch (e) {
-                    return args; // malformed: the native call rejects it as it would have
+                    resource = `${input}`;
+                } catch (error) {
+                    return Promise.reject(error);
                 }
             }
+            const out = [resource];
+            for (let i = 1; i < args.length; i++) out[i] = args[i];
+            if (init === undefined || init === null) {
+                // A Request's body is the call's: taken now, as fetch() does
+                // (request.bodyUsed is true once it returns).
+                if (inputIsRequest && hasUnusedBody(input)) out[0] = takeRequest(input);
+                return out;
+            }
+            if (typeof init !== 'object' && typeof init !== 'function') {
+                return reflectApply(originalFetch, thisArg, [resource, init]); // not a RequestInit: the browser says so
+            }
+
+            const reads = objectCreate(null);
+            const keys = [];
+            let failedKey = null;
+            let failure;
+            const recorder = new NativeProxy(init, {
+                __proto__: null,
+                get(target, key) {
+                    let value;
+                    try {
+                        value = reflectGet(target, key);
+                    } catch (error) {
+                        if (typeof key === 'string') {
+                            failedKey = key;
+                            failure = error;
+                        }
+                        throw error;
+                    }
+                    if (typeof key !== 'string') return value;
+                    if (!hasOwn(reads, key)) keys[keys.length] = key;
+                    reads[key] = value;
+                    // The body is copied below, not here: a stream would be
+                    // taken, and an object's toString would run twice.
+                    return key === 'body' ? undefined : value;
+                }
+            });
+            const takesInputBody = inputIsRequest && hasUnusedBody(input);
+            let checked;
+            try {
+                // A Request whose body is not the call's to take is checked
+                // through a clone, so the check takes nothing.
+                const checkInput = inputIsRequest ? (takesInputBody ? reflectApply(requestClone, input, []) : input) : resolveUrl(resource);
+                checked = new NativeRequest(checkInput, recorder);
+            } catch (error) {
+                return replayToNative(thisArg, inputIsRequest ? input : resource, keys, reads, failedKey, failure);
+            }
+
+            const copy = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) {
+                const value = reads[keys[i]];
+                if (value !== undefined) copy[keys[i]] = value;
+            }
+            if (copy.method !== undefined && requestMethodOf) copy.method = reflectApply(requestMethodOf, checked, []);
+            // The headers as the constructor read them (the page's own
+            // object, record or list is not read again).
+            if (copy.headers !== undefined && requestHeadersOf) copy.headers = reflectApply(requestHeadersOf, checked, []);
             if (copy.body !== undefined) copy.body = snapshotBody(copy.body);
-            const out = [args[0], copy];
-            for (let i = 2; i < args.length; i++) out[i] = args[i];
+            const hops = reflectApply(weakMapGet, redirectInitHops, [init]);
+            if (hops !== undefined) copy[REDIRECT_HOPS] = hops;
+            out[1] = copy;
+            if (takesInputBody && (copy.body === undefined || copy.body === null)) {
+                out[0] = takeRequest(input); // the input's body is the call's (see above)
+            }
             return out;
+        }
+
+        /** The page's Request, its body taken by a copy (bodyUsed is now true, as natively). */
+        function takeRequest(request) {
+            const taken = new NativeRequest(request);
+            reflectApply(weakMapSet, takenRequests, [taken, request]);
+            return taken;
+        }
+
+        /**
+         * RC-1: what fetch() answers for arguments the Request constructor
+         * refused: the same members, read once already, given to the native
+         * fetch — its rejection, its message.
+         */
+        function replayToNative(thisArg, input, keys, reads, failedKey, failure) {
+            const replay = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) replay[keys[i]] = reads[keys[i]];
+            if (failedKey !== null) {
+                const thrown = failure;
+                defineProperty(replay, failedKey, {
+                    __proto__: null, enumerable: true, configurable: true, get() { throw thrown; }
+                });
+            }
+            return reflectApply(originalFetch, thisArg, [input, replay]);
         }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
         maskNative(spliceTapFetch);
@@ -2478,7 +2772,7 @@
         async function heldFetch(thisArg, args) {
             const startedAt = Date.now();
             const init = args[1];
-            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? args[0].signal : null);
+            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? requestSignal(args[0]) : null);
             await holdForState(signal);
             if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                 return reflectApply(originalFetch, thisArg, args);
@@ -2503,7 +2797,7 @@
 
             // Q-13: honor AbortController/signal on the mock/patch paths (the
             // real originalFetch calls below already honor it themselves).
-            const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
+            const signal = (config && config.signal) || (isRequestObj ? requestSignal(resource) : null);
             if (signal && signal.aborted) {
                 return Promise.reject(abortError(signal));
             }
@@ -2526,8 +2820,10 @@
             // 3. Body text: only read it if some enabled rule needs graphql
             //    matching (perf: avoid consuming/reading the body otherwise).
             //    B2-F7: or has a payload condition.
+            // RA-2: and only when such a rule's URL and method match this
+            // request — a rule for one endpoint made every fetch wait.
             let bodyText = null;
-            if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+            if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                 bodyText = await readBodyText(resource, config, isRequestObj);
                 if (bodyText === null) {
                     log('A rule matches on the request body, but this request body could not be read as text', { url, method });
@@ -2554,7 +2850,7 @@
                         config = args[1];
                         isRequestObj = false;
                         if (tmState._anyRuleUsesHeaders) headers = collectRequestHeaders(resource, config, false);
-                        if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+                        if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                             bodyText = await readBodyText(resource, config, false);
                         }
                     }
@@ -2791,6 +3087,7 @@
             if (stateApplied && (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed()))) {
                 return xhr;
             }
+            if (!stateApplied && realmDetached()) return xhr; // RA-1: nothing will ever answer here
             interceptXHR(xhr);
             return xhr;
         };
@@ -2823,6 +3120,9 @@
         }
         window.XMLHttpRequest = Wrapper;
     }
+
+    // RA-3: EventTarget.prototype.addEventListener, before any page script.
+    const xhrEventTargetAdd = typeof globalThis.EventTarget === 'function' ? globalThis.EventTarget.prototype.addEventListener : null;
 
     /** Take over one XHR instance: every override is an own property (PER-43). */
     function interceptXHR(xhr) {
@@ -2870,6 +3170,9 @@
         let holding = false;
         // BUG-12: true once `loadstart` has been fired for the current request.
         let startFired = false;
+        // RA-3: that loadstart was fired by a held send(); the native send()'s
+        // own, if the request leaves through it, is a duplicate.
+        let heldStart = false;
         let heldSince = 0;
         // BUG-1: send() was called and the native object may not know it yet
         // (held, delayed or answered here): setRequestHeader() now throws, as
@@ -3127,8 +3430,10 @@
             isMocked = true;
             requestBody = extracted;
             if (!requestIsAsync) return;
-            startFired = true;
-            fireProgress(xhr, 'loadstart', 0, 0, false);
+            if (!startFired) { // RA-3: a send() held for the first state announced it already
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             startUpload(extracted);
         }
 
@@ -3197,13 +3502,16 @@
             let pageValue = limit;
             const budget = (value) => (value > 0 ? Math.max(1, value - elapsed) : value);
             reflectApply(setter, xhr, [budget(limit)]);
-            defineProperty(xhr, 'timeout', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
                 enumerable: false, // RC-12
                 get() { return pageValue; },
                 set(value) { pageValue = value; reflectApply(setter, xhr, [budget(value)]); }
-            });
+            };
+            maskNative(accessor.get, 'get timeout'); // RA-5
+            maskNative(accessor.set, 'set timeout');
+            defineProperty(xhr, 'timeout', accessor);
             overridden.timeout = true;
             restoreTimeout = () => reflectApply(setter, xhr, [pageValue]);
         }
@@ -3222,7 +3530,7 @@
             }
             let parsed;
             let built = false;
-            defineProperty(xhr, 'responseXML', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
                 enumerable: false, // RC-12
@@ -3233,7 +3541,9 @@
                     }
                     return parsed;
                 }
-            });
+            };
+            maskNative(accessor.get, 'get responseXML'); // RA-5
+            defineProperty(xhr, 'responseXML', accessor);
             overridden.responseXML = true;
         }
 
@@ -3863,6 +4173,22 @@
             finishMock(text, status, statusText, headers, raw.buffer, real.url);
         }
 
+        // RA-3: a send() held for the first state fires loadstart from inside
+        // send(), as natively; when the request then leaves through the
+        // native send(), that one's own loadstart is the second, and is
+        // stopped here. This listener is the object's first (the page has
+        // had no chance to add one), so no page listener sees the duplicate.
+        // Not on xhr.upload: a listener there makes a cross-origin request
+        // preflighted.
+        if (!stateApplied && xhrEventTargetAdd) {
+            reflectApply(xhrEventTargetAdd, xhr, ['loadstart', function onNativeLoadstart(event) {
+                if (heldStart && event.isTrusted) {
+                    heldStart = false;
+                    event.stopImmediatePropagation();
+                }
+            }]);
+        }
+
         // Override open
         defineOwn(xhr, 'open', function open(method, url, ...args) {
             // PER-15: open() starts over, as natively. A mocked response's
@@ -3882,6 +4208,7 @@
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
             startFired = false;
+            heldStart = false;
             sendFlag = false;
             heldSince = 0;
             held = false;
@@ -4060,8 +4387,21 @@
                 let current = 0;
                 try { current = xhr.timeout; } catch (e) { /* no timeout */ }
                 passTimeoutBudget(current, Date.now() - heldSince);
-                reflectApply(sendOverride, xhr, args);
+                try {
+                    reflectApply(sendOverride, xhr, args);
+                } catch (error) {
+                    // RA-1: released because the frame was removed — its
+                    // document is gone, and so is anyone to tell.
+                    if (!realmDetached()) throw error;
+                }
             });
+            // RA-3: loadstart from inside send(), as natively, though the
+            // request waits (an upload's loadstart comes when it leaves).
+            if (gen === generation && holding && !startFired) {
+                startFired = true;
+                heldStart = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
         }
 
         // Override send — this is where matching now happens (headers + body are only known here)
@@ -4071,6 +4411,11 @@
                 // As natively: send() again while the first is in flight.
                 throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.",
                     'InvalidStateError');
+            }
+            // RA-1: a removed frame's (or a page going away) cannot wait.
+            if (!stateApplied && heldSince === 0 && !mayHold()) {
+                sendFlag = true;
+                return reflectApply(originalSend, this, arguments);
             }
             // EARLY: synchronous XHR cannot wait, and passes through.
             if (!stateApplied && requestIsAsync && heldSince === 0) {
@@ -4397,6 +4742,7 @@
             }
             return openEventSource(args, new.target);
         };
+        maskNative(EventSourceWrapper); // RA-5
         installEventSourceWrapper(EventSourceWrapper);
     }
 
@@ -4447,6 +4793,7 @@
             return reflectConstruct(NativeEventSource, args, newTarget);
         }
 
+        if (!stateApplied && !mayHold()) return reflectConstruct(NativeEventSource, args, newTarget); // RA-1
         if (!stateApplied) {
             // EARLY: CONNECTING on a stand-in until the first state (or
             // EARLY_HOLD_MS); then the rule now present, or the real stream.
@@ -4568,48 +4915,144 @@
         }
         facade.close = close;
 
-        const hidden = (value) => ({ __proto__: null, value, writable: false, enumerable: false, configurable: true });
-        defineProperty(target, 'url', hidden(absUrl));
-        defineProperty(target, 'withCredentials', hidden(withCredentials));
-        defineProperty(target, 'readyState', { __proto__: null, get: readyState, enumerable: false, configurable: true });
-        defineOwn(target, 'close', close);
-        // Listeners for any event type are re-dispatched from the real
-        // connection, which names its own types (`event: update`).
-        defineOwn(target, 'addEventListener', function addEventListener(type) {
-            if (arguments.length > 0) forward(type);
-            return reflectApply(eventTargetAdd, this, arguments);
-        });
-        defineHandler(target, 'open', forward);
-        defineHandler(target, 'message', forward);
-        defineHandler(target, 'error', forward);
+        // RA-3: the stand-in has no own properties: EventSource.prototype's
+        // own members answer for it (see installFacadeHooks), so
+        // EventSource.prototype.close.call(es), the readyState getter and
+        // Object.getOwnPropertyNames(es) behave as on a native one.
+        facade.url = absUrl;
+        facade.withCredentials = withCredentials;
+        facade.readyState = readyState;
+        facade.forward = forward;
+        facade.handlers = objectCreate(null);
+        facadeHandlers(facade);
+        installFacadeHooks();
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            if (contains(prototypeHandlers, type)) continue;
+            // A runtime whose EventSource.prototype lacks the attribute (not Chrome): an own one.
+            defineProperty(target, 'on' + type, {
+                __proto__: null,
+                enumerable: false,
+                configurable: true,
+                get() { return facade.getHandler(type); },
+                set(value) { facade.setHandler(type, value); }
+            });
+        }
+        reflectApply(weakMapSet, eventSourceFacades, [target, facade]);
         return facade;
     }
 
+    // RA-3: stand-in EventSource -> its facade.
+    const eventSourceFacades = new NativeWeakMap();
+    let facadeHooksInstalled = false;
+    const ES_HANDLER_TYPES = ['open', 'message', 'error'];
+
     /**
-     * An `on<type>` event handler attribute: its listener is registered when
-     * it is first set, and calls whatever handler is current, as natively.
+     * RA-3: EventSource.prototype's own accessors and close() answer for a
+     * stand-in as for a native object: each one serves a stand-in from its
+     * facade and anything else through the native member. Installed the
+     * first time a stand-in is made (a page that never opens an EventSource
+     * early or under a rule keeps the native prototype untouched).
+     * addEventListener on the prototype learns which event types a stand-in
+     * must re-dispatch from its real connection; for anything else it is
+     * EventTarget.prototype's, looked up at each call as inheritance would.
      */
-    function defineHandler(target, type, forward) {
-        let handler = null;
-        let registered = false;
-        function invoke(event) {
-            if (typeof handler === 'function') return reflectApply(handler, target, [event]);
-            return undefined;
-        }
-        defineProperty(target, 'on' + type, {
+    function installFacadeHooks() {
+        if (facadeHooksInstalled) return;
+        facadeHooksInstalled = true;
+        const proto = NativeEventSource.prototype;
+        const facadeOf = (object) => reflectApply(weakMapGet, eventSourceFacades, [object]);
+        const define = (name, descriptor) => {
+            try {
+                defineProperty(proto, name, descriptor);
+            } catch (e) { /* a frozen prototype: its stand-ins keep the native members */ }
+        };
+        const nativeDescriptor = (name) => objectGetOwnPropertyDescriptor(proto, name) || EMPTY_RECORD;
+
+        const getters = {
             __proto__: null,
-            enumerable: false,
-            configurable: true,
-            get() { return handler; },
-            set(value) {
-                handler = typeof value === 'function' ? value : null;
-                if (handler && !registered) {
-                    registered = true;
-                    forward(type);
-                    reflectApply(eventTargetAdd, target, [type, invoke]);
-                }
+            get url() { const f = facadeOf(this); return f ? f.url : reflectApply(nativeUrlGet, this, []); },
+            get withCredentials() { const f = facadeOf(this); return f ? f.withCredentials : reflectApply(nativeWithCredentialsGet, this, []); },
+            get readyState() { const f = facadeOf(this); return f ? f.readyState() : reflectApply(nativeReadyStateGet, this, []); }
+        };
+        const nativeUrlGet = nativeDescriptor('url').get;
+        const nativeWithCredentialsGet = nativeDescriptor('withCredentials').get;
+        const nativeReadyStateGet = nativeDescriptor('readyState').get;
+        const names = ['url', 'withCredentials', 'readyState'];
+        for (let i = 0; i < names.length; i++) {
+            const original = nativeDescriptor(names[i]);
+            if (typeof original.get !== 'function') continue;
+            const get = objectGetOwnPropertyDescriptor(getters, names[i]).get;
+            maskNative(get, 'get ' + names[i]);
+            define(names[i], { __proto__: null, get, set: undefined, enumerable: original.enumerable, configurable: true });
+        }
+
+        const nativeClose = nativeEventSourceClose;
+        const methods = {
+            __proto__: null,
+            close() {
+                const f = facadeOf(this);
+                return f ? f.close() : reflectApply(nativeClose, this, []);
+            },
+            addEventListener(type, listener) {
+                const f = facadeOf(this);
+                if (f && arguments.length > 0) f.forward(type);
+                const inherited = NativeEventTarget.prototype.addEventListener;
+                return reflectApply(inherited, this, arguments);
             }
-        });
+        };
+        if (typeof nativeClose === 'function') {
+            maskNative(methods.close, 'close');
+            define('close', { __proto__: null, value: methods.close, writable: true, enumerable: nativeDescriptor('close').enumerable, configurable: true });
+        }
+        maskNative(methods.addEventListener, 'addEventListener');
+        define('addEventListener', { __proto__: null, value: methods.addEventListener, writable: true, enumerable: true, configurable: true });
+
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            const name = 'on' + type;
+            const original = nativeDescriptor(name);
+            if (typeof original.get !== 'function' || typeof original.set !== 'function') continue;
+            const accessor = {
+                __proto__: null,
+                get() {
+                    const f = facadeOf(this);
+                    return f ? f.getHandler(type) : reflectApply(original.get, this, []);
+                },
+                set(value) {
+                    const f = facadeOf(this);
+                    if (f) f.setHandler(type, value);
+                    else reflectApply(original.set, this, [value]);
+                }
+            };
+            maskNative(accessor.get, 'get ' + name);
+            maskNative(accessor.set, 'set ' + name);
+            define(name, { __proto__: null, get: accessor.get, set: accessor.set, enumerable: original.enumerable, configurable: true });
+            prototypeHandlers[prototypeHandlers.length] = type;
+        }
+    }
+    const prototypeHandlers = [];
+
+    /**
+     * An `on<type>` event handler attribute of a stand-in: its listener is
+     * registered when it is first set, and calls whatever handler is
+     * current, as natively.
+     */
+    function facadeHandlers(facade) {
+        const registered = objectCreate(null);
+        facade.getHandler = (type) => (facade.handlers[type] === undefined ? null : facade.handlers[type]);
+        facade.setHandler = (type, value) => {
+            facade.handlers[type] = typeof value === 'function' || (value !== null && typeof value === 'object') ? value : null;
+            if (facade.handlers[type] !== null && !registered[type]) {
+                registered[type] = true;
+                facade.forward(type);
+                reflectApply(eventTargetAdd, facade.target, [type, function invoke(event) {
+                    const handler = facade.handlers[type];
+                    if (typeof handler === 'function') return reflectApply(handler, facade.target, [event]);
+                    return undefined;
+                }]);
+            }
+        };
     }
 
     /**

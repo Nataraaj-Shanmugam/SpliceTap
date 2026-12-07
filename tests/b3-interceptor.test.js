@@ -367,8 +367,12 @@ describe('EVENTSOURCE: rule types', () => {
     test('the rule data never reaches the page: the mocked instance has no own enumerable state', () => {
         const { ES } = esHarness([mockRule('secret', {}, { body: 'data: hidden\n\n' })]);
         const es = new (ES())('/api/feed');
+        // RA-3: EventSource.prototype's own members answer for the stand-in,
+        // so it has no own property where the prototype has the member. This
+        // stand-in prototype has no on<type> attributes (Chrome's has), so
+        // only those are own here; in Chrome the list is empty.
         expect(JSON.stringify(Object.getOwnPropertyNames(es).sort()))
-            .toBe(JSON.stringify(['addEventListener', 'close', 'onerror', 'onmessage', 'onopen', 'readyState', 'url', 'withCredentials']));
+            .toBe(JSON.stringify(['onerror', 'onmessage', 'onopen']));
         for (const name of Object.getOwnPropertyNames(es)) {
             expect(Object.getOwnPropertyDescriptor(es, name).enumerable).toBe(false);
         }

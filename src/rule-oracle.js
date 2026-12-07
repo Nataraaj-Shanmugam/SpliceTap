@@ -192,14 +192,35 @@
         }
 
         /**
+         * RA-2: is there an enabled rule (of any interceptor type) whose URL
+         * and method match and whose GraphQL or payload condition needs the
+         * request body? Only then does the interceptor read a fetch body.
+         */
+        function bodyNeeded(query) {
+            const method = String(query.method || '').toUpperCase();
+            for (let i = 0; i < rules.length; i++) {
+                const rule = rules[i];
+                if (!rule || !rule.enabled) continue;
+                const match = rule.match || {};
+                if (!((match.graphql && match.graphql.operationName) || match.payload)) continue;
+                const ruleMethod = String(match.method || '*').toUpperCase();
+                if (ruleMethod !== '*' && ruleMethod !== method) continue;
+                if (matcher.matchUrl(query.url, match.url) || matcher.matchUrl(query.altUrl, match.url)) return true;
+            }
+            return false;
+        }
+
+        /**
          * Answer one query from the interceptor:
          *   { kind: 'match' | 'requestBody', url, altUrl, method, headers,
          *     bodyText, pageHost, resourceType, counted }  -> rule | null
          *   { kind: 'ahead', targetId, url, altUrl, method } -> boolean
+         *   { kind: 'needsBody', url, altUrl, method } -> boolean
          */
         function answer(query) {
             if (!query || typeof query !== 'object') return null;
             if (query.kind === 'ahead') return conditionalAhead(query);
+            if (query.kind === 'needsBody') return bodyNeeded(query);
             const find = query.kind === 'requestBody' ? matcher.findMatchingRequestBodyRule : matcher.findMatchingRule;
             if (typeof find !== 'function') return null;
             return forPage(withRegexVerdict(find(rules, record(query, query.counted === true)) || null));
