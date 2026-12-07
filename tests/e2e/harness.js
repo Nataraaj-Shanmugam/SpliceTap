@@ -83,11 +83,13 @@ function startServer() {
             return;
         }
 
-        if (url.pathname === '/echo') {
+        if (url.pathname === '/echo' || url.pathname.startsWith('/echo/')) {
             // Everything the network stack actually delivered: lets a test see
-            // a header DNR added or a query param DNR rewrote.
+            // a header DNR added or a query param DNR rewrote. RB-2: also under
+            // /echo/<anything>, with the path as it arrived (encoded).
             json(200, {
                 real: true,
+                path: url.pathname,
                 headers: req.headers,
                 query: Object.fromEntries(url.searchParams.entries())
             });

@@ -428,6 +428,7 @@
     // ISOLATED world), and so does the ReDoS check: an answered rule with a
     // /regex/ pattern carries `regexSafe`. This world has no matcher.
     const processDynamicResponse = sharedPlaceholders && sharedPlaceholders.processDynamicResponse;
+    const processDynamicResponseToString = sharedPlaceholders && sharedPlaceholders.processDynamicResponseToString; // RD-2
     const jsonMergePatch = sharedPatch && sharedPatch.jsonMergePatch;
     const isPatchApplicable = sharedPatch && sharedPatch.isPatchApplicable;
     const reasonPhrase = (sharedPatch && sharedPatch.reasonPhrase) || (() => ''); // B2-F8
@@ -1237,7 +1238,7 @@
         return {
             __proto__: null,
             mode: r.mode || 'static',
-            body: r.body !== undefined ? r.body : objectCreate(null),
+            body: preferBodyText(r), // RD-2
             patch: r.patch !== undefined ? r.patch : objectCreate(null),
             delay: r.delay || 0,
             statusCode: r.statusCode || 200,
@@ -1268,6 +1269,22 @@
         return out;
     }
 
+    // RD-2: prefer bodyText. chrome.storage sorts an object's keys, so a JSON
+    // body stored parsed comes back alphabetised; the rule also carries the
+    // text as it was typed, imported or captured (`response.bodyText`, which
+    // the schema keeps the same JSON as `body`), and that text is served.
+    // It reaches renderBody in a box only this closure can make, so its
+    // placeholders are still filled in JSON string context (QA-4). A rule
+    // without one is served from `body`, as before.
+    const BODY_TEXT = Symbol('bodyText');
+    function preferBodyText(r) {
+        const body = r.body !== undefined ? r.body : objectCreate(null);
+        if (typeof r.bodyText !== 'string' || body === null || typeof body !== 'object') return body;
+        const box = objectCreate(null);
+        box[BODY_TEXT] = r.bodyText;
+        return box;
+    }
+
     /**
      * A rule's mock body as response text. Contract B: serialised with the
      * captured JSON.stringify (a null-prototype body has no toJSON to look
@@ -1275,6 +1292,11 @@
      * token — so a body without placeholders never reaches a String method.
      */
     function renderBody(body, details) {
+        if (body !== null && typeof body === 'object' && typeof body[BODY_TEXT] === 'string') { // RD-2
+            const source = body[BODY_TEXT];
+            if (indexOf(source, '{{') === -1 || typeof processDynamicResponseToString !== 'function') return source;
+            return processDynamicResponseToString(source, details, true);
+        }
         const text = typeof body === 'string' ? body : jsonStringify(body);
         if (typeof text !== 'string' || indexOf(text, '{{') === -1) return text === undefined ? '' : text;
         const processed = processDynamicResponse(body, details);

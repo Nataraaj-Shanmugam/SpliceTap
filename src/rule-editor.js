@@ -2396,9 +2396,15 @@
         }
 
         function warnWholeSite(scope, pattern) {
+            holdForPattern(`This rule answers every request on ${scope.host || 'every site'}. Narrow the URL pattern, or press Save again to keep it.`, pattern);
+        }
+
+        // RB-2: the note under the URL field, holding this pattern's Save once
+        // (PER-61's whole-site warning, and the schema's pattern warnings).
+        function holdForPattern(text, pattern) {
             wholeSiteAsked = pattern;
             const note = $('tmWholeSite');
-            note.textContent = `This rule answers every request on ${scope.host || 'every site'}. Narrow the URL pattern, or press Save again to keep it.`;
+            note.textContent = text;
             note.hidden = false;
             linkDescriptions($('tmUrl'));
             $('tmUrl').focus();
@@ -2547,9 +2553,12 @@
             kvLoad('tmMatchHeaders', match.headers);
             kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
             renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
+            // RD-2: a JSON body as it was written, keys in its order (the
+            // stored object's keys come back sorted); older rules have none.
             $('tmBody').value = res.body === undefined
                 ? ''
-                : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body, null, 2));
+                : (typeof res.body === 'string' ? res.body
+                    : (typeof res.bodyText === 'string' ? res.bodyText : JSON.stringify(res.body, null, 2)));
             $('tmPatch').value = res.patch ? JSON.stringify(res.patch, null, 2) : '';
             $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
             $('tmCode').value = typeof res.code === 'string' ? res.code : '';
@@ -2721,6 +2730,12 @@
                     delete response.patch;
                     delete response.code;
                 }
+                // RD-2: a JSON body is also kept as the text typed, which is
+                // what is served: chrome.storage sorts the object's keys.
+                delete response.bodyText;
+                if (response.body !== null && typeof response.body === 'object') {
+                    response.bodyText = $('tmBody').value.trim();
+                }
                 rule.response = response;
             } else if (type === 'requestBody') {
                 // F3: only the part the chosen mode uses is stored.
@@ -2803,6 +2818,14 @@
                 const verdict = schema.validateRule(rule);
                 if (!verdict.valid) {
                     reportProblems(verdict.errors.map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) })));
+                    return;
+                }
+                // RB-2: a pattern the schema warns about (a regex that spells
+                // non-ASCII text) is held back once; Save again keeps it.
+                const warnings = Array.isArray(verdict.warnings) ? verdict.warnings : [];
+                const pattern = rule.match && rule.match.url;
+                if (warnings.length > 0 && wholeSiteAsked !== pattern) {
+                    holdForPattern(warnings.join(' ') + ' Press Save again to keep it.', pattern);
                     return;
                 }
             }
