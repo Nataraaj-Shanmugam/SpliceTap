@@ -2117,17 +2117,102 @@
 
     // Response.prototype.clone, captured: overrideResponse() reapplies its
     // properties to every clone through it.
+    const NativeResponse = Response;
     const nativeResponseClone = Response.prototype.clone;
 
+    // RC-12: values this file overrides on objects it hands the page (a
+    // mocked Response's url, status…) are read through the prototype's
+    // getter, from a WeakMap, so the objects carry no own properties —
+    // Object.getOwnPropertyNames(response) is [], as natively; it showed
+    // url, type and clone. A hook wraps whatever getter is current when it
+    // is first needed and reads native (masked) through toString.
+    const getOwnDescriptor = Object.getOwnPropertyDescriptor;
+
+    /** A getter named `get <name>`, without a prototype, as native ones are. */
+    function namedGetter(name, read) {
+        const holder = { __proto__: null, get [name]() { return read(this); } };
+        return reflectApply(getOwnDescriptor, null, [holder, name]).get;
+    }
+
+    /** Replace `proto`'s `name` getter by `make(current getter)`; false when it cannot be. */
+    function hookGetter(proto, name, make) {
+        try {
+            const descriptor = proto ? reflectApply(getOwnDescriptor, null, [proto, name]) : undefined;
+            if (!descriptor || typeof descriptor.get !== 'function' || !descriptor.configurable) return false;
+            const getter = maskNative(make(descriptor.get), 'get ' + name);
+            defineProperty(proto, name, {
+                __proto__: null, get: getter, set: descriptor.set, enumerable: descriptor.enumerable, configurable: true
+            });
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    const responseOverrides = new NativeWeakMap();
+    const responseHooks = objectCreate(null); // name → true (hooked) or false (cannot be)
+
+    function responseHook(name) {
+        if (responseHooks[name] === undefined) {
+            responseHooks[name] = hookGetter(NativeResponse.prototype, name, (current) => namedGetter(name, (self) => {
+                const props = reflectApply(weakMapGet, responseOverrides, [self]);
+                return props !== undefined && hasOwn(props, name) ? props[name] : reflectApply(current, self, []);
+            }));
+        }
+        return responseHooks[name];
+    }
+
+    let cloneHooked;
+    function responseCloneHook() {
+        if (cloneHooked === undefined) {
+            cloneHooked = false;
+            try {
+                const descriptor = reflectApply(getOwnDescriptor, null, [NativeResponse.prototype, 'clone']);
+                const current = descriptor && descriptor.value;
+                if (typeof current === 'function' && descriptor.configurable) {
+                    // Method syntax: no prototype, not constructible, as the native one.
+                    const clone = maskNative(({
+                        clone() {
+                            const copy = reflectApply(current, this, []);
+                            const props = reflectApply(weakMapGet, responseOverrides, [this]);
+                            if (props !== undefined) reflectApply(weakMapSet, responseOverrides, [copy, props]);
+                            return copy;
+                        }
+                    }).clone, 'clone');
+                    defineProperty(NativeResponse.prototype, 'clone', {
+                        __proto__: null, value: clone, writable: descriptor.writable, enumerable: descriptor.enumerable, configurable: true
+                    });
+                    cloneHooked = true;
+                }
+            } catch (e) {
+                cloneHooked = false;
+            }
+        }
+        return cloneHooked;
+    }
+
     /**
-     * Own-property overrides on a Response (url, status, ok, type,
-     * redirected). PER-42: clone() returned a plain clone, so a mocked
-     * response's clone lost its url (and the status of a 1xx/6xx mock); the
-     * overrides now carry over to every clone.
+     * Overrides on a Response (url, status, ok, type, redirected). PER-42:
+     * clone() returned a plain clone, so a mocked response's clone lost its
+     * url (and the status of a 1xx/6xx mock); the overrides now carry over
+     * to every clone. RC-12: kept in a WeakMap the prototype reads; own
+     * (non-enumerable) properties only where a prototype cannot be hooked.
      */
     function overrideResponse(response, props) {
         const names = objectKeys(props);
         if (names.length === 0) return response;
+        let hooked = responseCloneHook();
+        for (let i = 0; i < names.length; i++) {
+            if (!responseHook(names[i])) hooked = false;
+        }
+        if (hooked) {
+            // Added to what the response already overrides (a followed
+            // redirect marks a mock's response redirected).
+            const earlier = reflectApply(weakMapGet, responseOverrides, [response]);
+            reflectApply(weakMapSet, responseOverrides, [response,
+                earlier === undefined ? props : objectAssign(objectCreate(null), earlier, props)]);
+            return response;
+        }
         try {
             for (let i = 0; i < names.length; i++) {
                 defineProperty(response, names[i], { __proto__: null, value: props[names[i]], configurable: true });
@@ -3369,9 +3454,9 @@
             return merged;
         }
 
-        /** A read-only own property standing in for the native one (PER-15 records it). */
+        /** A read-only own property standing in for the native one (PER-15 records it); RC-12: not enumerable, so Object.keys(xhr) and JSON.stringify(xhr) see none. */
         function setState(name, value) {
-            defineProperty(xhr, name, { __proto__: null, value, writable: false, enumerable: true, configurable: true });
+            defineProperty(xhr, name, { __proto__: null, value, writable: false, enumerable: false, configurable: true });
             overridden[name] = true;
         }
 
@@ -3653,7 +3738,7 @@
             defineProperty(xhr, 'timeout', {
                 __proto__: null,
                 configurable: true,
-                enumerable: true,
+                enumerable: false, // RC-12
                 get() { return pageValue; },
                 set(value) { pageValue = value; reflectApply(setter, xhr, [budget(value)]); }
             });
@@ -3678,7 +3763,7 @@
             defineProperty(xhr, 'responseXML', {
                 __proto__: null,
                 configurable: true,
-                enumerable: true,
+                enumerable: false, // RC-12
                 get() {
                     if (!built) {
                         built = true;

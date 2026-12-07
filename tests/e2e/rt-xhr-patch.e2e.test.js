@@ -280,6 +280,50 @@ describe('rt-xhr-patch: patched and mocked XHRs behave as native ones', () => {
         });
     });
 
+    describe('RC-12: no own state on patched or mocked objects', () => {
+        test('Object.keys and JSON.stringify of an XHR, and own names of a Response, match native ones', async () => {
+            await open([
+                patchRule,
+                {
+                    id: 'rt-mock', name: 'rt-mock', enabled: true, type: 'mock', match: { url: '*/rt/mock/*', method: '*' },
+                    response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'application/xml' }, body: '<r/>', delay: 0 }
+                },
+                { id: 'rt-delay', name: 'rt-delay', enabled: true, type: 'delay', delayMs: 50, match: { url: '*/rt/delayed/*', method: '*' } }
+            ]);
+            const out = await page.evaluate(async () => {
+                const xhr = (path, timeout) => new Promise((resolve) => {
+                    const x = new XMLHttpRequest();
+                    x.open('GET', path);
+                    if (timeout) x.timeout = timeout;
+                    x.onloadend = () => {
+                        void x.responseXML;
+                        resolve({ keys: Object.keys(x), json: JSON.stringify(x), assigned: Object.keys(Object.assign({}, x)) });
+                    };
+                    x.send();
+                });
+                const response = async (path) => {
+                    const r = await fetch(path);
+                    return { own: Object.getOwnPropertyNames(r), cloneOwn: Object.getOwnPropertyNames(r.clone()), url: r.url };
+                };
+                return {
+                    native: await xhr('/rt/native/text?type=application/json&body=%7B%7D'),
+                    patched: await xhr('/rt/patched/text?type=application/json&body=%7B%7D'),
+                    mocked: await xhr('/rt/mock/doc'),
+                    delayed: await xhr('/rt/delayed/text?body=x', 5000),
+                    nativeResponse: await response('/rt/native/text?body=x'),
+                    mockedResponse: await response('/rt/mock/doc')
+                };
+            });
+            for (const name of ['patched', 'mocked', 'delayed']) {
+                expect([name, out[name]]).toEqual([name, out.native]);
+            }
+            expect(out.native).toEqual({ keys: [], json: '{}', assigned: [] });
+            expect(out.mockedResponse.own).toEqual(out.nativeResponse.own);
+            expect(out.mockedResponse.cloneOwn).toEqual([]);
+            expect(out.mockedResponse.url).toMatch(/\/rt\/mock\/doc$/);
+        });
+    });
+
     test('the page logged no errors across the suite', () => {
         expect(h.allErrors.filter((e) => e.where === 'page')).toEqual([]);
     });

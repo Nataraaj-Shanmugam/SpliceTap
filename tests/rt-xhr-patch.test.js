@@ -407,3 +407,42 @@ describe('RC-7: progress and readystatechange as Chrome fires them', () => {
         expect(totals).toEqual([545, 545]);
     });
 });
+
+describe('RC-12: no enumerable or own state on what the interceptor hands the page', () => {
+    const STATE = ['readyState', 'status', 'statusText', 'responseText', 'response', 'responseURL'];
+    const mockRule = {
+        id: 'm', name: 'M', enabled: true, type: 'mock', match: { url: '*/api/*', method: '*' },
+        response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'application/xml' }, body: '<r/>', delay: 0 }
+    };
+
+    test('a mocked or patched XHR state is not enumerable (Object.keys, JSON.stringify, Object.assign)', async () => {
+        for (const rules of [[mockRule], [patchRule()]]) {
+            const { h } = patched(rules);
+            const xhr = await run(h, 'GET', 'https://example.test/api/x', null);
+            void xhr.responseXML;
+            const enumerable = Object.getOwnPropertyNames(xhr)
+                .filter((name) => [...STATE, 'responseXML'].includes(name) && Object.getOwnPropertyDescriptor(xhr, name).enumerable);
+            expect(enumerable).toEqual([]);
+        }
+    });
+
+    test('a mocked Response has no own properties; url, type and clone() still read as a real one', async () => {
+        const { h } = patched([{
+            id: 'm', name: 'M', enabled: true, type: 'mock', match: { url: '*/api/*', method: '*' },
+            response: { mode: 'static', statusCode: 299, headers: {}, body: { a: 1 }, delay: 0 }
+        }]);
+        const response = await h.fetch('https://example.test/api/x');
+        expect(Object.getOwnPropertyNames(response)).toEqual([]);
+        expect([response.url, response.type, response.status]).toEqual(['https://example.test/api/x', 'basic', 299]);
+        const copy = response.clone();
+        expect(Object.getOwnPropertyNames(copy)).toEqual([]);
+        expect([copy.url, copy.status]).toEqual(['https://example.test/api/x', 299]);
+        expect(await copy.json()).toEqual({ a: 1 });
+        // The prototype's getters and clone still read as native code.
+        expect(Object.getOwnPropertyDescriptor(Response.prototype, 'url').get.toString()).toBe('function get url() { [native code] }');
+        expect(Object.getOwnPropertyDescriptor(Response.prototype, 'url').get.name).toBe('get url');
+        expect(Response.prototype.clone.toString()).toBe('function clone() { [native code] }');
+        // A Response the interceptor did not make is untouched.
+        expect(new Response('x').url).toBe('');
+    });
+});
