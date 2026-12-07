@@ -2499,6 +2499,9 @@
         window.XMLHttpRequest = Wrapper;
     }
 
+    // RA-3: EventTarget.prototype.addEventListener, before any page script.
+    const xhrEventTargetAdd = typeof globalThis.EventTarget === 'function' ? globalThis.EventTarget.prototype.addEventListener : null;
+
     /** Take over one XHR instance: every override is an own property (PER-43). */
     function interceptXHR(xhr) {
         // Request tracking
@@ -2545,6 +2548,9 @@
         let holding = false;
         // BUG-12: true once `loadstart` has been fired for the current request.
         let startFired = false;
+        // RA-3: that loadstart was fired by a held send(); the native send()'s
+        // own, if the request leaves through it, is a duplicate.
+        let heldStart = false;
         let heldSince = 0;
         // BUG-1: send() was called and the native object may not know it yet
         // (held, delayed or answered here): setRequestHeader() now throws, as
@@ -2721,8 +2727,10 @@
             isMocked = true;
             requestBody = body === undefined ? null : body;
             if (!requestIsAsync) return;
-            startFired = true;
-            fireProgress(xhr, 'loadstart', 0, 0, false);
+            if (!startFired) { // RA-3: a send() held for the first state announced it already
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             startUpload(body);
         }
 
@@ -3364,6 +3372,22 @@
             finishMock(text, status, statusText, headers, raw.buffer, real.url);
         }
 
+        // RA-3: a send() held for the first state fires loadstart from inside
+        // send(), as natively; when the request then leaves through the
+        // native send(), that one's own loadstart is the second, and is
+        // stopped here. This listener is the object's first (the page has
+        // had no chance to add one), so no page listener sees the duplicate.
+        // Not on xhr.upload: a listener there makes a cross-origin request
+        // preflighted.
+        if (!stateApplied && xhrEventTargetAdd) {
+            reflectApply(xhrEventTargetAdd, xhr, ['loadstart', function onNativeLoadstart(event) {
+                if (heldStart && event.isTrusted) {
+                    heldStart = false;
+                    event.stopImmediatePropagation();
+                }
+            }]);
+        }
+
         // Override open
         defineOwn(xhr, 'open', function open(method, url, ...args) {
             // PER-15: open() starts over, as natively. A mocked response's
@@ -3383,6 +3407,7 @@
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
             startFired = false;
+            heldStart = false;
             sendFlag = false;
             heldSince = 0;
             held = false;
@@ -3550,6 +3575,13 @@
                     if (!realmDetached()) throw error;
                 }
             });
+            // RA-3: loadstart from inside send(), as natively, though the
+            // request waits (an upload's loadstart comes when it leaves).
+            if (gen === generation && holding && !startFired) {
+                startFired = true;
+                heldStart = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
         }
 
         // Override send — this is where matching now happens (headers + body are only known here)
@@ -4056,48 +4088,144 @@
         }
         facade.close = close;
 
-        const hidden = (value) => ({ __proto__: null, value, writable: false, enumerable: false, configurable: true });
-        defineProperty(target, 'url', hidden(absUrl));
-        defineProperty(target, 'withCredentials', hidden(withCredentials));
-        defineProperty(target, 'readyState', { __proto__: null, get: readyState, enumerable: false, configurable: true });
-        defineOwn(target, 'close', close);
-        // Listeners for any event type are re-dispatched from the real
-        // connection, which names its own types (`event: update`).
-        defineOwn(target, 'addEventListener', function addEventListener(type) {
-            if (arguments.length > 0) forward(type);
-            return reflectApply(eventTargetAdd, this, arguments);
-        });
-        defineHandler(target, 'open', forward);
-        defineHandler(target, 'message', forward);
-        defineHandler(target, 'error', forward);
+        // RA-3: the stand-in has no own properties: EventSource.prototype's
+        // own members answer for it (see installFacadeHooks), so
+        // EventSource.prototype.close.call(es), the readyState getter and
+        // Object.getOwnPropertyNames(es) behave as on a native one.
+        facade.url = absUrl;
+        facade.withCredentials = withCredentials;
+        facade.readyState = readyState;
+        facade.forward = forward;
+        facade.handlers = objectCreate(null);
+        facadeHandlers(facade);
+        installFacadeHooks();
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            if (contains(prototypeHandlers, type)) continue;
+            // A runtime whose EventSource.prototype lacks the attribute (not Chrome): an own one.
+            defineProperty(target, 'on' + type, {
+                __proto__: null,
+                enumerable: false,
+                configurable: true,
+                get() { return facade.getHandler(type); },
+                set(value) { facade.setHandler(type, value); }
+            });
+        }
+        reflectApply(weakMapSet, eventSourceFacades, [target, facade]);
         return facade;
     }
 
+    // RA-3: stand-in EventSource -> its facade.
+    const eventSourceFacades = new NativeWeakMap();
+    let facadeHooksInstalled = false;
+    const ES_HANDLER_TYPES = ['open', 'message', 'error'];
+
     /**
-     * An `on<type>` event handler attribute: its listener is registered when
-     * it is first set, and calls whatever handler is current, as natively.
+     * RA-3: EventSource.prototype's own accessors and close() answer for a
+     * stand-in as for a native object: each one serves a stand-in from its
+     * facade and anything else through the native member. Installed the
+     * first time a stand-in is made (a page that never opens an EventSource
+     * early or under a rule keeps the native prototype untouched).
+     * addEventListener on the prototype learns which event types a stand-in
+     * must re-dispatch from its real connection; for anything else it is
+     * EventTarget.prototype's, looked up at each call as inheritance would.
      */
-    function defineHandler(target, type, forward) {
-        let handler = null;
-        let registered = false;
-        function invoke(event) {
-            if (typeof handler === 'function') return reflectApply(handler, target, [event]);
-            return undefined;
-        }
-        defineProperty(target, 'on' + type, {
+    function installFacadeHooks() {
+        if (facadeHooksInstalled) return;
+        facadeHooksInstalled = true;
+        const proto = NativeEventSource.prototype;
+        const facadeOf = (object) => reflectApply(weakMapGet, eventSourceFacades, [object]);
+        const define = (name, descriptor) => {
+            try {
+                defineProperty(proto, name, descriptor);
+            } catch (e) { /* a frozen prototype: its stand-ins keep the native members */ }
+        };
+        const nativeDescriptor = (name) => objectGetOwnPropertyDescriptor(proto, name) || EMPTY_RECORD;
+
+        const getters = {
             __proto__: null,
-            enumerable: false,
-            configurable: true,
-            get() { return handler; },
-            set(value) {
-                handler = typeof value === 'function' ? value : null;
-                if (handler && !registered) {
-                    registered = true;
-                    forward(type);
-                    reflectApply(eventTargetAdd, target, [type, invoke]);
-                }
+            get url() { const f = facadeOf(this); return f ? f.url : reflectApply(nativeUrlGet, this, []); },
+            get withCredentials() { const f = facadeOf(this); return f ? f.withCredentials : reflectApply(nativeWithCredentialsGet, this, []); },
+            get readyState() { const f = facadeOf(this); return f ? f.readyState() : reflectApply(nativeReadyStateGet, this, []); }
+        };
+        const nativeUrlGet = nativeDescriptor('url').get;
+        const nativeWithCredentialsGet = nativeDescriptor('withCredentials').get;
+        const nativeReadyStateGet = nativeDescriptor('readyState').get;
+        const names = ['url', 'withCredentials', 'readyState'];
+        for (let i = 0; i < names.length; i++) {
+            const original = nativeDescriptor(names[i]);
+            if (typeof original.get !== 'function') continue;
+            const get = objectGetOwnPropertyDescriptor(getters, names[i]).get;
+            maskNative(get, 'get ' + names[i]);
+            define(names[i], { __proto__: null, get, set: undefined, enumerable: original.enumerable, configurable: true });
+        }
+
+        const nativeClose = nativeEventSourceClose;
+        const methods = {
+            __proto__: null,
+            close() {
+                const f = facadeOf(this);
+                return f ? f.close() : reflectApply(nativeClose, this, []);
+            },
+            addEventListener(type, listener) {
+                const f = facadeOf(this);
+                if (f && arguments.length > 0) f.forward(type);
+                const inherited = NativeEventTarget.prototype.addEventListener;
+                return reflectApply(inherited, this, arguments);
             }
-        });
+        };
+        if (typeof nativeClose === 'function') {
+            maskNative(methods.close, 'close');
+            define('close', { __proto__: null, value: methods.close, writable: true, enumerable: nativeDescriptor('close').enumerable, configurable: true });
+        }
+        maskNative(methods.addEventListener, 'addEventListener');
+        define('addEventListener', { __proto__: null, value: methods.addEventListener, writable: true, enumerable: true, configurable: true });
+
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            const name = 'on' + type;
+            const original = nativeDescriptor(name);
+            if (typeof original.get !== 'function' || typeof original.set !== 'function') continue;
+            const accessor = {
+                __proto__: null,
+                get() {
+                    const f = facadeOf(this);
+                    return f ? f.getHandler(type) : reflectApply(original.get, this, []);
+                },
+                set(value) {
+                    const f = facadeOf(this);
+                    if (f) f.setHandler(type, value);
+                    else reflectApply(original.set, this, [value]);
+                }
+            };
+            maskNative(accessor.get, 'get ' + name);
+            maskNative(accessor.set, 'set ' + name);
+            define(name, { __proto__: null, get: accessor.get, set: accessor.set, enumerable: original.enumerable, configurable: true });
+            prototypeHandlers[prototypeHandlers.length] = type;
+        }
+    }
+    const prototypeHandlers = [];
+
+    /**
+     * An `on<type>` event handler attribute of a stand-in: its listener is
+     * registered when it is first set, and calls whatever handler is
+     * current, as natively.
+     */
+    function facadeHandlers(facade) {
+        const registered = objectCreate(null);
+        facade.getHandler = (type) => (facade.handlers[type] === undefined ? null : facade.handlers[type]);
+        facade.setHandler = (type, value) => {
+            facade.handlers[type] = typeof value === 'function' || (value !== null && typeof value === 'object') ? value : null;
+            if (facade.handlers[type] !== null && !registered[type]) {
+                registered[type] = true;
+                facade.forward(type);
+                reflectApply(eventTargetAdd, facade.target, [type, function invoke(event) {
+                    const handler = facade.handlers[type];
+                    if (typeof handler === 'function') return reflectApply(handler, facade.target, [event]);
+                    return undefined;
+                }]);
+            }
+        };
     }
 
     /**

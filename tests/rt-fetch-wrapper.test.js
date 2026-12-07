@@ -14,7 +14,7 @@
 const vm = require('vm');
 const { createInterceptor } = require('./helpers/injected-harness');
 
-const { ReadableStream } = globalThis;
+const { ReadableStream, MessageEvent } = globalThis;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -340,5 +340,74 @@ describe('RA-2: a request body is read only when a rule needs it, and a stream n
         ]);
         expect(h.oracle.answer({ kind: 'needsBody', url: 'https://example.test/api/submit', method: 'POST' })).toBe(false);
         expect(h.oracle.answer({ kind: 'needsBody', url: 'https://example.test/api/other', method: 'POST' })).toBe(true);
+    });
+});
+
+// --- RA-3: objects made before the first state behave natively ----------------
+
+describe('RA-3: an XHR sent before the first state', () => {
+    test('fires loadstart from inside send(), once, then completes natively', async () => {
+        const h = createInterceptor();
+        const xhr = h.newXHR();
+        const seen = [];
+        xhr.addEventListener('loadstart', () => seen.push('loadstart'));
+        xhr.open('GET', 'https://example.test/api/early');
+        const done = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
+        xhr.send();
+        expect(seen).toEqual(['loadstart']);
+        h.syncState({ rules: [] });
+        await done;
+        expect(xhr.status).toBe(200);
+        expect(seen).toEqual(['loadstart']);
+    });
+
+    test('a rule that mocks it after the hold does not announce the start again', async () => {
+        const h = createInterceptor();
+        const xhr = h.newXHR();
+        const seen = [];
+        xhr.addEventListener('loadstart', () => seen.push('loadstart'));
+        xhr.open('GET', 'https://example.test/api/early');
+        const done = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
+        xhr.send();
+        h.syncState({ rules: [mockRule('m', { url: '*/api/early*' })] });
+        await done;
+        expect(JSON.parse(xhr.responseText)).toEqual({ mocked: 'm' });
+        expect(seen).toEqual(['loadstart']);
+    });
+});
+
+describe('RA-3: an EventSource made before the first state', () => {
+    test('the stand-in has no own members: EventSource.prototype answers for it', async () => {
+        const native = nativeEventSource();
+        const h = createInterceptor({ EventSource: native.EventSource });
+        const ES = h.window.EventSource;
+        const es = new ES('/sse/feed');
+        for (const name of ['url', 'withCredentials', 'readyState', 'close', 'addEventListener']) {
+            expect(Object.getOwnPropertyNames(es)).not.toContain(name);
+        }
+        const proto = ES.prototype;
+        expect(Object.getOwnPropertyDescriptor(proto, 'url').get.call(es)).toBe('https://example.test/sse/feed');
+        expect(Object.getOwnPropertyDescriptor(proto, 'readyState').get.call(es)).toBe(0);
+        const updates = [];
+        es.addEventListener('update', (event) => updates.push(event.data));
+        h.syncState({ rules: [] });
+        await wait(0);
+        expect(native.built).toHaveLength(1);
+        native.built[0].dispatchEvent(new MessageEvent('update', { data: 'u1' }));
+        expect(updates).toEqual(['u1']);
+        proto.close.call(es);
+        expect(Object.getOwnPropertyDescriptor(proto, 'readyState').get.call(es)).toBe(2);
+        expect(Function.prototype.toString.call(proto.close)).toBe('function close() { [native code] }');
+    });
+
+    test('a native EventSource still gets the native members', () => {
+        const native = nativeEventSource();
+        const h = createInterceptor({ EventSource: native.EventSource });
+        new h.window.EventSource('/sse/early'); // installs the prototype's members
+        h.syncState({ rules: [] });
+        const es = new h.window.EventSource('/sse/later');
+        expect(es).toBe(native.built[native.built.length - 1]);
+        expect(es.url).toBe('https://example.test/sse/later');
+        expect(es.readyState).toBe(0);
     });
 });

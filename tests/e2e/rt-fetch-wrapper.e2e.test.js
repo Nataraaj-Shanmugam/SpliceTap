@@ -36,6 +36,20 @@ const DETACHED_HEAD = '<script>' +
     'race(cleanFetch("/api/rt-detached-early").then(function (r) { return "status " + r.status; }, function (e) { return "rejected " + e.message; })).then(function (v) { R.early = v; });' +
     '</script>';
 
+// RA-3: an XHR and an EventSource made before the relay's first state
+// arrives (no rule applies to either).
+const EARLY_HEAD = '<script>' +
+    'window.E = { starts: 0 };' +
+    'var x = new XMLHttpRequest(); x.open("GET", "/api/rt-early-xhr");' +
+    'x.addEventListener("loadstart", function () { E.starts++; });' +
+    'x.onloadend = function () { E.xhr = { status: x.status, starts: E.starts }; };' +
+    'x.send();' +
+    'E.startsWhenSendReturned = E.starts;' +
+    'window.earlyES = new EventSource("/sse/rt-early");' +
+    'earlyES.addEventListener("update", function (e) { E.update = e.data; });' +
+    'earlyES.onmessage = function (e) { E.message = e.data; };' +
+    '</script>';
+
 function startServer() {
     const requests = [];
     const server = http.createServer((req, res) => {
@@ -53,6 +67,18 @@ function startServer() {
             if (url.pathname === '/detached') {
                 res.writeHead(200, { 'Content-Type': 'text/html' });
                 res.end(HTML(DETACHED_HEAD, '<p>detached</p>'));
+                return;
+            }
+            if (url.pathname === '/early') {
+                res.writeHead(200, { 'Content-Type': 'text/html' });
+                res.end(HTML(EARLY_HEAD, '<p>early</p>'));
+                return;
+            }
+            if (url.pathname.startsWith('/sse/')) {
+                const name = url.pathname.slice(5);
+                res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+                res.write(`retry: 60000\nid: real-1\ndata: real-${name}\n\n`);
+                res.end(`event: update\ndata: second-${name}\n\n`);
                 return;
             }
             if (url.pathname === '/xml') {
@@ -319,6 +345,65 @@ describe('rt-fetch-wrapper: fetch, XHR and EventSource as the page sees them', (
             expect(result.bodyUsedAtReturn).toBe(true);
             expect(result.plainBody).toMatchObject({ real: true, body: '{"a":1}' });
             expect(result.matching).toEqual({ mocked: 'payload' });
+        });
+    });
+
+    describe('RA-3: an XHR and an EventSource made before the first state', () => {
+        async function openEarly() {
+            await setRules([]);
+            page = await h.browser.newPage();
+            // A warm service worker can answer the relay before the parser
+            // reaches the inline script: keep it busy so the calls are held.
+            const busy = h.worker.evaluate(() => { const end = Date.now() + 200; while (Date.now() < end) { /* busy */ } });
+            await page.goto(srv.base + '/early', { waitUntil: 'load' });
+            await busy;
+            return waitFor(() => page.evaluate(() => (window.E.xhr && window.E.update && window.E.message ? window.E : null)),
+                { timeout: 6000, label: 'early results' });
+        }
+
+        test('XHR: loadstart fires from inside send(), once', async () => {
+            const early = await openEarly();
+            expect(early.startsWhenSendReturned).toBe(1);
+            expect(early.xhr).toEqual({ status: 200, starts: 1 });
+        });
+
+        test('EventSource: the object behaves as a native one — prototype members, no own properties', async () => {
+            const early = await openEarly();
+            expect(early.message).toBe('real-rt-early');
+            expect(early.update).toBe('second-rt-early');
+            const shape = await page.evaluate(() => {
+                const es = window.earlyES;
+                const proto = EventSource.prototype;
+                const out = { own: Object.getOwnPropertyNames(es) };
+                out.url = Object.getOwnPropertyDescriptor(proto, 'url').get.call(es);
+                out.withCredentials = Object.getOwnPropertyDescriptor(proto, 'withCredentials').get.call(es);
+                out.handler = Object.getOwnPropertyDescriptor(proto, 'onmessage').get.call(es) === es.onmessage;
+                try {
+                    proto.close.call(es);
+                    out.closed = Object.getOwnPropertyDescriptor(proto, 'readyState').get.call(es);
+                } catch (e) {
+                    out.closed = 'threw ' + e.message;
+                }
+                out.masked = [Object.getOwnPropertyDescriptor(proto, 'readyState').get, proto.close, proto.addEventListener,
+                    Object.getOwnPropertyDescriptor(proto, 'onmessage').set].map((fn) => Function.prototype.toString.call(fn));
+                // A native one built now is untouched by the stand-in's members.
+                const native = new EventSource('/sse/rt-native');
+                out.native = { readyState: native.readyState, url: native.url };
+                native.close();
+                out.nativeClosed = native.readyState;
+                return out;
+            });
+            expect(shape).toEqual({
+                own: [],
+                url: srv.base + '/sse/rt-early',
+                withCredentials: false,
+                handler: true,
+                closed: 2,
+                masked: ['function get readyState() { [native code] }', 'function close() { [native code] }',
+                    'function addEventListener() { [native code] }', 'function set onmessage() { [native code] }'],
+                native: { readyState: 0, url: srv.base + '/sse/rt-native' },
+                nativeClosed: 2
+            });
         });
     });
 
