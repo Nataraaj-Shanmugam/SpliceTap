@@ -2358,7 +2358,11 @@ function urlFormFor(rule, forms, family) {
  * url and method check built here.
  */
 function explainRule(rule, req, forms) {
-    const full = { ...req, url: urlFormFor(rule, forms, familyFor(rule, req.resourceType)) };
+    const family = familyFor(rule, req.resourceType);
+    const full = { ...req, url: urlFormFor(rule, forms, family) };
+    // RB-1: Chrome matches a network rule against the absolute URL only, so
+    // the page's relative spelling must not be tried on its behalf.
+    if (family === 'network') full.absoluteOnly = true;
     const matcher = globalThis.SpliceTapMatcher;
     if (matcher && typeof matcher.explainRuleMatch === 'function') {
         return matcher.explainRuleMatch(rule, full);

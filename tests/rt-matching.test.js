@@ -1,0 +1,264 @@
+/**
+ * Sixth pass (real browsers), matching lane:
+ *   RB-2 — a URL pattern with non-ASCII text, written as the address bar shows
+ *          it, never matched the percent-encoded URL a page sends, while "Try
+ *          a URL" said it did. Patterns and URLs are now compared in the URL
+ *          parser's form, in the page and in the network layer alike.
+ *   RB-1 — "Try a URL" said a header/query-parameter rule with a path-anchored
+ *          regex matched, though Chrome only sees absolute URLs; it saved
+ *          without a word.
+ *
+ * What only Chrome can show (the request on the wire, DNR accepting the
+ * compiled filter) is in tests/e2e/rt-matching.e2e.test.js.
+ */
+
+const path = require('path');
+const { loadEsmModule, installChrome } = require('./helpers/load-esm');
+const { createChromeMock } = require('./helpers/chrome-mock');
+const M = require('../src/matcher');
+const S = require('../src/rule-schema');
+const dnr = require('../service_worker/dnr');
+
+const BACKGROUND = path.resolve(__dirname, '..', 'service_worker', 'background.js');
+const EXTENSION_PAGE = { id: 'test-extension-id', url: 'chrome-extension://test-extension-id/popup/popup.html' };
+const quietConsole = Object.assign({}, console, { log() {}, error() {}, warn() {} });
+
+let restoreChrome = null;
+let activeBackground = null;
+
+async function setup(options = {}) {
+    const mock = createChromeMock(options);
+    restoreChrome = installChrome(mock.chrome);
+    const bg = loadEsmModule(BACKGROUND, { chrome: mock.chrome, console: quietConsole }).default;
+    activeBackground = bg;
+    await bg.ready;
+    const send = (message, sender = EXTENSION_PAGE) => mock.dispatchMessage(message, sender);
+    return { mock, bg, send };
+}
+
+afterEach(() => {
+    if (activeBackground && activeBackground._trailingFlushTimer) {
+        clearTimeout(activeBackground._trailingFlushTimer);
+        activeBackground._trailingFlushTimer = null;
+    }
+    activeBackground = null;
+    if (restoreChrome) restoreChrome();
+    restoreChrome = null;
+});
+
+const mock = (url, extra = {}) => ({
+    id: 'm', name: 'Mock', type: 'mock', enabled: true,
+    match: { url, method: '*' },
+    response: { statusCode: 200, headers: {}, body: { mocked: true }, delay: 0, mode: 'static' },
+    ...extra
+});
+const headers = (url, extra = {}) => ({
+    id: 'h', name: 'Header', type: 'headers', enabled: true, dnrRuleId: 1,
+    match: { url, method: '*' },
+    headersMod: { request: [{ op: 'set', name: 'X-Test', value: '1' }] },
+    ...extra
+});
+const queryparams = (url) => ({
+    id: 'q', name: 'Query', type: 'queryparams', enabled: true, dnrRuleId: 2,
+    match: { url, method: '*' },
+    queryParams: { add: [{ key: 'flag', value: 'on' }], remove: [] }
+});
+
+const ENCODED = 'https://pt.wikipedia.org/wiki/S%C3%A3o_Paulo';
+const RAW = 'https://pt.wikipedia.org/wiki/São_Paulo';
+
+// ---- RB-2 -----------------------------------------------------------------------
+
+describe('RB-2: a pattern and a URL match however either spells non-ASCII text', () => {
+    test.each([
+        ['raw pattern, encoded URL (what the browser sends)', '*/wiki/São_Paulo', ENCODED],
+        ['encoded pattern, raw URL (as a page may write it)', '*/wiki/S%C3%A3o_Paulo', RAW],
+        ['raw pattern, raw URL', '*/wiki/São_Paulo', RAW],
+        ['encoded pattern, encoded URL', '*/wiki/S%C3%A3o_Paulo', ENCODED],
+        ['lower-case escapes in the URL', '*/wiki/São_Paulo', 'https://pt.wikipedia.org/wiki/S%c3%a3o_Paulo'],
+        ['lower-case escapes in the pattern', '*/wiki/s%c3%a3o_paulo', ENCODED],
+        ['a substring pattern', 'São_Paulo', ENCODED],
+        ['a prefix wildcard from the path', '/wiki/São*', '/wiki/S%C3%A3o_Paulo'],
+        ['a multi-part wildcard', '*/wiki/*ã*Paulo', ENCODED],
+        ['text outside the BMP', '*/emoji/😀', 'https://a.test/emoji/%F0%9F%98%80'],
+        ['a space, which the parser encodes', '*/search?q=a b', 'https://a.test/search?q=a%20b'],
+        ['an internationalised host, written in Unicode', '*://bücher.de/*', 'https://xn--bcher-kva.de/a'],
+        ['an internationalised host, written upper-case', 'https://BÜCHER.de/*', 'https://xn--bcher-kva.de/a'],
+        ['an internationalised host under a wildcard subdomain', '*://*.bücher.de/*', 'https://www.xn--bcher-kva.de/a'],
+        ['a punycode pattern against a Unicode URL', '*://xn--bcher-kva.de/*', 'https://bücher.de/a']
+    ])('%s', (label, pattern, url) => {
+        expect(M.matchUrl(url, pattern)).toBe(true);
+    });
+
+    test('non-matches stay non-matches', () => {
+        expect(M.matchUrl(ENCODED, '*/wiki/Sao_Paulo')).toBe(false);
+        expect(M.matchUrl(ENCODED, '*/wiki/S%C3%A4o_Paulo')).toBe(false); // ä, not ã
+        // Non-ASCII letters compare by their encoded bytes, as in the network layer.
+        expect(M.matchUrl(ENCODED, '*/wiki/SÃo_Paulo')).toBe(false);
+        // A host label with a * in it cannot be punycoded: it matches no host.
+        expect(M.matchUrl('https://xn--bcher-kva.de/a', '*://*ücher.de/*')).toBe(false);
+    });
+
+    test('the page\'s real request (absolute URL encoded, the raw form as the page wrote it) finds the rule', () => {
+        const rule = mock('*/wiki/São_Paulo');
+        expect(M.findMatchingRule([rule], { url: ENCODED, method: 'GET' })).toBe(rule);
+        expect(M.findMatchingRule([rule], { url: ENCODED, altUrl: '/wiki/S%C3%A3o_Paulo', method: 'GET' })).toBe(rule);
+        // A pattern written encoded and relative, against a page that wrote the URL raw.
+        const relative = mock('/wiki/S%C3%A3o*');
+        expect(M.findMatchingRule([relative], { url: ENCODED, altUrl: '/wiki/São_Paulo', method: 'GET' })).toBe(relative);
+    });
+
+    test('a /regex/ sees the encoded form: its encoded spelling matches, a literal one never does', () => {
+        expect(M.matchUrl(ENCODED, '/S%C3%A3o_Paulo$/')).toBe(true);
+        expect(M.matchUrl(RAW, '/S%C3%A3o_Paulo$/')).toBe(true);
+        expect(M.matchUrl(ENCODED, '/São_Paulo$/')).toBe(false);
+        // Even when the page wrote the URL raw: it is matched as it is sent.
+        expect(M.findMatchingRule([mock('/São_Paulo$/')], { url: ENCODED, altUrl: '/wiki/São_Paulo', method: 'GET' })).toBeNull();
+        expect(M.regexHasLiteralNonAscii('/São/')).toBe(true);
+        expect(M.regexHasLiteralNonAscii('/S%C3%A3o/')).toBe(false);
+        expect(M.regexHasLiteralNonAscii('*/São*')).toBe(false); // not a regex
+    });
+
+    test('canonicalPattern: the URL parser\'s spelling of the literal parts; a regex is left alone', () => {
+        expect(M.canonicalPattern('*/wiki/São_Paulo')).toBe('*/wiki/S%C3%A3o_Paulo');
+        expect(M.canonicalPattern('*://*.bücher.de/São?q=ü#ä')).toBe('*://*.xn--bcher-kva.de/S%C3%A3o?q=%C3%BC#%C3%A4');
+        expect(M.canonicalPattern('//bücher.de/x')).toBe('//xn--bcher-kva.de/x');
+        // A '://' inside the query names no host.
+        expect(M.canonicalPattern('*/r?to=https://bücher.de/x')).toBe('*/r?to=https://b%C3%BCcher.de/x');
+        expect(M.canonicalPattern('*/x\uD800y')).toBe('*/x%EF%BF%BDy'); // a lone surrogate, as the URL parser does
+        expect(M.canonicalPattern('/São/')).toBe('/São/');
+        expect(M.canonicalPattern('*/api/*')).toBe('*/api/*');
+        // It is the URL parser's own form: new URL() writes the same.
+        expect(M.canonicalUrlText('https://bücher.de/São Paulo?q="ü"')).toBe(new URL('https://bücher.de/São Paulo?q="ü"').href);
+    });
+
+    test('the network layer compiles the same form, which Chrome accepts (ASCII only)', () => {
+        const condition = (url) => dnr.ruleToDnr(headers(url)).condition;
+        expect(condition('*/wiki/São_Paulo')).toMatchObject({ urlFilter: '*/wiki/S%C3%A3o_Paulo|' });
+        expect(condition('São_Paulo')).toMatchObject({ urlFilter: 'S%C3%A3o_Paulo' });
+        expect(condition('*://bücher.de/*')).toMatchObject({ urlFilter: '*://xn--bcher-kva.de/*' });
+        expect(condition('/wiki/São*').regexFilter).toBe('^[^:/?#]+://[^/?#]*/wiki/S%C3%A3o');
+        for (const url of ['*/wiki/São_Paulo', '/wiki/São*', '*://*.bücher.de/ä*']) {
+            const c = condition(url);
+            expect(/^[\x20-\x7e]*$/.test(c.urlFilter || c.regexFilter)).toBe(true);
+        }
+    });
+
+    test('the schema accepts a non-ASCII wildcard for network rules, refuses a non-ASCII network regex, warns for an in-page one', () => {
+        expect(S.validateRule(headers('*/wiki/São_Paulo'))).toEqual({ valid: true, errors: [] });
+        expect(S.validateRule(queryparams('*/wiki/São_Paulo')).valid).toBe(true);
+        expect(S.validateRule(headers('/São_Paulo/')).errors.join(' ')).toMatch(/plain ASCII characters as a \/regex\/.*"ã" is %C3%A3/);
+        const page = S.validateRule(mock('/wiki\/São_Paulo/'));
+        expect(page.valid).toBe(true);
+        expect(page.warnings).toHaveLength(1);
+        expect(page.warnings[0]).toMatch(/^URL pattern: .*"ã" is %C3%A3\. Write that encoded form in the regex, or use a wildcard pattern \(\*ã\*\)/);
+        expect(S.validateRule(mock('/wiki\/S%C3%A3o_Paulo/')).warnings).toBeUndefined();
+        expect(S.validateRule(mock('*/wiki/São_Paulo')).warnings).toBeUndefined();
+    });
+
+    test('a host check (PER-5) sees an internationalised host as a host', () => {
+        expect(S.patternNamesHost('*://bücher.de/*')).toBe(true);
+    });
+});
+
+describe('RB-2: Try a URL agrees with what the page and the network layer do', () => {
+    test('an in-page rule written as the address bar shows the URL matches the encoded URL the browser sends', async () => {
+        const { send } = await setup();
+        const response = await send({ type: 'explainMatch', rule: mock('*/wiki/São_Paulo'), url: ENCODED });
+        expect(response.success).toBe(true);
+        expect(response.result.matches).toBe(true);
+        // and the URL typed as the address bar shows it, which the page would send encoded
+        const typed = await send({ type: 'explainMatch', rule: mock('*/wiki/São_Paulo'), url: RAW });
+        expect(typed.url).toBe(ENCODED);
+        expect(typed.result.matches).toBe(true);
+    });
+
+    test('a regex spelling non-ASCII text is not said to match the typed URL, since the request is encoded', async () => {
+        const { send } = await setup();
+        const response = await send({ type: 'explainMatch', rule: mock('/São_Paulo$/'), url: RAW });
+        expect(response.result.matches).toBe(false);
+        const url = response.result.checks.find((c) => c.condition === 'url');
+        expect(url.detail).toMatch(/spells non-ASCII text.*percent-encoded \(é is %C3%A9\)/);
+    });
+
+    test('a network rule with a non-ASCII wildcard is explained as Chrome applies the compiled filter', async () => {
+        const { send } = await setup();
+        const response = await send({ type: 'explainMatch', rule: headers('*/wiki/São_Paulo'), url: RAW });
+        expect(response.network).toBe(true);
+        expect(response.result.matches).toBe(true);
+    });
+
+    test('a non-ASCII header rule saves, and reaches DNR encoded', async () => {
+        const { send, mock: chromeMock } = await setup();
+        const saved = await send({ type: 'saveRule', rule: headers('*/wiki/São_Paulo', { dnrRuleId: undefined }) });
+        expect(saved.success).toBe(true);
+        const dynamic = await chromeMock.chrome.declarativeNetRequest.getDynamicRules();
+        expect(dynamic).toHaveLength(1);
+        expect(dynamic[0].condition.urlFilter).toBe('*/wiki/S%C3%A3o_Paulo|');
+    });
+});
+
+// ---- RB-1 -----------------------------------------------------------------------
+
+describe('RB-1: a path-anchored regex on a network rule', () => {
+    const anchored = '/^\\/anything\\/rb1/';
+
+    test.each([
+        ['^\\/anything', anchored, true],
+        ['^/anything', '/^/anything/', true],
+        ['^(?:\\/anything)', '/^(?:\\/anything)/', true],
+        ['^(\\/anything)', '/^(\\/anything)/', true],
+        ['a top-level alternative', '/^\\/anything|https:\\/\\/x/', false],
+        ['anchored at the scheme', '/^https?:\\/\\/[^\\/]+\\/anything/', false],
+        ['not anchored', '/\\/anything\\/rb1/', false],
+        ['not a regex', '/anything/rb1*', false]
+    ])('%s: anchored at the path is %s', (label, pattern, expected) => {
+        expect(M.regexAnchoredAtPath(pattern)).toBe(expected);
+    });
+
+    test('Try a URL does not say a headers rule matches through the relative form Chrome never sees', async () => {
+        const { send } = await setup();
+        const response = await send({ type: 'explainMatch', rule: headers(anchored), url: 'https://httpbin.org/anything/rb1' });
+        expect(response.success).toBe(true);
+        expect(response.network).toBe(true);
+        expect(response.result.matches).toBe(false);
+        const url = response.result.checks.find((c) => c.condition === 'url');
+        expect(url.ok).toBe(false);
+        expect(url.detail).toMatch(/full URL \(https:\/\/…\), never to the path alone.*Remove the \^/);
+        expect(url.detail).not.toMatch(/relative path/);
+    });
+
+    test('a query-parameter rule likewise', async () => {
+        const { send } = await setup();
+        const response = await send({ type: 'explainMatch', rule: queryparams(anchored), url: 'https://httpbin.org/anything/rb1' });
+        expect(response.result.matches).toBe(false);
+    });
+
+    test('a regex anchored at the scheme still matches, and an in-page rule still tries the relative form', async () => {
+        const { send } = await setup();
+        const fixed = await send({ type: 'explainMatch', rule: headers('/^https?:\\/\\/[^\\/]+\\/anything\\/rb1/'), url: 'https://httpbin.org/anything/rb1' });
+        expect(fixed.result.matches).toBe(true);
+        const inPage = await send({ type: 'explainMatch', rule: mock(anchored), url: 'https://httpbin.org/anything/rb1' });
+        expect(inPage.result.matches).toBe(true);
+    });
+
+    test('the schema refuses it for header and query-parameter rules, with the fix; warns for an all-request rule', () => {
+        for (const rule of [headers(anchored), queryparams(anchored)]) {
+            const verdict = S.validateRule(rule);
+            expect(verdict.valid).toBe(false);
+            expect(verdict.errors).toEqual([expect.stringMatching(/^URL pattern: Chrome matches header and query-parameter rules against the full URL .* starting with \^\/ never matches\. Remove the \^, or start the pattern with \^https\?:\\\/\\\/\[\^\\\/\]\+\\\//)]);
+        }
+        const all = S.validateRule({ name: 'b', type: 'block', enabled: true, appliesTo: 'all', match: { url: anchored, method: '*' } });
+        expect(all.valid).toBe(true);
+        expect(all.warnings).toEqual([expect.stringMatching(/^URL pattern: .*only ever matches fetch and XHR calls the page writes as a relative URL/)]);
+        // An in-page rule is matched against the relative form too: nothing to say.
+        expect(S.validateRule(mock(anchored))).toEqual({ valid: true, errors: [] });
+    });
+
+    test('the background refuses to save one', async () => {
+        const { send } = await setup();
+        const saved = await send({ type: 'saveRule', rule: headers(anchored, { dnrRuleId: undefined }) });
+        expect(saved.success).toBe(false);
+        expect(saved.error).toMatch(/never matches/);
+    });
+});

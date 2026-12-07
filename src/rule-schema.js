@@ -143,9 +143,12 @@
 
     function patternNamesHost(pattern) {
         if (typeof pattern !== 'string') return false;
+        // RB-2: an internationalised host name counts, in the punycode form
+        // the matcher compares it in (bücher.de is xn--bcher-kva.de).
+        const matcher = getMatcher();
         const text = isRegexPattern(pattern)
             ? pattern.slice(1, -1).replace(/\\([^A-Za-z0-9])/g, '$1')
-            : pattern;
+            : (matcher && typeof matcher.canonicalPattern === 'function' ? matcher.canonicalPattern(pattern) : pattern);
         return text.split('//').slice(1).some((rest) => HOST_AFTER_SLASHES_RE.test(rest));
     }
 
@@ -916,16 +919,64 @@
             }
         }
 
-        // declarativeNetRequest's urlFilter is ASCII-only; a non-ASCII filter
-        // is rejected, with the same whole-batch consequence as above.
-        if ((dnrBacked || allRequests) && isPlainObject(match) && typeof match.url === 'string'
-            && !isRegexPattern(match.url) && /[^\x20-\x7e]/.test(match.url)) {
-            errors.push(dnrBacked
-                ? 'URL patterns for header and query-parameter rules can only contain plain ASCII characters'
-                : 'URL patterns for rules that apply to all requests can only contain plain ASCII characters');
+        // RB-2: declarativeNetRequest refuses a non-ASCII urlFilter or
+        // regexFilter (with the same whole-batch consequence as above). A
+        // wildcard or substring pattern is compiled in the URL parser's form
+        // (src/matcher.js canonicalPattern: São is S%C3%A3o), so it is ASCII
+        // whatever it was typed as. A /regex/ is passed on as written, so one
+        // that spells non-ASCII text is refused here, and an in-page rule's is
+        // warned about: it is run against that encoded form, where such text
+        // never occurs.
+        const warnings = [];
+        const pattern = isPlainObject(match) && typeof match.url === 'string' ? match.url : null;
+        const literalNonAscii = pattern !== null && isRegexPattern(pattern) && /[^\x00-\x7f]/.test(pattern.slice(1, -1));
+        if (literalNonAscii) {
+            const advice = nonAsciiRegexAdvice(pattern);
+            if (dnrBacked || allRequests) {
+                errors.push((dnrBacked
+                    ? 'URL patterns for header and query-parameter rules can only contain plain ASCII characters as a /regex/: '
+                    : 'URL patterns for rules that apply to all requests can only contain plain ASCII characters as a /regex/: ') + advice);
+            } else {
+                warnings.push('URL pattern: this /regex/ spells non-ASCII text, which a URL never contains as typed: ' + advice);
+            }
         }
 
-        return { valid: errors.length === 0, errors };
+        // RB-1: Chrome matches a network rule against the absolute URL, so a
+        // regex anchored at the path (^\/api) never matches there, though the
+        // page, which also tries a same-site call's relative URL, would. A
+        // header or query-parameter rule would then do nothing at all, so it
+        // is refused with the fix; a rule for all requests still works on the
+        // page's own relative fetch/XHR calls, so it is warned about.
+        if ((dnrBacked || allRequests) && pattern !== null) {
+            const matcher = getMatcher();
+            if (matcher && typeof matcher.regexAnchoredAtPath === 'function' && matcher.regexAnchoredAtPath(pattern)) {
+                const fix = 'Remove the ^, or start the pattern with ^https?:\\/\\/[^\\/]+\\/ to allow any host.';
+                if (dnrBacked) {
+                    errors.push('URL pattern: Chrome matches header and query-parameter rules against the full URL (https://…), '
+                        + 'so a regular expression starting with ^/ never matches. ' + fix);
+                } else {
+                    warnings.push('URL pattern: Chrome matches pages, scripts and images against the full URL (https://…), '
+                        + 'so a regular expression starting with ^/ only ever matches fetch and XHR calls the page writes as a relative URL. ' + fix);
+                }
+            }
+        }
+
+        // RB-2: `warnings` only when there are some: they do not make a rule
+        // invalid, and the editor holds the Save once to show them.
+        const verdict = { valid: errors.length === 0, errors };
+        if (warnings.length > 0) verdict.warnings = warnings;
+        return verdict;
+    }
+
+    // RB-2: what to do about a /regex/ that spells non-ASCII text, with its
+    // first such character as the example.
+    function nonAsciiRegexAdvice(pattern) {
+        const found = /[^\x00-\x7f]/u.exec(pattern.slice(1, -1));
+        const ch = found ? found[0] : 'é';
+        const matcher = getMatcher();
+        const encoded = matcher && typeof matcher.canonicalUrlText === 'function' ? matcher.canonicalUrlText(ch) : encodeURIComponent(ch);
+        return `requests are matched as the browser sends them, where "${ch}" is ${encoded}. `
+            + 'Write that encoded form in the regex, or use a wildcard pattern (*' + ch + '*), which SpliceTap encodes for you.';
     }
 
     const api = {

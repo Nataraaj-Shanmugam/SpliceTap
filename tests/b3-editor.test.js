@@ -592,6 +592,30 @@ describe('PER-61 the Save guard', () => {
         await trustedSave();
         expect(saved()).toHaveLength(0); // asked again, not carried over
     });
+
+    // RB-2: the schema's pattern warnings use the same once-only hold.
+    test('RB-2: a regex that spells non-ASCII text is held once with the schema\'s warning; Save again keeps it', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('delay', '/wiki\\/São_Paulo/');
+        await trustedSave();
+        expect(saved()).toHaveLength(0);
+        const warn = h.$('tmWholeSite');
+        expect(warn.hidden).toBe(false);
+        expect(warn.textContent).toMatch(/^URL pattern: this \/regex\/ spells non-ASCII text.*"ã" is %C3%A3\..* Press Save again to keep it\.$/);
+        expect(h.$('tmUrl').getAttribute('aria-describedby')).toContain('tmWholeSite');
+        await trustedSave();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].rule.match.url).toBe('/wiki\\/São_Paulo/');
+    });
+
+    test('RB-2: the encoded spelling saves with no warning', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('delay', '/wiki\\/S%C3%A3o_Paulo/');
+        await trustedSave();
+        expect(saved()).toHaveLength(1); // saved at the first Save: nothing held
+    });
 });
 
 // ---- Group field --------------------------------------------------------------
