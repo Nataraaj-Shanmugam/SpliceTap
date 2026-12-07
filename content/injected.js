@@ -1464,12 +1464,16 @@
         const numericStatus = Number.isFinite(status) ? status : 200;
         const inRange = numericStatus >= 200 && numericStatus <= 599;
         const nullBody = bodyText === null || contains(NULL_BODY_STATUSES, numericStatus) || !inRange;
-        const constructStatus = inRange ? numericStatus : 200;
+        // RC-13: Chrome gives a real 204, 304 or HEAD response an empty
+        // body stream, not null. The Response constructor refuses any body
+        // with a null-body status, so such a mock is built as a 200 with
+        // an empty (typeless) body and reports its own status.
+        const constructStatus = inRange && !contains(NULL_BODY_STATUSES, numericStatus) ? numericStatus : 200;
         const headers = buildHeadersSafe(headersInit);
 
         let response;
         try {
-            response = new Response(nullBody ? null : bodyText, {
+            response = new Response(nullBody ? new NativeUint8Array(0) : bodyText, {
                 status: constructStatus,
                 statusText,
                 headers

@@ -324,6 +324,37 @@ describe('rt-xhr-patch: patched and mocked XHRs behave as native ones', () => {
         });
     });
 
+    describe('RC-13: a body-less mocked response has an empty stream', () => {
+        test('204, 304 and HEAD: mocked as native', async () => {
+            const statusMock = (id, url, statusCode) => ({
+                id, name: id, enabled: true, type: 'mock', match: { url, method: '*' },
+                response: { mode: 'static', statusCode, headers: { 'Content-Type': 'text/plain' }, body: 'ignored', delay: 0 }
+            });
+            await open([statusMock('m204', '*/rt/mock/s204*', 204), statusMock('m304', '*/rt/mock/s304*', 304), statusMock('mhead', '*/rt/mock/head*', 200)]);
+            const out = await page.evaluate(async () => {
+                const probe = async (path, method = 'GET') => {
+                    const r = await fetch(path, { method });
+                    let read;
+                    try {
+                        read = await r.body.getReader().read();
+                    } catch (e) {
+                        read = e.name;
+                    }
+                    return { status: r.status, bodyNull: r.body === null, read: JSON.stringify(read) };
+                };
+                return {
+                    s204: { native: await probe('/rt/native/status?code=204'), mocked: await probe('/rt/mock/s204') },
+                    s304: { native: await probe('/rt/native/status?code=304'), mocked: await probe('/rt/mock/s304') },
+                    head: { native: await probe('/rt/native/status?code=200', 'HEAD'), mocked: await probe('/rt/mock/head', 'HEAD') }
+                };
+            });
+            for (const [name, { native, mocked }] of Object.entries(out)) {
+                expect([name, mocked]).toEqual([name, native]);
+            }
+            expect(out.s204.native).toEqual({ status: 204, bodyNull: false, read: '{"done":true}' });
+        });
+    });
+
     test('the page logged no errors across the suite', () => {
         expect(h.allErrors.filter((e) => e.where === 'page')).toEqual([]);
     });

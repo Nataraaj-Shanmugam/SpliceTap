@@ -446,3 +446,29 @@ describe('RC-12: no enumerable or own state on what the interceptor hands the pa
         expect(new Response('x').url).toBe('');
     });
 });
+
+describe('RC-13: a mocked response without a body has an empty stream, not null', () => {
+    const statusRule = (statusCode) => ({
+        id: 's' + statusCode, name: 'S', enabled: true, type: 'mock', match: { url: '*/api/*', method: '*' },
+        response: { mode: 'static', statusCode, headers: {}, body: { ignored: true }, delay: 0 }
+    });
+
+    test.each([204, 205, 304])('a mocked %i: body.getReader() works; status, ok and headers are its own', async (status) => {
+        const { h } = patched([statusRule(status)]);
+        const response = await h.fetch('https://example.test/api/x');
+        expect([response.status, response.ok]).toEqual([status, status < 300]);
+        expect(response.body).not.toBeNull();
+        expect(await response.body.getReader().read()).toEqual({ done: true, value: undefined });
+        // The empty body adds no Content-Type (a string body would).
+        expect(response.headers.get('content-type')).toBe('application/json');
+        const copy = (await h.fetch('https://example.test/api/x')).clone();
+        expect([copy.status, await copy.text()]).toEqual([status, '']);
+    });
+
+    test('a mocked HEAD response too', async () => {
+        const { h } = patched([statusRule(200)]);
+        const response = await h.fetch('https://example.test/api/x', { method: 'HEAD' });
+        expect(response.body).not.toBeNull();
+        expect(await response.arrayBuffer()).toEqual(new ArrayBuffer(0));
+    });
+});
