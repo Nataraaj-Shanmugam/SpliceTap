@@ -262,3 +262,112 @@ describe('RB-1: a path-anchored regex on a network rule', () => {
         expect(saved.error).toMatch(/never matches/);
     });
 });
+
+// ---- RA-7 -----------------------------------------------------------------------
+
+describe('RA-7: regex verdicts are computed once, by the background, not per frame', () => {
+    const { createRuleOracle } = require('../src/rule-oracle');
+    const regexRule = (id, url, extra = {}) => ({
+        id, name: id, type: 'mock', enabled: true, match: { url, method: '*' },
+        response: { statusCode: 200, headers: {}, body: { id }, delay: 0, mode: 'static' }, ...extra
+    });
+
+    /** A fresh matcher whose timing probe is counted: it is the only caller of performance.now. */
+    function countingMatcher() {
+        const calls = { n: 0 };
+        const real = globalThis.performance;
+        globalThis.performance = { now: () => { calls.n++; return real.now(); } };
+        let matcher;
+        try {
+            jest.isolateModules(() => { matcher = require('../src/matcher'); });
+        } finally {
+            globalThis.performance = real;
+        }
+        return { matcher, calls };
+    }
+
+    test('the matcher runs a pattern the background judged without the timing probe; an unknown one is still probed', () => {
+        const { matcher, calls } = countingMatcher();
+        const known = '/^https:\\/\\/api1\\.example\\/v\\d+\\/items/';
+        const unknown = '/^https:\\/\\/api2\\.example\\/v\\d+\\/items/';
+        matcher.setRegexVerdicts({ [known]: true });
+        expect(matcher.matchUrl('https://api1.example/v2/items', known)).toBe(true);
+        expect(calls.n).toBe(0);
+        expect(matcher.matchUrl('https://api2.example/v2/items', unknown)).toBe(true);
+        expect(calls.n).toBeGreaterThan(0);
+    });
+
+    test('a refusing verdict is obeyed, and junk in the table is ignored', () => {
+        const { matcher, calls } = countingMatcher();
+        matcher.setRegexVerdicts({ '/ra7-refused/': false, '/ra7-junk/': 'yes', '*/not-a-regex*': true, '/ra7-ok/': true });
+        expect(matcher.matchUrl('https://a.test/ra7-refused', '/ra7-refused/')).toBe(false);
+        expect(matcher.matchUrl('https://a.test/ra7-ok', '/ra7-ok/')).toBe(true);
+        expect(calls.n).toBe(0);
+        expect(matcher.regexSafe('/ra7-junk/')).toBe(true); // no verdict: probed
+        expect(calls.n).toBeGreaterThan(0);
+        expect(matcher.regexSafe('/(a|a)+$/')).toBe(false);
+    });
+
+    test('the background sends a verdict for each regex pattern with the rules, on both channels', async () => {
+        const stored = [
+            regexRule('safe', '/^https:\\/\\/a\\.test\\/v\\d+\\//'),
+            // Stored before the save-time check existed: the verdict refuses it.
+            regexRule('slow', '/(a|a)+$/'),
+            regexRule('glob', '*/api/*'),
+            regexRule('off', '/off/', { enabled: false })
+        ];
+        const { send, bg } = await setup({ initial: { spliceTapRules: stored } });
+        const expected = { '/^https:\\/\\/a\\.test\\/v\\d+\\//': true, '/(a|a)+$/': false };
+        const reply = await send({ type: 'getRules', scope: 'interceptor' }, { tab: { id: 1 }, frameId: 0, url: 'https://a.test/' });
+        expect(reply.regexVerdicts).toEqual(expected);
+        expect(bg._stateMessage().regexVerdicts).toEqual(expected);
+        // Extension pages get the full list, and no verdicts they have no use for.
+        expect((await send({ type: 'getRules' })).regexVerdicts).toBeUndefined();
+    });
+
+    test('the background probes each pattern once per worker, not once per frame', async () => {
+        const { send } = await setup({ initial: { spliceTapRules: [regexRule('safe', '/^https:\\/\\/b\\.test\\//')] } });
+        const matcher = globalThis.SpliceTapMatcher;
+        const real = matcher.regexSafe;
+        const spy = jest.fn(real);
+        matcher.regexSafe = spy;
+        try {
+            for (let i = 0; i < 3; i++) await send({ type: 'getRules', scope: 'interceptor' }, { tab: { id: 1 }, frameId: i, url: 'https://b.test/' });
+            expect(spy).toHaveBeenCalledTimes(1);
+        } finally {
+            matcher.regexSafe = real;
+        }
+    });
+
+    test('the oracle hands the verdicts to the matcher, and uses them for a redirect\'s $1..$9', () => {
+        const pattern = '/\\/api\\/ra7\\/(\\d+)/';
+        const isCatastrophicRegex = jest.fn(() => false);
+        const setRegexVerdicts = jest.fn(M.setRegexVerdicts);
+        const oracle = createRuleOracle({ ...M, isCatastrophicRegex, setRegexVerdicts }, { pageHost: 'a.test' });
+        const redirect = {
+            id: 'rd', name: 'rd', type: 'redirect', enabled: true,
+            match: { url: pattern, method: '*' }, redirect: { destination: 'https://b.test/$1' }
+        };
+        oracle.setRules([redirect], { [pattern]: true });
+        expect(setRegexVerdicts).toHaveBeenCalledWith({ [pattern]: true });
+        expect(oracle.answer({ kind: 'match', url: 'https://a.test/api/ra7/5', method: 'GET' })).toMatchObject({ id: 'rd', regexSafe: true });
+        expect(isCatastrophicRegex).not.toHaveBeenCalled();
+    });
+
+    test('the relay passes the background\'s verdicts to its matcher', async () => {
+        const { createRelay } = require('./helpers/relay-harness');
+        const refused = '/ra7-relay-refused/';
+        const allowed = '/ra7-relay-allowed/';
+        const relay = createRelay({
+            onMessage: async () => ({
+                success: true, active: true, settings: {}, version: 1,
+                rules: [regexRule('no', refused), regexRule('yes', allowed)],
+                regexVerdicts: { [refused]: false, [allowed]: true }
+            })
+        });
+        await relay.wait(10);
+        const ask = (url) => relay.query({ seq: 1, kind: 'match', url, method: 'GET' });
+        expect(ask('https://a.test/ra7-relay-refused')).toBeNull(); // the verdict, not the probe (which passes it)
+        expect(ask('https://a.test/ra7-relay-allowed')).toMatchObject({ id: 'yes' });
+    });
+});

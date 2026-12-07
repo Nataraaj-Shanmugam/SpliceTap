@@ -112,6 +112,45 @@ describe('RB-2 / RB-1: URL patterns as the browser sends the URL', () => {
         expect(seen).toBe(true);
     });
 
+    /** Evaluate `expression` in the top frame's content-script (relay) world. */
+    async function inRelay(target, expression) {
+        const cdp = await target.createCDPSession();
+        try {
+            const contexts = [];
+            cdp.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
+            await cdp.send('Runtime.enable');
+            const { frameTree } = await cdp.send('Page.getFrameTree');
+            // Every isolated world of the extension in this frame; the relay's
+            // is the one holding the applied state.
+            const worlds = contexts.filter((c) => c.auxData && c.auxData.type === 'isolated'
+                && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(h.extensionId));
+            for (const ctx of worlds) {
+                const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true });
+                if (result && result.value !== undefined) return result.value;
+            }
+            return undefined;
+        } finally {
+            await cdp.detach().catch(() => {});
+        }
+    }
+
+    test('RA-7: every frame gets the background\'s verdict for each regex rule, and the rules still match', async () => {
+        const rules = [];
+        for (let i = 0; i < 50; i++) {
+            rules.push(mock('rx-' + i, `/^https?:\\/\\/[^\\/]+\\/api\\/ra7-${i}\\/v\\d+$/`, { n: i }));
+        }
+        const set = await h.bg({ type: 'setRules', rules });
+        expect(set.success).toBe(true);
+        await page.reload({ waitUntil: 'load' });
+        await h.waitForRulesInPage(page, ['rx-0', 'rx-49']);
+        const verdicts = await inRelay(page, 'JSON.stringify(window.__spliceTapAppliedState.regexVerdicts)');
+        const table = JSON.parse(verdicts);
+        expect(Object.keys(table)).toHaveLength(50);
+        expect(Object.values(table).every((v) => v === true)).toBe(true);
+        expect((await pageFetch(page, '/api/ra7-49/v2')).body).toEqual({ n: 49 });
+        expect((await pageFetch(page, '/api/ra7-7/v12')).body).toEqual({ n: 7 });
+    });
+
     test('ran without errors', () => {
         expect(h.allErrors).toEqual([]);
     });

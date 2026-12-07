@@ -599,12 +599,15 @@ class SpliceTapBackground {
                     // SWS-5: a content script — any frame — gets only that.
                     const interceptorOnly = request.scope === 'interceptor'
                         || this._isContentScript(sender);
+                    const interceptorRules = interceptorOnly ? this._interceptorRules() : null;
                     return {
                         success: true,
                         version: this.stateVersion,
                         // REL-6 / REL-9: why the list is empty, when it is.
                         ...(this._loadError ? { storageError: this._loadError } : {}),
-                        rules: interceptorOnly ? this._interceptorRules() : this.rules,
+                        rules: interceptorOnly ? interceptorRules : this.rules,
+                        // RA-7: the relay's matcher runs these instead of the probe.
+                        ...(interceptorOnly ? { regexVerdicts: this._regexVerdicts(interceptorRules) } : {}),
                         // B3-GROUPS: for the rule lists and the editors; the
                         // interceptor has already been sent only rules in force.
                         groups: interceptorOnly ? undefined : this.groups,
@@ -1706,13 +1709,47 @@ class SpliceTapBackground {
      * after a newer push: two channels, no ordering guarantee between them.
      */
     _stateMessage() {
+        const rules = this._interceptorRules();
         return {
             type: 'syncState',
-            rules: this._interceptorRules(),
+            rules,
+            regexVerdicts: this._regexVerdicts(rules), // RA-7
             active: this.isActive,
             settings: this.settings,
             version: this.stateVersion
         };
+    }
+
+    /**
+     * RA-7: the ReDoS verdict for each /regex/ pattern of `rules` — true when
+     * the matcher may run it, false when it refuses it — computed here once
+     * per pattern (the timing probe, isCatastrophicRegex) and sent with the
+     * rules. Every frame's relay used to run the probe itself at the frame's
+     * first request: 20-43 ms of the page's main thread with 50 regex rules.
+     * Kept for the worker's lifetime, for the patterns still in use.
+     */
+    _regexVerdicts(rules) {
+        const matcher = globalThis.SpliceTapMatcher;
+        const verdicts = {};
+        if (!matcher || typeof matcher.regexSafe !== 'function') return verdicts;
+        const previous = this._regexVerdictCache || new Map();
+        const cache = new Map();
+        for (const rule of rules || []) {
+            const pattern = rule && rule.match && rule.match.url;
+            if (!RuleSchema.isRegexPattern(pattern) || cache.has(pattern)) continue;
+            let safe = previous.get(pattern);
+            if (safe === undefined) {
+                try {
+                    safe = matcher.regexSafe(pattern) === true;
+                } catch (error) {
+                    safe = false;
+                }
+            }
+            cache.set(pattern, safe);
+            verdicts[pattern] = safe;
+        }
+        this._regexVerdictCache = cache;
+        return verdicts;
     }
 
     /**

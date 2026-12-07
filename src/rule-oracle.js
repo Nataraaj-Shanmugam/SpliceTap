@@ -106,13 +106,25 @@
         /**
          * Take a new rule list (anything; non-interceptor rules are dropped)
          * and return the summary the interceptor gets instead of the rules.
+         *
+         * RA-7: `verdicts` is the background's ReDoS verdict for each /regex/
+         * pattern ({ pattern: true | false }, see background.js
+         * _regexVerdicts), handed to the matcher so this frame never runs the
+         * timing probe for them. A pattern without one is probed as before.
          */
-        function setRules(list) {
+        function setRules(list, verdicts) {
             const next = Array.isArray(list) ? list.filter(isInterceptorRule) : [];
             const nextKey = ruleSetKey(next);
             if (nextKey !== key) {
                 callCounts = Object.create(null);
                 regexVerdicts = new Map();
+            }
+            if (typeof matcher.setRegexVerdicts === 'function') matcher.setRegexVerdicts(verdicts);
+            knownVerdicts = new Map();
+            if (verdicts && typeof verdicts === 'object') {
+                for (const pattern of Object.keys(verdicts)) {
+                    if (verdicts[pattern] === true || verdicts[pattern] === false) knownVerdicts.set(pattern, verdicts[pattern]);
+                }
             }
             rules = next;
             key = nextKey;
@@ -199,20 +211,23 @@
         // (`regexSafe`); the page side substitutes only when it did. One
         // verdict per pattern, until the rule set changes.
         let regexVerdicts = new Map();
+        // RA-7: the background's verdicts, from the last setRules.
+        let knownVerdicts = new Map();
         function withRegexVerdict(rule) {
             const pattern = rule && rule.match && rule.match.url;
             if (typeof pattern !== 'string' || pattern.length < 2 || pattern[0] !== '/' || pattern[pattern.length - 1] !== '/') {
                 return rule;
             }
             let safe = regexVerdicts.get(pattern);
+            if (safe === undefined) safe = knownVerdicts.get(pattern); // RA-7: the background's
             if (safe === undefined) {
                 try {
                     safe = typeof matcher.isCatastrophicRegex === 'function' && !matcher.isCatastrophicRegex(pattern.slice(1, -1));
                 } catch (e) {
                     safe = false;
                 }
-                regexVerdicts.set(pattern, safe);
             }
+            regexVerdicts.set(pattern, safe);
             return Object.assign({}, rule, { regexSafe: safe });
         }
 

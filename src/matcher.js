@@ -805,6 +805,47 @@
         return subjectOutA;
     }
 
+    // --- RA-7: ReDoS verdicts computed once, by the background --------------
+    //
+    // The timing probe (isCatastrophicRegex) costs about half a millisecond
+    // per pattern, and it ran in every frame, at the frame's first request:
+    // 20-43 ms of main-thread time with 50 regex rules, for patterns the
+    // background had already checked at save. The background now judges
+    // each pattern once and sends the verdicts with the rules
+    // (setRegexVerdicts); a pattern without one is still probed here.
+    // Verdicts reach this file only from the extension (the background's
+    // state, or the frame's creator's relay), never from the page.
+    let knownVerdicts = new Map();
+
+    /**
+     * RA-7: take the background's verdicts, { '/regex/': true (safe to run) |
+     * false (refused) }. Anything else in the table is ignored. Replaces the
+     * previous table; compiled patterns stay cached.
+     */
+    function setRegexVerdicts(table) {
+        const next = new Map();
+        if (table && typeof table === 'object') {
+            const keys = objectKeys(table);
+            for (let i = 0; i < keys.length; i++) {
+                const key = keys[i];
+                const value = table[key];
+                if (isRegexForm(key) && (value === true || value === false)) mapSet(next, key, value);
+            }
+        }
+        knownVerdicts = next;
+    }
+
+    /**
+     * RA-7: may this /regex/ pattern run? The background's verdict when there
+     * is one; otherwise the probe (it compiles, and is not catastrophic).
+     */
+    function regexSafe(pattern) {
+        const known = mapGet(knownVerdicts, pattern);
+        if (known === true || known === false) return known;
+        const body = stringSlice(pattern, 1, -1);
+        return body.length > 0 && !isCatastrophicRegex(body);
+    }
+
     // Single-slot memo for the last URL's lowercase form (P-4): within one
     // findMatchingRule scan, matchUrl is called repeatedly with the SAME url
     // across many rules, so this turns an O(rules) toLowerCase() cost into
@@ -836,7 +877,7 @@
                 if (regexBody.length === 0) {
                     // Q-10: '/' or '//' must not become an empty regex that matches everything.
                     compiled = { kind: 'never' };
-                } else if (isCatastrophicRegex(regexBody)) {
+                } else if (!regexSafe(pattern)) {
                     reportError('SpliceTap: refusing potentially catastrophic regex pattern:', pattern);
                     compiled = { kind: 'never' };
                 } else {
@@ -1621,7 +1662,8 @@
         matchPageDomains, matchPayload, // B2-F7
         explainRuleMatch, // B2-F10
         canonicalPattern, canonicalUrlText, regexHasLiteralNonAscii, // RB-2
-        regexAnchoredAtPath // RB-1
+        regexAnchoredAtPath, // RB-1
+        setRegexVerdicts, regexSafe // RA-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {

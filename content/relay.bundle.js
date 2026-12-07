@@ -814,6 +814,47 @@
         return subjectOutA;
     }
 
+    // --- RA-7: ReDoS verdicts computed once, by the background --------------
+    //
+    // The timing probe (isCatastrophicRegex) costs about half a millisecond
+    // per pattern, and it ran in every frame, at the frame's first request:
+    // 20-43 ms of main-thread time with 50 regex rules, for patterns the
+    // background had already checked at save. The background now judges
+    // each pattern once and sends the verdicts with the rules
+    // (setRegexVerdicts); a pattern without one is still probed here.
+    // Verdicts reach this file only from the extension (the background's
+    // state, or the frame's creator's relay), never from the page.
+    let knownVerdicts = new Map();
+
+    /**
+     * RA-7: take the background's verdicts, { '/regex/': true (safe to run) |
+     * false (refused) }. Anything else in the table is ignored. Replaces the
+     * previous table; compiled patterns stay cached.
+     */
+    function setRegexVerdicts(table) {
+        const next = new Map();
+        if (table && typeof table === 'object') {
+            const keys = objectKeys(table);
+            for (let i = 0; i < keys.length; i++) {
+                const key = keys[i];
+                const value = table[key];
+                if (isRegexForm(key) && (value === true || value === false)) mapSet(next, key, value);
+            }
+        }
+        knownVerdicts = next;
+    }
+
+    /**
+     * RA-7: may this /regex/ pattern run? The background's verdict when there
+     * is one; otherwise the probe (it compiles, and is not catastrophic).
+     */
+    function regexSafe(pattern) {
+        const known = mapGet(knownVerdicts, pattern);
+        if (known === true || known === false) return known;
+        const body = stringSlice(pattern, 1, -1);
+        return body.length > 0 && !isCatastrophicRegex(body);
+    }
+
     // Single-slot memo for the last URL's lowercase form (P-4): within one
     // findMatchingRule scan, matchUrl is called repeatedly with the SAME url
     // across many rules, so this turns an O(rules) toLowerCase() cost into
@@ -845,7 +886,7 @@
                 if (regexBody.length === 0) {
                     // Q-10: '/' or '//' must not become an empty regex that matches everything.
                     compiled = { kind: 'never' };
-                } else if (isCatastrophicRegex(regexBody)) {
+                } else if (!regexSafe(pattern)) {
                     reportError('SpliceTap: refusing potentially catastrophic regex pattern:', pattern);
                     compiled = { kind: 'never' };
                 } else {
@@ -1630,7 +1671,8 @@
         matchPageDomains, matchPayload, // B2-F7
         explainRuleMatch, // B2-F10
         canonicalPattern, canonicalUrlText, regexHasLiteralNonAscii, // RB-2
-        regexAnchoredAtPath // RB-1
+        regexAnchoredAtPath, // RB-1
+        setRegexVerdicts, regexSafe // RA-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {
@@ -1749,13 +1791,25 @@
         /**
          * Take a new rule list (anything; non-interceptor rules are dropped)
          * and return the summary the interceptor gets instead of the rules.
+         *
+         * RA-7: `verdicts` is the background's ReDoS verdict for each /regex/
+         * pattern ({ pattern: true | false }, see background.js
+         * _regexVerdicts), handed to the matcher so this frame never runs the
+         * timing probe for them. A pattern without one is probed as before.
          */
-        function setRules(list) {
+        function setRules(list, verdicts) {
             const next = Array.isArray(list) ? list.filter(isInterceptorRule) : [];
             const nextKey = ruleSetKey(next);
             if (nextKey !== key) {
                 callCounts = Object.create(null);
                 regexVerdicts = new Map();
+            }
+            if (typeof matcher.setRegexVerdicts === 'function') matcher.setRegexVerdicts(verdicts);
+            knownVerdicts = new Map();
+            if (verdicts && typeof verdicts === 'object') {
+                for (const pattern of Object.keys(verdicts)) {
+                    if (verdicts[pattern] === true || verdicts[pattern] === false) knownVerdicts.set(pattern, verdicts[pattern]);
+                }
             }
             rules = next;
             key = nextKey;
@@ -1842,20 +1896,23 @@
         // (`regexSafe`); the page side substitutes only when it did. One
         // verdict per pattern, until the rule set changes.
         let regexVerdicts = new Map();
+        // RA-7: the background's verdicts, from the last setRules.
+        let knownVerdicts = new Map();
         function withRegexVerdict(rule) {
             const pattern = rule && rule.match && rule.match.url;
             if (typeof pattern !== 'string' || pattern.length < 2 || pattern[0] !== '/' || pattern[pattern.length - 1] !== '/') {
                 return rule;
             }
             let safe = regexVerdicts.get(pattern);
+            if (safe === undefined) safe = knownVerdicts.get(pattern); // RA-7: the background's
             if (safe === undefined) {
                 try {
                     safe = typeof matcher.isCatastrophicRegex === 'function' && !matcher.isCatastrophicRegex(pattern.slice(1, -1));
                 } catch (e) {
                     safe = false;
                 }
-                regexVerdicts.set(pattern, safe);
             }
+            regexVerdicts.set(pattern, safe);
             return Object.assign({}, rule, { regexSafe: safe });
         }
 
@@ -2108,10 +2165,13 @@
         // interceptor gets the summary.
         const isInterceptorRule = oracleApi ? oracleApi.isInterceptorRule : () => false;
         const rules = state.rules.filter(isInterceptorRule);
-        const summary = oracle ? oracle.setRules(rules) : { hasRules: false };
+        // RA-7: the background's ReDoS verdicts, so this frame's matcher does
+        // not time every regex pattern again at its first request.
+        const regexVerdicts = state.regexVerdicts && typeof state.regexVerdicts === 'object' ? state.regexVerdicts : null;
+        const summary = oracle ? oracle.setRules(rules, regexVerdicts) : { hasRules: false };
         const settings = state.settings || {};
         const detail = Object.assign({ active: state.active, settings }, summary);
-        appliedState = { active: state.active, rules, settings, version: state.version };
+        appliedState = { active: state.active, rules, settings, version: state.version, regexVerdicts };
         forwardedAny = true;
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
     }
