@@ -1,4 +1,4 @@
-/* global location, EventSource */
+/* global location, EventSource, ReadableStream */
 /**
  * Sixth pass, fix lane FX-1, in a real browser: the page-world wrappers —
  * fetch, XMLHttpRequest and EventSource — as a page sees them.
@@ -6,7 +6,10 @@
  *   RA-1  fetch/XHR from a removed frame never settled;
  *   RA-5  window.EventSource (and an XHR's own accessors) printed source;
  *   RA-6  another frame's Function.prototype.toString printed a wrapper's
- *         source.
+ *         source;
+ *   RC-1  fetch() threw synchronously, and bad arguments got internal errors;
+ *   RC-2  RequestInit members outside a fixed list never reached Chrome;
+ *   RA-2  every fetch waited for its body to be read (a stream: forever).
  *
  * Its own server, for pages with inline <head> scripts (they run before the
  * relay's first state arrives).
@@ -205,6 +208,117 @@ describe('rt-fetch-wrapper: fetch, XHR and EventSource as the page sees them', (
                 if (text !== 'undefined') expect(text).toMatch(/^function [\w ]*\(\) \{ \[native code\] \}$/);
             }
             expect(shown[0]).toBe('function get timeout() { [native code] }');
+        });
+    });
+
+    describe('RC-1 / RC-2: the fetch call as Chrome reads it', () => {
+        // A rule that never matches, with a GraphQL condition on every URL:
+        // the interceptor then reads every request body it may.
+        const graphqlEverywhere = mock('gql', '*', { graphql: { operationName: 'NeverSent' } });
+
+        test('never a synchronous throw; arguments Chrome refuses get Chrome\'s own rejection', async () => {
+            await setRules([graphqlEverywhere]);
+            await open();
+            const result = await page.evaluate(async () => {
+                const described = (x) => ({ name: x && x.name, message: x && x.message });
+                const call = (fn) => {
+                    try {
+                        return fn().then((r) => ({ resolved: r.status }), (x) => ({ rejected: described(x) }));
+                    } catch (x) {
+                        return Promise.resolve({ threwSynchronously: described(x) });
+                    }
+                };
+                // What fetch() itself answers: the Request constructor's error, as fetch words it.
+                const expected = (fn) => {
+                    try {
+                        fn();
+                        return 'accepted';
+                    } catch (x) {
+                        return { rejected: { name: x.name, message: x.message.replace("Failed to construct 'Request'", "Failed to execute 'fetch' on 'Window'") } };
+                    }
+                };
+                const used = new Request('/api/rt-used', { method: 'POST', body: 'x' });
+                await used.text();
+                const url = location.origin + '/api/rt-args';
+                const out = { got: {}, want: {} };
+                out.got.getter = await call(() => fetch(url, { get method() { throw new RangeError('getter boom'); } }));
+                out.want.getter = { rejected: { name: 'RangeError', message: 'getter boom' } };
+                out.got.notAnObject = await call(() => fetch(url, 42));
+                out.want.notAnObject = expected(() => new Request(url, 42));
+                out.got.usedRequest = await call(() => fetch(used));
+                out.want.usedRequest = expected(() => new Request(used));
+                out.got.badEnum = await call(() => fetch(url, { mode: 'bogus' }));
+                out.want.badEnum = expected(() => new Request(url, { mode: 'bogus' }));
+                out.got.targetAddressSpace = await call(() => fetch(url, { targetAddressSpace: 'bogus-value' }));
+                out.want.targetAddressSpace = expected(() => new Request(url, { targetAddressSpace: 'bogus-value' }));
+                if (out.want.targetAddressSpace === 'accepted') out.want.targetAddressSpace = { resolved: 200 };
+                return out;
+            });
+            expect(result.got).toEqual(result.want);
+        });
+
+        test('the init is asked for exactly the members Chrome\'s Request constructor reads, each once', async () => {
+            await setRules([graphqlEverywhere]);
+            await open();
+            const read = await page.evaluate(async () => {
+                const spy = () => {
+                    const keys = [];
+                    return { keys, init: new Proxy({}, { get(t, k) { if (typeof k === 'string') keys.push(k); return undefined; } }) };
+                };
+                const native = spy();
+                new Request(location.href, native.init);
+                const ours = spy();
+                await fetch(location.origin + '/api/rt-members', ours.init).then((r) => r.text());
+                return { native: native.keys, ours: ours.keys };
+            });
+            expect(read.native.length).toBeGreaterThan(5);
+            expect(read.ours).toEqual(read.native);
+        });
+    });
+
+    describe('RA-2: request bodies', () => {
+        // Chrome sends a streaming upload only over HTTP/2; here (HTTP/1.1)
+        // it rejects at once — what matters is that it is not held until
+        // the page closes the stream.
+        const streamingCalls = () => page.evaluate(async () => {
+            const race = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('never settled'), 3000))]);
+            const settle = (p) => race(p.then((r) => 'resolved ' + r.status, (e) => 'rejected ' + e.name));
+            const open = () => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"a":1}')); } });
+            const viaRequest = settle(fetch(new Request('/api/rt-stream', { method: 'POST', body: open(), duplex: 'half' })));
+            const viaInit = settle(fetch('/api/rt-stream', { method: 'POST', body: open(), duplex: 'half' }));
+            return { viaRequest: await viaRequest, viaInit: await viaInit };
+        });
+
+        test('a body condition elsewhere: a streaming upload is not held for its stream', async () => {
+            await setRules([mock('payload', '*/api/rt-other*', { payload: { path: 'a', operator: 'equals', value: '1' } })]);
+            await open();
+            const result = await streamingCalls();
+            expect(result.viaRequest).not.toBe('never settled');
+            expect(result.viaInit).not.toBe('never settled');
+        });
+
+        test('a body condition on that endpoint: the stream is not waited on either', async () => {
+            await setRules([mock('payload', '*/api/rt-stream*', { payload: { path: 'a', operator: 'equals', value: '1' } })]);
+            await open();
+            const result = await streamingCalls();
+            expect(result.viaRequest).not.toBe('never settled');
+            expect(result.viaInit).not.toBe('never settled');
+        });
+
+        test('fetch(request) takes the request\'s body, as natively, and a readable body still matches', async () => {
+            await setRules([mock('payload', '*/api/rt-body*', { payload: { path: 'a', operator: 'equals', value: '1' } })]);
+            await open();
+            const result = await page.evaluate(async () => {
+                const plain = new Request('/api/rt-plain', { method: 'POST', body: '{"a":1}' });
+                const pending = fetch(plain);
+                const bodyUsedAtReturn = plain.bodyUsed;
+                const plainBody = await (await pending).json();
+                const matching = await (await fetch(new Request('/api/rt-body', { method: 'POST', body: '{"a":1}' }))).json();
+                return { bodyUsedAtReturn, plainBody, matching };
+            });
+            expect(result.bodyUsedAtReturn).toBe(true);
+            expect(result.plainBody).toMatchObject({ real: true, body: '{"a":1}' });
+            expect(result.matching).toEqual({ mocked: 'payload' });
         });
     });
 

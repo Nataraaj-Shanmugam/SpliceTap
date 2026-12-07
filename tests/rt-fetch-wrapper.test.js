@@ -14,6 +14,8 @@
 const vm = require('vm');
 const { createInterceptor } = require('./helpers/injected-harness');
 
+const { ReadableStream } = globalThis;
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -140,5 +142,203 @@ describe('RA-6: another realm\'s copy of a wrapper reads native too', () => {
         createInterceptor();
         function mine() { return 'page'; }
         expect(Function.prototype.toString.call(mine)).toMatch(/return 'page'/);
+    });
+});
+
+// --- RC-1 / RC-2 / RA-2: the fetch call as the browser reads it -------------
+
+const mockRule = (id, match, extra = {}) => ({
+    id, name: id, enabled: true, type: 'mock', match: { method: '*', ...match },
+    response: { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: { mocked: id }, delay: 0, mode: 'static' },
+    ...extra
+});
+// A rule that matches nothing here, and one with a body condition on every URL.
+const elsewhere = mockRule('elsewhere', { url: '*://elsewhere.invalid/*' });
+const graphqlEverywhere = mockRule('gql', { url: '*', graphql: { operationName: 'NeverSent' } });
+const payloadOn = (url) => mockRule('payload', { url, payload: { path: 'a', operator: 'equals', value: '1' } });
+
+// The browser's fetch, as far as its arguments go: it reads the init as the
+// Request constructor does, and rejects what that refuses.
+const nativeLikeFetch = async (input, init) => {
+    new Request(input, init);
+    return new Response('{"origin":true}', { headers: { 'Content-Type': 'application/json' } });
+};
+
+function withRules(rules, options = { originalFetch: nativeLikeFetch }) {
+    const h = createInterceptor(options);
+    h.syncState({ rules });
+    return h;
+}
+
+/** The keys a RequestInit is asked for, in order. */
+function spyInit(extra = {}) {
+    const read = [];
+    const init = new Proxy(extra, {
+        get(target, key) {
+            if (typeof key === 'string') read.push(key);
+            return Reflect.get(target, key);
+        }
+    });
+    return { init, read };
+}
+
+const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('RC-1: fetch() never throws, and bad arguments get the browser\'s own answer', () => {
+    for (const [label, rules] of [['a rule elsewhere', [elsewhere]], ['a GraphQL condition on every URL', [graphqlEverywhere]]]) {
+        describe(label, () => {
+            test('an init getter that throws: a rejected promise with that error, not a synchronous throw', async () => {
+                const h = withRules(rules);
+                const boom = new RangeError('getter boom');
+                let pending;
+                expect(() => {
+                    pending = h.fetch('https://example.test/api/x', { get method() { throw boom; } });
+                }).not.toThrow();
+                await expect(pending).rejects.toBe(boom);
+            });
+
+            test('an init that is not an object goes to the native fetch as it is', async () => {
+                const h = withRules(rules);
+                await h.fetch('https://example.test/api/x', 42).catch(() => {});
+                expect(h.passthroughCalls).toEqual([['https://example.test/api/x', 42]]);
+            });
+
+            test('a Request already used goes to the native fetch as it is', async () => {
+                const h = withRules(rules);
+                const used = new Request('https://example.test/api/used', { method: 'POST', body: 'x' });
+                await used.text();
+                await h.fetch(used).catch(() => {});
+                expect(h.passthroughCalls).toHaveLength(1);
+                expect(h.passthroughCalls[0][0]).toBe(used);
+            });
+        });
+    }
+
+    test('arguments the Request constructor refuses: the native fetch gets what was read, and a getter that threw throws again', async () => {
+        const h = withRules([elsewhere]);
+        let methodReads = 0;
+        const boom = new Error('mode boom');
+        const pending = h.fetch('https://example.test/api/x', {
+            get method() { methodReads++; return 'POST'; },
+            get mode() { throw boom; }
+        });
+        await expect(pending).rejects.toBe(boom);
+        expect(methodReads).toBe(1);
+        expect(h.passthroughCalls).toHaveLength(1);
+        const replay = h.passthroughCalls[0][1];
+        expect(() => replay.mode).toThrow(boom);
+    });
+
+    test('an invalid member value: the native fetch judges it, with the page\'s value', async () => {
+        const h = withRules([elsewhere]);
+        await h.fetch('https://example.test/api/x', { mode: 'bogus' }).catch(() => {});
+        expect(h.passthroughCalls).toHaveLength(1);
+        expect(h.passthroughCalls[0][1].mode).toBe('bogus');
+    });
+});
+
+describe('RC-2: every member the browser reads is passed on', () => {
+    test('the init is asked for exactly what the Request constructor asks for, each once', async () => {
+        const native = spyInit();
+        new Request('https://example.test/api/x', native.init);
+        const h = withRules([elsewhere]);
+        const ours = spyInit();
+        await h.fetch('https://example.test/api/x', ours.init);
+        expect(ours.read).toEqual(native.read);
+    });
+
+    test('a member no fixed list knows (this runtime reads `dispatcher`) is passed on', async () => {
+        const h = withRules([elsewhere]);
+        const dispatcher = { marker: true };
+        await h.fetch('https://example.test/api/x', { dispatcher, method: 'POST', body: 'b' });
+        const sent = h.passthroughCalls[0][1];
+        expect(sent.dispatcher).toBe(dispatcher);
+        expect(sent.method).toBe('POST');
+        expect(sent.body).toBe('b');
+    });
+
+    test('a URL object changed after the call does not change the request', async () => {
+        const h = createInterceptor();
+        const url = new URL('https://example.test/api/first');
+        const pending = h.fetch(url);
+        url.pathname = '/api/second';
+        h.syncState({ rules: [elsewhere] });
+        await pending;
+        expect(String(h.passthroughCalls[0][0])).toBe('https://example.test/api/first');
+    });
+});
+
+describe('RA-2: a request body is read only when a rule needs it, and a stream never', () => {
+    // A streaming upload the page has not closed: reading it waits forever.
+    const openStream = () => new ReadableStream({ start() { /* never closes */ } });
+    const streamingRequest = (url) => new Request(url, { method: 'POST', body: openStream(), duplex: 'half' });
+
+    test('a body condition on another endpoint: a streaming Request leaves at once', async () => {
+        const h = withRules([payloadOn('*/api/other*')]);
+        h.fetch(streamingRequest('https://example.test/api/upload'));
+        await nextTurn();
+        expect(h.passthroughCalls).toHaveLength(1);
+    });
+
+    test('a body condition on this endpoint: a streaming Request is not waited on (it does not match)', async () => {
+        const h = withRules([payloadOn('*/api/upload*')]);
+        h.fetch(streamingRequest('https://example.test/api/upload'));
+        await nextTurn();
+        expect(h.passthroughCalls).toHaveLength(1);
+    });
+
+    test('a streaming init body is not waited on either', async () => {
+        const h = withRules([payloadOn('*/api/upload*')]);
+        h.fetch('https://example.test/api/upload', { method: 'POST', body: openStream(), duplex: 'half' });
+        await nextTurn();
+        expect(h.passthroughCalls).toHaveLength(1);
+    });
+
+    test('held for the first state, then a body rule: the stream is still not waited on', async () => {
+        const h = createInterceptor();
+        h.fetch(streamingRequest('https://example.test/api/upload'));
+        h.syncState({ rules: [payloadOn('*/api/upload*')] });
+        await nextTurn();
+        await nextTurn();
+        expect(h.passthroughCalls).toHaveLength(1);
+    });
+
+    test('a Request\'s body is taken by the call, as natively: bodyUsed is true once fetch() returns', async () => {
+        for (const rules of [[elsewhere], [payloadOn('*/api/elsewhere*')], [graphqlEverywhere]]) {
+            const h = withRules(rules, {});
+            const request = new Request('https://example.test/api/submit', { method: 'POST', body: '{"a":2}' });
+            const pending = h.fetch(request);
+            expect(request.bodyUsed).toBe(true);
+            await pending;
+            const [sent] = h.passthroughCalls[0];
+            expect(await sent.text()).toBe('{"a":2}');
+        }
+    });
+
+    test('an init body leaves the Request\'s own untouched, as natively', async () => {
+        const h = withRules([elsewhere]);
+        const request = new Request('https://example.test/api/submit', { method: 'POST', body: 'own' });
+        await h.fetch(request, { body: 'init' });
+        expect(request.bodyUsed).toBe(false);
+        expect(h.passthroughCalls[0][1].body).toBe('init');
+    });
+
+    test('a body condition that applies still reads a readable body and matches', async () => {
+        const h = withRules([payloadOn('*/api/submit*')]);
+        const response = await h.fetch(new Request('https://example.test/api/submit', { method: 'POST', body: '{"a":1}' }));
+        expect(await response.json()).toEqual({ mocked: 'payload' });
+        const viaInit = await h.fetch('https://example.test/api/submit', { method: 'POST', body: '{"a":1}' });
+        expect(await viaInit.json()).toEqual({ mocked: 'payload' });
+        expect(h.passthroughCalls).toHaveLength(0);
+    });
+
+    test('no body read is asked for a request no body rule\'s URL and method match', async () => {
+        const h = withRules([payloadOn('*/api/other*')]);
+        await h.fetch('https://example.test/api/submit', { method: 'POST', body: '{"a":1}' });
+        expect(h.queries.filter((q) => q.kind === 'needsBody')).toEqual([
+            expect.objectContaining({ url: 'https://example.test/api/submit', method: 'POST' })
+        ]);
+        expect(h.oracle.answer({ kind: 'needsBody', url: 'https://example.test/api/submit', method: 'POST' })).toBe(false);
+        expect(h.oracle.answer({ kind: 'needsBody', url: 'https://example.test/api/other', method: 'POST' })).toBe(true);
     });
 });

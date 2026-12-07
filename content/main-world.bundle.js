@@ -442,7 +442,6 @@
     const isArray = Array.isArray;
     const NativeURL = URL;
     const NativeRequest = Request;
-    const NativeHeaders = Headers; // BUG-1
     const reflectApply = Reflect.apply;
     const reflectConstruct = Reflect.construct;
     const reflectDeleteProperty = Reflect.deleteProperty;
@@ -1263,6 +1262,20 @@
     }
 
     /**
+     * RA-2: does a rule whose URL and method match this request have a
+     * GraphQL or payload condition (so the body must be read)? Asked of the
+     * relay, which holds the rules.
+     */
+    function bodyConditionApplies(absUrl, rawUrl, method) {
+        const query = objectCreate(null);
+        query.kind = 'needsBody';
+        query.url = absUrl;
+        query.altUrl = rawUrl;
+        query.method = method;
+        return askRelay(query) === true;
+    }
+
+    /**
      * PER-32: confirm the relay's extension still exists before applying a
      * rule. After a reload, update or uninstall the relay in an open tab is
      * cut off, but this frame would keep serving its last rules. The relay
@@ -1479,20 +1492,55 @@
     // graphql-upload FormData convention (an "operations" field carrying the
     // JSON payload), and Request objects. Returns null (rather than throwing)
     // when the body can't be read as text.
+    //
+    // RA-2: an init's body is the body (a Request's own is not read in its
+    // place), and a body that is a stream is never waited on: a streaming
+    // upload (duplex: 'half') ends when the page closes it, and the request
+    // used to wait for that before it left. Unreadable: no body condition
+    // matches it.
     async function readBodyText(resource, config, isRequestObj) {
-        const raw = config && 'body' in config ? config.body : undefined;
-        if (typeof raw === 'string') return raw;
-        if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
-            return raw.toString();
+        const raw = config && typeof config === 'object' && 'body' in config ? config.body : undefined;
+        if (raw !== undefined && raw !== null) {
+            if (typeof raw === 'string') return raw;
+            if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
+                return raw.toString();
+            }
+            if (typeof FormData !== 'undefined' && raw instanceof FormData) {
+                const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
+                return typeof ops === 'string' ? ops : null;
+            }
+            return null;
         }
-        if (typeof FormData !== 'undefined' && raw instanceof FormData) {
-            const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
-            return typeof ops === 'string' ? ops : null;
-        }
-        if (isRequestObj) {
-            return await resource.clone().text().catch(() => null);
-        }
+        if (isRequestObj) return readRequestText(resource);
         return null;
+    }
+
+    // RA-2: a Request built from a stream cannot be made 'no-cors' (Chrome
+    // refuses only that body), so this probe tells one apart without
+    // touching the stream; any other body is read from the probe, a copy.
+    const STREAM_PROBE = { __proto__: null, mode: 'no-cors', method: 'POST', cache: 'default' };
+    async function readRequestText(request) {
+        let probe;
+        try {
+            probe = new NativeRequest(request.clone(), STREAM_PROBE);
+        } catch (e) {
+            return null; // a stream (or an unusable Request): not waited on
+        }
+        try {
+            return await probe.text();
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // RC-1: a Request whose body a fetch() call took (as fetch does) -> the
+    // page's own Request, whose signal is the one the page aborts.
+    const takenRequests = new NativeWeakMap();
+
+    /** The page's own signal for a Request this file may have taken over. */
+    function requestSignal(request) {
+        const original = reflectApply(weakMapGet, takenRequests, [request]);
+        return (original || request).signal;
     }
 
     // PER-11: everything a Request carries, as a fetch init for a new URL.
@@ -1509,7 +1557,7 @@
             referrerPolicy: request.referrerPolicy,
             integrity: request.integrity,
             keepalive: request.keepalive,
-            signal: request.signal
+            signal: requestSignal(request)
         };
         if (request.mode !== 'navigate') init.mode = request.mode;
         if (request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null) {
@@ -1897,6 +1945,9 @@
     const MAX_REDIRECTS = 20;
     // Marks an init this file built to follow a mocked redirect, with the hop count.
     const REDIRECT_HOPS = typeof Symbol === 'function' ? Symbol('splicetapRedirectHops') : '__splicetapRedirectHops';
+    // RC-2: the inits this file builds to follow a mocked redirect, with
+    // their hop count (the snapshot of an init reads no symbol of it).
+    const redirectInitHops = new NativeWeakMap();
     // Headers that describe a request body, dropped when a redirect turns the request into a GET.
     const REQUEST_BODY_HEADERS = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 
@@ -1931,7 +1982,7 @@
             init.headers = headers;
         }
         init.redirect = 'follow';
-        init[REDIRECT_HOPS] = hops;
+        reflectApply(weakMapSet, redirectInitHops, [init, hops]);
 
         // Through this file's own fetch, not window.fetch: a page wrapper
         // around fetch would otherwise see one call twice.
@@ -2310,12 +2361,14 @@
             fetch(...args) {
                 if (!stateApplied) {
                     if (!mayHold()) return reflectApply(originalFetch, this, args); // RA-1
-                    return heldFetch(this, snapshotFetchArgs(args)); // EARLY
+                    const held = snapshotFetchArgs(this, args); // EARLY
+                    return isArray(held) ? heldFetch(this, held) : held;
                 }
                 if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                     return originalFetch.apply(this, args);
                 }
-                return reflectApply(handleInterceptedFetch, this, [Date.now(), snapshotFetchArgs(args), false]);
+                const call = snapshotFetchArgs(this, args);
+                return isArray(call) ? reflectApply(handleInterceptedFetch, this, [Date.now(), call, false]) : call;
             }
         }).fetch;
 
@@ -2323,31 +2376,168 @@
         // init — its headers and body — before it returns; the interceptor
         // may wait (for the first state, a body read, a delay) before the
         // request leaves, and used to send whatever the page's shared init
-        // object held by then. The init's members are read once, here, in a
-        // null-prototype copy; headers and a mutable body are copied.
-        const INIT_KEYS = ['method', 'headers', 'body', 'mode', 'credentials', 'cache', 'redirect', 'referrer',
-            'referrerPolicy', 'integrity', 'keepalive', 'signal', 'priority', 'duplex', 'window', 'attributionReporting'];
-        function snapshotFetchArgs(args) {
-            const init = args[1];
-            if (init === null || init === undefined || typeof init !== 'object') return args;
-            const copy = objectCreate(null);
-            for (let i = 0; i < INIT_KEYS.length; i++) {
-                const key = INIT_KEYS[i];
-                const value = init[key];
-                if (value !== undefined) copy[key] = value;
+        // object held by then.
+        //
+        // RC-2: which members are read is the browser's business, not a list
+        // here: a fixed list dropped every member it lacked
+        // (targetAddressSpace, privateToken, browsingTopics,
+        // adAuctionHeaders, sharedStorageWritable, and whatever comes next),
+        // so Chrome never saw them. The init is read once, by the browser's
+        // own Request constructor through a recording proxy; what it read is
+        // what the copy holds, and what is passed on.
+        //
+        // RC-1: fetch() never throws: arguments that constructor refuses go to
+        // the native fetch with what was read (a member whose getter threw
+        // throws again), so the page gets the browser's own rejection, with
+        // the browser's own message.
+        const requestGetter = (name) => (objectGetOwnPropertyDescriptor(NativeRequest.prototype, name) || EMPTY_RECORD).get;
+        const requestUrlOf = requestGetter('url');
+        const requestMethodOf = requestGetter('method');
+        const requestHeadersOf = requestGetter('headers');
+        const requestBodyOf = requestGetter('body');
+        const requestBodyUsed = requestGetter('bodyUsed');
+        const requestClone = NativeRequest.prototype.clone;
+        const NativeProxy = Proxy;
+        const reflectGet = Reflect.get;
+
+        /** A Request object of this realm's (a brand check, not instanceof: no page code runs). */
+        function isRequestObject(value) {
+            if (value === null || typeof value !== 'object' || !requestUrlOf) return false;
+            try {
+                reflectApply(requestUrlOf, value, []);
+                return true;
+            } catch (e) {
+                return false;
             }
-            if (init[REDIRECT_HOPS] !== undefined) copy[REDIRECT_HOPS] = init[REDIRECT_HOPS];
-            if (copy.headers !== undefined && copy.headers !== null) {
+        }
+
+        /** A Request whose body native fetch() would take, unread and unused. */
+        function hasUnusedBody(request) {
+            try {
+                return !reflectApply(requestBodyUsed, request, []) &&
+                    (!requestBodyOf || reflectApply(requestBodyOf, request, []) !== null);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        /**
+         * The call's arguments as they are now ([resource, init, ...rest]),
+         * or — when fetch() itself must answer — its promise.
+         */
+        function snapshotFetchArgs(thisArg, args) {
+            try {
+                return snapshotFetchCall(thisArg, args);
+            } catch (e) {
+                // Not expected: leave the call to the browser.
+                return reflectApply(originalFetch, thisArg, args);
+            }
+        }
+
+        function snapshotFetchCall(thisArg, args) {
+            const input = args[0];
+            const init = args[1];
+            const inputIsRequest = isRequestObject(input);
+            let resource = input;
+            if (!inputIsRequest) {
+                if (args.length === 0 || typeof input === 'symbol') return reflectApply(originalFetch, thisArg, args);
+                // Converted once, as fetch does: a URL object changed after
+                // the call does not change the request.
                 try {
-                    copy.headers = new NativeHeaders(copy.headers);
-                } catch (e) {
-                    return args; // malformed: the native call rejects it as it would have
+                    resource = `${input}`;
+                } catch (error) {
+                    return Promise.reject(error);
                 }
             }
+            const out = [resource];
+            for (let i = 1; i < args.length; i++) out[i] = args[i];
+            if (init === undefined || init === null) {
+                // A Request's body is the call's: taken now, as fetch() does
+                // (request.bodyUsed is true once it returns).
+                if (inputIsRequest && hasUnusedBody(input)) out[0] = takeRequest(input);
+                return out;
+            }
+            if (typeof init !== 'object' && typeof init !== 'function') {
+                return reflectApply(originalFetch, thisArg, [resource, init]); // not a RequestInit: the browser says so
+            }
+
+            const reads = objectCreate(null);
+            const keys = [];
+            let failedKey = null;
+            let failure;
+            const recorder = new NativeProxy(init, {
+                __proto__: null,
+                get(target, key) {
+                    let value;
+                    try {
+                        value = reflectGet(target, key);
+                    } catch (error) {
+                        if (typeof key === 'string') {
+                            failedKey = key;
+                            failure = error;
+                        }
+                        throw error;
+                    }
+                    if (typeof key !== 'string') return value;
+                    if (!hasOwn(reads, key)) keys[keys.length] = key;
+                    reads[key] = value;
+                    // The body is copied below, not here: a stream would be
+                    // taken, and an object's toString would run twice.
+                    return key === 'body' ? undefined : value;
+                }
+            });
+            const takesInputBody = inputIsRequest && hasUnusedBody(input);
+            let checked;
+            try {
+                // A Request whose body is not the call's to take is checked
+                // through a clone, so the check takes nothing.
+                const checkInput = inputIsRequest ? (takesInputBody ? reflectApply(requestClone, input, []) : input) : resolveUrl(resource);
+                checked = new NativeRequest(checkInput, recorder);
+            } catch (error) {
+                return replayToNative(thisArg, inputIsRequest ? input : resource, keys, reads, failedKey, failure);
+            }
+
+            const copy = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) {
+                const value = reads[keys[i]];
+                if (value !== undefined) copy[keys[i]] = value;
+            }
+            if (copy.method !== undefined && requestMethodOf) copy.method = reflectApply(requestMethodOf, checked, []);
+            // The headers as the constructor read them (the page's own
+            // object, record or list is not read again).
+            if (copy.headers !== undefined && requestHeadersOf) copy.headers = reflectApply(requestHeadersOf, checked, []);
             if (copy.body !== undefined) copy.body = snapshotBody(copy.body);
-            const out = [args[0], copy];
-            for (let i = 2; i < args.length; i++) out[i] = args[i];
+            const hops = reflectApply(weakMapGet, redirectInitHops, [init]);
+            if (hops !== undefined) copy[REDIRECT_HOPS] = hops;
+            out[1] = copy;
+            if (takesInputBody && (copy.body === undefined || copy.body === null)) {
+                out[0] = takeRequest(input); // the input's body is the call's (see above)
+            }
             return out;
+        }
+
+        /** The page's Request, its body taken by a copy (bodyUsed is now true, as natively). */
+        function takeRequest(request) {
+            const taken = new NativeRequest(request);
+            reflectApply(weakMapSet, takenRequests, [taken, request]);
+            return taken;
+        }
+
+        /**
+         * RC-1: what fetch() answers for arguments the Request constructor
+         * refused: the same members, read once already, given to the native
+         * fetch — its rejection, its message.
+         */
+        function replayToNative(thisArg, input, keys, reads, failedKey, failure) {
+            const replay = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) replay[keys[i]] = reads[keys[i]];
+            if (failedKey !== null) {
+                const thrown = failure;
+                defineProperty(replay, failedKey, {
+                    __proto__: null, enumerable: true, configurable: true, get() { throw thrown; }
+                });
+            }
+            return reflectApply(originalFetch, thisArg, [input, replay]);
         }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
         maskNative(spliceTapFetch);
@@ -2357,7 +2547,7 @@
         async function heldFetch(thisArg, args) {
             const startedAt = Date.now();
             const init = args[1];
-            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? args[0].signal : null);
+            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? requestSignal(args[0]) : null);
             await holdForState(signal);
             if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                 return reflectApply(originalFetch, thisArg, args);
@@ -2382,7 +2572,7 @@
 
             // Q-13: honor AbortController/signal on the mock/patch paths (the
             // real originalFetch calls below already honor it themselves).
-            const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
+            const signal = (config && config.signal) || (isRequestObj ? requestSignal(resource) : null);
             if (signal && signal.aborted) {
                 return Promise.reject(abortError(signal));
             }
@@ -2405,8 +2595,10 @@
             // 3. Body text: only read it if some enabled rule needs graphql
             //    matching (perf: avoid consuming/reading the body otherwise).
             //    B2-F7: or has a payload condition.
+            // RA-2: and only when such a rule's URL and method match this
+            // request — a rule for one endpoint made every fetch wait.
             let bodyText = null;
-            if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+            if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                 bodyText = await readBodyText(resource, config, isRequestObj);
                 if (bodyText === null) {
                     log('A rule matches on the request body, but this request body could not be read as text', { url, method });
@@ -2433,7 +2625,7 @@
                         config = args[1];
                         isRequestObj = false;
                         if (tmState._anyRuleUsesHeaders) headers = collectRequestHeaders(resource, config, false);
-                        if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+                        if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                             bodyText = await readBodyText(resource, config, false);
                         }
                     }
