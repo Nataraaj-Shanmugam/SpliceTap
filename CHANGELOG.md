@@ -7,6 +7,40 @@ All notable changes to SpliceTap are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Capture to mock: Save now switches the captured rule on. The rule stays off
+  while it is open in the editor, the "Rule enabled" switch sits beside the
+  name, and the saved message says when a rule was saved off (RD-1).
+- Popup: in forced-colours mode the row actions take their own line instead of
+  covering the rule's chips and URL (RD-3); a rule's name keeps priority over
+  its chips (RD-4); a long name no longer makes the list scroll sideways (RD-5).
+- Editor: a save error scrolls only the form, not the dialog (RD-6); the page
+  behind the in-page editor no longer scrolls (RD-7); the dialog fits the
+  viewport at 200% zoom with Save and Cancel visible (RD-8); header and
+  query-parameter rules say that page loads need "Pages" ticked (RD-9); a bad
+  regex gives one clean message without flags the user never typed (RD-10).
+- Matching: a URL pattern with non-ASCII text (`*/wiki/São_Paulo`) matches the
+  percent-encoded URL the page sends, in the page, on the network layer and in
+  Try a URL; internationalised hosts match their punycode (RB-2). Try a URL no
+  longer reports a match for a path-anchored regex on a rule Chrome applies,
+  and such a regex is refused on header and query-parameter rules (RB-1).
+- Performance: the catastrophic-regex check runs once in the background, not
+  again in every frame; the first fetch in a frame with 50 regex rules took
+  27 ms and now takes 4.7 ms (1.3 ms in an iframe) (RA-7).
+- A JSON mock body is served with its keys in the order written (RD-2), kept as
+  `response.bodyText`.
+- Patch mode changes only the members a patch names: large integers, `1e400`,
+  `-0`, formatting and key order survive (RC-11). `text/json` responses are
+  patched (RC-10).
+- XHR under a patch rule sends what the native `send()` would: a Document body
+  is serialised (RC-3), a header set twice keeps both values (RC-4),
+  non-standard methods keep their case (RC-5), and the real status text is kept
+  (RC-9). The response is decoded with its charset, `overrideMimeType()` and
+  `x-user-defined` (RC-6), and `progress` and `readystatechange` fire as
+  Chrome fires them (RC-7).
+- A patched or mocked XHR's `responseXML` reports the response URL (RC-8,
+  partly: element URLs still resolve against the page). Patched and mocked XHRs
+  have no enumerable state, and mocked `Response`s no own properties (RC-12).
+  A mocked 204, 205, 304 or HEAD response has an empty body stream (RC-13).
 - Test tooling: `waitForRulesInPage` finds the content script's world after a
   code response has run in the page, instead of taking the user-script world,
   which is a second isolated context with the same origin (TT-1).
