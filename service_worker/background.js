@@ -1735,7 +1735,7 @@ class SpliceTapBackground {
      */
     /**
      * SWS-2: open an editor session for `tabId`. `payload` is what the editor
-     * opens with: { mode, rule?, prefillUrl?, referenceBody? }. Returns
+     * opens with: { mode, rule?, prefillUrl?, referenceBody?, fromCapture? }. Returns
      * { success, token }; the token goes to the tab's overlay, which frames
      * options/embed.html#<token>, which claims the payload.
      */
@@ -1754,7 +1754,9 @@ class SpliceTapBackground {
                 mode: clean.mode === 'edit' ? 'edit' : 'new',
                 rule: clean.rule && typeof clean.rule === 'object' ? clean.rule : null,
                 prefillUrl: typeof clean.prefillUrl === 'string' ? clean.prefillUrl : undefined,
-                referenceBody: typeof clean.referenceBody === 'string' ? clean.referenceBody : undefined
+                referenceBody: typeof clean.referenceBody === 'string' ? clean.referenceBody : undefined,
+                // RD-1: opened from a capture, so Save switches the rule on.
+                fromCapture: clean.fromCapture === true
             }
         };
         await this._updateEditorSessions((sessions) => { sessions[token] = entry; });

@@ -72,7 +72,8 @@ describe('rt: UI defects', () => {
 
         test('Save from a capture hand-off enables the rule, and the page then gets the mock', async () => {
             await h.saveRule(captured());
-            await openOverlay({ mode: 'edit', rule: captured(), referenceBody: '{"real":true}' });
+            // What the popup's capture hand-off sends (popup.js handOffToEditor).
+            await openOverlay({ mode: 'edit', rule: captured(), referenceBody: '{"real":true}', fromCapture: true });
             expect(await ed.value(page, 'tmEnabled')).toBe(true);
             await ed.fill(page, 'tmBody', '{"mocked":"yes"}');
             await ed.click(page, 'tmSave');
@@ -81,6 +82,13 @@ describe('rt: UI defects', () => {
             await sleep(300);
             const response = await pageFetch(page, '/api/readme-user');
             expect(response.body).toEqual({ mocked: 'yes' });
+        });
+
+        test('a reference body alone does not switch a rule on: only the capture hand-off does', async () => {
+            const off = captured();
+            await h.saveRule(off);
+            await openOverlay({ mode: 'edit', rule: off, referenceBody: '{"real":true}' });
+            expect(await ed.value(page, 'tmEnabled')).toBe(false);
         });
 
         test('editing an already-off rule with no capture keeps it off', async () => {

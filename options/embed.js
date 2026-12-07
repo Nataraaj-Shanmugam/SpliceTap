@@ -62,8 +62,9 @@
             prefillUrl: payload.prefillUrl,
             referenceBody: payload.referenceBody,
             // RD-1: opened from a capture, the user is looking at the rule:
-            // Save switches it on.
-            enableOnSave: payload.referenceBody !== undefined
+            // Save switches it on. An explicit flag, not "a body came with
+            // it": a capture without a readable body is still a capture.
+            enableOnSave: payload.fromCapture === true
         });
         tellOverlay({ type: 'ruleOverlayReady' });
     }

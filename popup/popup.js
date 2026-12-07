@@ -2914,7 +2914,7 @@ class SpliceTapPopup {
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (tab && typeof tab.id === 'number' && /^https?:/i.test(tab.url || '')) {
-                const response = await this.sendEditorSession(tab.id, { mode: 'edit', rule, referenceBody });
+                const response = await this.sendEditorSession(tab.id, { mode: 'edit', rule, referenceBody, fromCapture: true });
                 opened = !!(response && response.success);
             }
         } catch (error) {
