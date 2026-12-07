@@ -280,6 +280,61 @@ describe('rt-xhr-patch: patched and mocked XHRs behave as native ones', () => {
         });
     });
 
+    describe('RC-8: a response document has the response URL', () => {
+        test('URL, documentURI and baseURI of responseXML and a document response, as native', async () => {
+            await open([
+                patchRule,
+                {
+                    id: 'rt-mock', name: 'rt-mock', enabled: true, type: 'mock', match: { url: '*/rt/mock/*', method: '*' },
+                    response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'application/xml' }, body: '<r><a/></r>', delay: 0 }
+                }
+            ]);
+            const out = await page.evaluate(async () => {
+                const xml = '?type=application/xml&body=' + encodeURIComponent('<r><a/></r>');
+                const html = '?type=text/html&body=' + encodeURIComponent('<html><head><base href="/other/"></head><body><a id="l" href="rel">x</a></body></html>');
+                const get = (path, responseType) => new Promise((resolve) => {
+                    const x = new XMLHttpRequest();
+                    x.open('GET', path);
+                    if (responseType) x.responseType = responseType;
+                    x.onloadend = () => {
+                        const d = responseType === 'document' ? x.response : x.responseXML;
+                        resolve({
+                            responseURL: x.responseURL,
+                            url: d.URL,
+                            documentURI: d.documentURI,
+                            base: d.baseURI,
+                            childBase: d.documentElement.baseURI
+                        });
+                    };
+                    x.send();
+                });
+                return {
+                    xml: { native: await get('/rt/native/text' + xml), patched: await get('/rt/patched/text' + xml), mocked: await get('/rt/mock/doc.xml') },
+                    redirected: {
+                        native: await get('/rt/native/redirect?to=' + encodeURIComponent('/rt/native/text' + xml)),
+                        patched: await get('/rt/patched/redirect?to=' + encodeURIComponent('/rt/native/text' + xml))
+                    },
+                    html: { native: await get('/rt/native/text' + html, 'document'), patched: await get('/rt/patched/text' + html, 'document') },
+                    pageUrl: document.URL,
+                    getter: Object.getOwnPropertyDescriptor(globalThis.Document.prototype, 'URL').get.toString()
+                };
+            });
+            for (const name of ['xml', 'redirected']) {
+                for (const [kind, r] of Object.entries(out[name])) {
+                    expect([name, kind, r.url, r.documentURI, r.base, r.childBase])
+                        .toEqual([name, kind, r.responseURL, r.responseURL, r.responseURL, r.responseURL]);
+                }
+            }
+            expect(out.redirected.patched.url).toMatch(/\/rt\/native\/text\?/);
+            const origin = new URL(h.baseUrl).origin;
+            for (const [kind, r] of Object.entries(out.html)) {
+                expect([kind, r.url, r.base]).toEqual([kind, r.responseURL, origin + '/other/']);
+            }
+            expect(out.pageUrl).toBe(h.baseUrl + '/page');
+            expect(out.getter).toBe('function get URL() { [native code] }');
+        });
+    });
+
     describe('RC-12: no own state on patched or mocked objects', () => {
         test('Object.keys and JSON.stringify of an XHR, and own names of a Response, match native ones', async () => {
             await open([

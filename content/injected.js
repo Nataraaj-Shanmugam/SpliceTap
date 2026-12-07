@@ -2091,15 +2091,16 @@
     /**
      * PER-40: the Document an XHR exposes for an HTML or XML response, or
      * null for any other type, as natively. Never a string (PER-47).
+     * RC-8: `url` (the response's URL) is the document's URL.
      */
-    function buildDocument(text, essence) {
+    function buildDocument(text, essence, url) {
         const html = essence === 'text/html';
         if (!html && !isXmlMime(essence)) return null;
         const type = contains(DOM_PARSER_TYPES, essence) ? essence : 'application/xml';
         const input = parserInput(text);
         if (input !== null && domParse) {
             try {
-                return reflectApply(domParse, new NativeDOMParser(), [input, type]);
+                return withDocumentUrl(reflectApply(domParse, new NativeDOMParser(), [input, type]), url);
             } catch (e) {
                 // Fall through to the sink-free document.
             }
@@ -2107,10 +2108,74 @@
         try {
             const doc = document.implementation.createHTMLDocument('');
             doc.body.textContent = text;
-            return doc;
+            return withDocumentUrl(doc, url);
         } catch (e) {
             return null;
         }
+    }
+
+    // RC-8: a document built for an XHR response reports the response's
+    // URL — doc.URL, doc.documentURI, and every node's baseURI (against
+    // the first <base href> of an HTML document) — through the Document
+    // and Node prototypes' getters, which read a WeakMap; hooked on first
+    // use, as Response's are (RC-12). It had the page's URL (DOMParser's).
+    // No API sets a document's URL, so what elements resolve internally
+    // (a.href, img.src, form.action…) still uses the page's.
+    const xhrDocumentUrls = new NativeWeakMap();
+    const DOCUMENT_URL_GETTERS = ['URL', 'documentURI'];
+    const ownerDocumentGet = protoGetter(window.Node, 'ownerDocument');
+    const documentQuerySelector = window.Document && window.Document.prototype
+        ? window.Document.prototype.querySelector
+        : null;
+    const elementGetAttribute = window.Element && window.Element.prototype
+        ? window.Element.prototype.getAttribute
+        : null;
+    let documentUrlHooked = false;
+
+    function withDocumentUrl(doc, url) {
+        if (!doc || typeof url !== 'string' || url === '') return doc;
+        reflectApply(weakMapSet, xhrDocumentUrls, [doc, url]);
+        if (!documentUrlHooked) {
+            documentUrlHooked = true;
+            const documentProto = window.Document && window.Document.prototype;
+            for (let i = 0; i < DOCUMENT_URL_GETTERS.length; i++) {
+                const name = DOCUMENT_URL_GETTERS[i];
+                hookGetter(documentProto, name, (current) => namedGetter(name, (self) => {
+                    const own = reflectApply(weakMapGet, xhrDocumentUrls, [self]);
+                    return own !== undefined ? own : reflectApply(current, self, []);
+                }));
+            }
+            hookGetter(window.Node && window.Node.prototype, 'baseURI', (current) => namedGetter('baseURI', (self) => {
+                const base = responseBaseUrl(self);
+                return base !== null ? base : reflectApply(current, self, []);
+            }));
+        }
+        return doc;
+    }
+
+    /** RC-8: a node's base URL when its document was built for a response, else null. */
+    function responseBaseUrl(node) {
+        const type = nodeTypeOf(node);
+        if (type === 0) return null;
+        let doc = node;
+        if (type !== NODE_DOCUMENT) {
+            try {
+                doc = ownerDocumentGet ? reflectApply(ownerDocumentGet, node, []) : null;
+            } catch (e) {
+                return null;
+            }
+        }
+        const url = doc ? reflectApply(weakMapGet, xhrDocumentUrls, [doc]) : undefined;
+        if (url === undefined) return null;
+        if (documentKind(doc) === 'html' && documentQuerySelector && elementGetAttribute) {
+            try {
+                const base = reflectApply(documentQuerySelector, doc, ['base[href]']);
+                if (base) return new NativeURL(reflectApply(elementGetAttribute, base, ['href']), url).href;
+            } catch (e) {
+                // An unparseable base: the document's URL.
+            }
+        }
+        return url;
     }
 
     // --- F4: code responses ---
@@ -3124,7 +3189,7 @@
         // PER-40: responseXML, as natively — for responseType 'document' the
         // response itself; for '' an XML response parsed on first read (HTML
         // is only parsed for 'document'); otherwise null.
-        function defineResponseXML(responseType, responseText, essence, documentValue) {
+        function defineResponseXML(responseType, responseText, essence, documentValue, documentUrl) {
             if (responseType === 'document') {
                 setState('responseXML', documentValue);
                 return;
@@ -3142,7 +3207,7 @@
                 get() {
                     if (!built) {
                         built = true;
-                        parsed = buildDocument(responseText, essence);
+                        parsed = buildDocument(responseText, essence, documentUrl);
                     }
                     return parsed;
                 }
@@ -3191,8 +3256,10 @@
                 if (gen !== generation || mockDone) return;
                 // Real responses report the URL that was fetched; a mock
                 // left it empty. (fetch mocks already set response.url.)
+                let documentUrl = '';
                 try {
-                    setState('responseURL', responseUrl || new NativeURL(requestAbsUrl).href);
+                    documentUrl = responseUrl || new NativeURL(requestAbsUrl).href;
+                    setState('responseURL', documentUrl);
                 } catch (e) {
                     // unparseable URL — leave responseURL as the browser has it
                 }
@@ -3236,13 +3303,13 @@
                 } else if (responseType === 'document') {
                     // QA-7 / PER-40 / PER-47: a Document for HTML or XML,
                     // null for anything else — never the text.
-                    responseValue = buildDocument(responseText, essence);
+                    responseValue = buildDocument(responseText, essence, documentUrl);
                 }
 
                 setState('responseText', responseText);
                 setState('response', responseValue);
                 if (responseType === '' || responseType === 'document') {
-                    defineResponseXML(responseType, responseText, essence, responseValue);
+                    defineResponseXML(responseType, responseText, essence, responseValue, documentUrl);
                 }
                 setState('status', status);
                 setState('statusText', statusText);
