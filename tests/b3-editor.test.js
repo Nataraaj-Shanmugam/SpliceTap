@@ -592,6 +592,82 @@ describe('PER-61 the Save guard', () => {
         await trustedSave();
         expect(saved()).toHaveLength(0); // asked again, not carried over
     });
+
+    // RB-2: the schema's pattern warnings use the same once-only hold.
+    test('RB-2: a regex that spells non-ASCII text is held once with the schema\'s warning; Save again keeps it', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('delay', '/wiki\\/São_Paulo/');
+        await trustedSave();
+        expect(saved()).toHaveLength(0);
+        const warn = h.$('tmWholeSite');
+        expect(warn.hidden).toBe(false);
+        expect(warn.textContent).toMatch(/^URL pattern: this \/regex\/ spells non-ASCII text.*"ã" is %C3%A3\..* Press Save again to keep it\.$/);
+        expect(h.$('tmUrl').getAttribute('aria-describedby')).toContain('tmWholeSite');
+        await trustedSave();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].rule.match.url).toBe('/wiki\\/São_Paulo/');
+    });
+
+    test('RB-2: the encoded spelling saves with no warning', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('delay', '/wiki\\/S%C3%A3o_Paulo/');
+        await trustedSave();
+        expect(saved()).toHaveLength(1); // saved at the first Save: nothing held
+    });
+});
+
+// ---- RD-2 the body as typed ------------------------------------------------------
+
+describe('RD-2 a JSON body keeps the text as typed', () => {
+    // chrome.storage sorts an object's keys; the text typed is what is served.
+    const TYPED = '{\n  "zebra": 1,\n  "apple": 2,\n  "mango": 3\n}';
+    const saved = () => h.sent.filter((m) => m.type === 'saveRule').map((m) => m.rule);
+    async function save() {
+        h.editor.save();
+        await flush();
+    }
+
+    test('saving a JSON body stores the text typed beside the parsed body', async () => {
+        h = mount();
+        h.editor.open({});
+        fillBasics('mock');
+        h.set('tmBody', '  ' + TYPED + '\n');
+        await save();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].response.body).toEqual({ zebra: 1, apple: 2, mango: 3 });
+        expect(saved()[0].response.bodyText).toBe(TYPED);
+    });
+
+    test('reopening shows the text as written, not the stored object\'s sorted keys', () => {
+        h = mount();
+        h.editor.open({ rule: mockRule({ response: { ...mockRule().response, body: { apple: 2, mango: 3, zebra: 1 }, bodyText: TYPED } }) });
+        expect(h.$('tmBody').value).toBe(TYPED);
+    });
+
+    test('a rule saved before bodyText opens pretty-printed, and saving it keeps that text', async () => {
+        const rule = mockRule({ response: { ...mockRule().response, body: { b: 1, a: 2 } } });
+        h = mount({ rules: [rule] }); // Save checks the rule still exists
+        h.editor.open({ rule });
+        expect(h.$('tmBody').value).toBe('{\n  "b": 1,\n  "a": 2\n}');
+        await save();
+        expect(saved()[0].response.bodyText).toBe('{\n  "b": 1,\n  "a": 2\n}');
+    });
+
+    test.each([
+        ['a text body', (x) => x.set('tmBody', 'hello')],
+        ['patch mode', (x) => { x.set('tmMode', 'patch'); x.set('tmPatch', '{"a":1}'); }],
+        ['code mode', (x) => { x.set('tmMode', 'code'); x.set('tmCode', 'return { body: {} };'); }]
+    ])('%s drops the text the rule had', async (label, change) => {
+        const rule = mockRule({ response: { ...mockRule().response, body: { a: 1 }, bodyText: '{"a":1}' } });
+        h = mount({ rules: [rule] });
+        h.editor.open({ rule });
+        change(h);
+        await save();
+        expect(saved()).toHaveLength(1);
+        expect(saved()[0].response).not.toHaveProperty('bodyText');
+    });
 });
 
 // ---- Group field --------------------------------------------------------------

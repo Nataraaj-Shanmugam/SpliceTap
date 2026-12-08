@@ -367,8 +367,12 @@ describe('EVENTSOURCE: rule types', () => {
     test('the rule data never reaches the page: the mocked instance has no own enumerable state', () => {
         const { ES } = esHarness([mockRule('secret', {}, { body: 'data: hidden\n\n' })]);
         const es = new (ES())('/api/feed');
+        // RA-3: EventSource.prototype's own members answer for the stand-in,
+        // so it has no own property where the prototype has the member. This
+        // stand-in prototype has no on<type> attributes (Chrome's has), so
+        // only those are own here; in Chrome the list is empty.
         expect(JSON.stringify(Object.getOwnPropertyNames(es).sort()))
-            .toBe(JSON.stringify(['addEventListener', 'close', 'onerror', 'onmessage', 'onopen', 'readyState', 'url', 'withCredentials']));
+            .toBe(JSON.stringify(['onerror', 'onmessage', 'onopen']));
         for (const name of Object.getOwnPropertyNames(es)) {
             expect(Object.getOwnPropertyDescriptor(es, name).enumerable).toBe(false);
         }
@@ -681,8 +685,10 @@ describe('PER-42: XHR follows a mocked 3xx', () => {
         expect(url).toBe('https://example.test/api/next');
         expect(init.method).toBe(nextMethod);
         expect(init.body).toBe(bodyKept ? '{"a":1}' : undefined);
-        expect(init.headers['content-type']).toBe(bodyKept ? 'application/json' : undefined);
-        expect(init.headers['x-keep']).toBe('1');
+        // Read as fetch reads them (RC-4 sends a Headers, which a plain record could not combine).
+        const sent = new Headers(init.headers);
+        expect(sent.get('content-type')).toBe(bodyKept ? 'application/json' : null);
+        expect(sent.get('x-keep')).toBe('1');
     });
 
     test('a 303 of a HEAD stays a HEAD', async () => {

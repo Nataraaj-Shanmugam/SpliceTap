@@ -1040,3 +1040,198 @@ A CPU profile at the head puts the per-load cost at about 16 ms in the relay and
 1. Merge.
 2. Tag `v0.1.0` and build the ZIP from the tag.
 3. Upload it with the `store/` assets and the PERMISSIONS.md justifications.
+
+## Sixth pass — real browsers on real sites (5 December 2026)
+
+**Branch:** `claude/loving-wozniak-y6fj82`, stacked on `claude/V0.0.1` (pull request #1).
+**Scope:** SpliceTap 0.1.0 against live sites and public APIs, plus a feature comparison with Requestly. The comparison is limited to the extension and local workflow: no cloud features and no Insert Script.
+**How:** five lanes ran at once, each driving the real unpacked extension in Chrome for Testing 158, 148 and 120 (headful under Xvfb where the UI was clicked):
+- A: does it break real sites when no rule matches;
+- B: every rule type on real site traffic;
+- C: HTTP fidelity against public APIs;
+- D: the real user tasks, driven through the UI;
+- E: the Requestly comparison.
+
+Every observation was compared with the same Chrome without the extension (`launchBaseline()`). A lane reported a bug only after reproducing it at least twice; lanes A to C also reproduced theirs on all three Chrome versions. The coordinator then re-ran 11 of the reproductions (marked ✔ below), and all 11 reproduced.
+**Sites:** Wikipedia (page previews, search), GitHub (strict CSP and Trusted Types, Turbo navigation), MDN, Hacker News and its Algolia search, Excalidraw (a site run by a service worker), and Wikimedia EventStreams (SSE). Plus echo.websocket.org, httpbin, jsonplaceholder, dummyjson, reqres, the Rick and Morty REST and GraphQL APIs, and the Countries GraphQL API.
+**Harness:** `tests/real/` (`npm run test:real`): the e2e harness plus an HTTPS proxy and a baseline browser without the extension. It needs network access, so it is not part of `npm test`, the e2e suite or CI.
+
+### Verdict
+
+- **Nothing broke a real site:** no S1 was found. With no matching rules, all six sites work the same as without the extension. That holds with 0 rules, with 200 non-matching rules and with the extension paused. SSE, WebSocket, streamed downloads and the back/forward cache are unaffected. 183 fetch and XHR probes match the baseline exactly with zero rules (188 on Chrome 148), and so do all 188 with a DNR header rule on `*`. The extension logged no errors in any lane.
+- **12 S2 defects, 20 S3 defects and 1 test-tooling defect.** They cluster in four places:
+  1. the XHR patch path, which re-issues the request through `fetch` and so changes it;
+  2. the fetch wrapper once any in-page rule exists;
+  3. patch and matching semantics (encoded URLs, JSON numbers, `text/json`);
+  4. the capture-to-mock flow, which saves a rule that is off.
+- **Requestly parity:** at or ahead of Requestly for the fetch and XHR rule types. The remaining gaps are workflow and three capabilities: code that transforms the real response, URL operators (Host, Path, Equals), and full User-Agent spoofing. They are ranked below.
+
+### Defects
+
+✔ = re-run by the coordinator after the lane reported it. Line numbers are at `4d8bf00`.
+
+| ID | Sev. | Defect | Where | Reproduction |
+|---|---|---|---|---|
+| RA-1 ✔ | S2 | A page takes `fetch` or `XMLHttpRequest` from a temporary `about:blank` iframe in its first few milliseconds, then removes the iframe. Every later call through those functions **never settles**, even with SpliceTap paused. Without the extension the fetch returns 200 and the XHR throws "Document is already detached". | The detached frame's world never gets a state, so calls take the early-hold path (`content/injected.js:1818` → `heldFetch` `:1861`; XHR `holdSend` `:3219`). The 300 ms fallback timer (`:326`) runs on the detached window, whose timers never fire. | On an https page, a head script creates an iframe, takes `contentWindow.fetch`, removes the iframe, then calls it. |
+| RA-2 ✔ | S2 | With any GraphQL or payload rule enabled, `fetch(request)` reads the whole body before the native call, even when no rule matches the URL. A streaming upload (`duplex: 'half'`) is not sent until the stream closes. `request.bodyUsed` stays false, so the page can read the body, and then the real request fails with "Request object that has already been used". The same happens in the early window with 0 rules. | `handleInterceptedFetch` awaits `readBodyText` for every fetch (`injected.js:1913`); `readBodyText` calls `resource.clone().text()` (`:1000`). | `fetch(new Request(u, {method: 'POST', body: 'abc'}))`, then `req.bodyUsed`, then `req.text()`. |
+| RC-2 ✔ | S2 | Once any in-page rule exists, `fetch()` **drops RequestInit members it does not list**: `targetAddressSpace` and `privateToken` (Chrome 158 and 148); `browsingTopics`, `adAuctionHeaders` and `sharedStorageWritable` on older versions. A valid `targetAddressSpace` (Local Network Access, which developers use against local servers) is silently not applied, and invalid values no longer reject. | `snapshotFetchArgs` copies only the hard-coded `INIT_KEYS` (`injected.js:1832-1834`), so the list falls behind every new Chrome. | `fetch(u, {targetAddressSpace: 'bogus'})` resolves 200 instead of rejecting. |
+| RC-3 ✔ | S2 | Under a patch rule, `xhr.send(xmlDocument)` sends the text `[object XMLDocument]` as `text/plain` (HTML documents likewise). The request body is corrupted whether or not the patch then applies. | `runPatchFlow` passes the raw `send()` body to `fetchForXHR` (`injected.js:3477`, `:2886`). `fetch` has no Document body type, so it stringifies it. | POST a parsed XML Document to httpbin `/anything` with a patch rule on that URL. |
+| RC-4 ✔ | S2 | Under a patch rule, a header set twice with `setRequestHeader` keeps only its last value (`X-Dup: first, second` becomes `second`). | `requestHeaders[name] = value` overwrites the first value (`injected.js:3518`). `requestHeaderList` has both values but is not what gets sent (`:2885`). | Call `setRequestHeader('X-Dup', …)` twice, then read httpbin's echo. |
+| RC-6 ✔ | S2 | Under a patch rule, XHR ignores the response charset and `overrideMimeType`. Binary data read with `charset=x-user-defined` becomes U+FFFD (data loss), and latin-1 text is decoded as UTF-8. | A bare UTF-8 `TextDecoder` (`injected.js:2941`, `:3030`). | httpbin `/bytes/16` with `overrideMimeType('text/plain; charset=x-user-defined')`. |
+| RC-7 | S2 | Patched and mocked XHRs fire different `progress` and `readystatechange` events from native ones:<br>- A buffered patch fires no `progress` events.<br>- A streaming response fires readyState 3 once instead of once per chunk.<br>- `loaded` counts UTF-16 units instead of bytes.<br>- `lengthComputable` is true with a total of 0 for 204, 304 and HEAD.<br>- On a streamed gzip response, `loaded` exceeds `total`.<br>- A delayed mock fires 8 `progress` events, repeating 100%.<br>- FormData uploads report 0/0. | `finishMock` (`injected.js:2546`, `:2599`), `advanceTo` (`:2403`), `deliverStreaming` (`:3024`), `scheduleMockDelivery` (`:2626`, `:2655`), `bodyByteLength` (`:1515`). | Compare event logs with and without a patch rule: httpbin `/drip`, `/encoding/utf8`, `/status/204`. |
+| RC-10 ✔ | S2 | A patch never applies to JSON served as `text/json`, which is a JSON MIME type in the WHATWG spec. The rule silently does nothing. | `isJsonMime` accepts only `application/json` and `+json` (`injected.js:1465`). | httpbin `/response-headers?Content-Type=text/json` with a patch rule. |
+| RC-11 ✔ | S2 | Applying a patch changes numbers it does not touch: `12345678901234567890` becomes `12345678901234567000`, `1e400` becomes `null`, and `-0` becomes `0`. IDs read with a lossless parser change. | The whole body goes through `JSON.parse` and then `JSON.stringify` (`injected.js:2040`→`:2074`; XHR `:2943`→`:2954`). The request-body patch does the same (`:1177`). | Echo `{"id":12345678901234567890}` through a patch of an unrelated key. |
+| RB-2 ✔ | S2 | A URL pattern with non-ASCII text, written as the address bar shows it (`*/wiki/São_Paulo`), **never matches the request a page actually sends**: the browser sends `S%C3%A3o_Paulo`. "Try a URL" says it matches. On Wikipedia, page previews showed the real text instead of the mock. | `matchUrl` compares the pattern and the URL literally (`src/matcher.js:711-737`). Try a URL tests the text as typed (`service_worker/background.js:1509`). The schema rejects non-ASCII patterns only for network rules (`src/rule-schema.js:919`). | Mock `*/anything/São_Paulo`, then `fetch('/anything/' + encodeURIComponent('São_Paulo'))`. |
+| RD-1 ✔ | S2 | "Mock" or "Patch" on a captured response **saves the rule switched off**, and nothing the user can see says so. The "(off)" toast appears in the popup, which closes as the editor opens. "Rule enabled" sits at the bottom of the editor, below the fold, and "Rule saved" gives no hint. The headline capture-to-mock flow looks as if it worked and does nothing. | `popup/popup.js:3004` (`enabled: false`); toast at `:3042`; `handOffToEditor`. | Popup → Data → record → reload → Mock on a capture → edit the body → Save → reload: the real response comes back. |
+| RD-3 | S2 | In forced-colours mode (Windows High Contrast), the popup's row action icons are always shown and cover the rule's chips and URL. | `popup/popup.css:2332`. | `emulateMediaFeatures([{name: 'forced-colors', value: 'active'}])` on the popup with rules. |
+| RC-1 | S3 | Once any in-page rule exists, `fetch()` can throw **synchronously** instead of returning a rejected promise: an init with a throwing getter, or a throwing Proxy, escapes `fetch(…).catch()`. With a conditional rule, bad arguments reject with internal messages ("Cannot use 'in' operator…", "Failed to execute 'clone'…") instead of Chrome's. This is a side effect of the BUG-1 fix. Lane A's RA-4 is the same defect. | `snapshotFetchArgs` runs outside the promise (`injected.js:1822`); `readBodyText` runs before native validation (`:989-1000`). | `fetch(u, {get method() { throw new RangeError('x') }}).catch(() => {})` throws. |
+| RA-3 | S3 | An `EventSource` created before the first state arrives stays a stand-in for its whole life:<br>- its events have `isTrusted: false`;<br>- `EventSource.prototype.close.call(es)` throws;<br>- it carries own `close`, `addEventListener` and `on*` properties, which bypass later prototype patches such as zone.js's.<br>An early XHR fires `loadstart` after `send()` returns. | `openEventSource` returns the stand-in and never swaps it (`injected.js:3624-3635`, `:3684`, `:3740`); `holdSend` (`:3219`). | `new EventSource(...)` from a head script, with 0 rules. |
+| RA-5 | S3 | The `EventSource` wrapper is not masked: `EventSource.toString()` prints SpliceTap's source on every page, even when paused. SWS-6 is recorded as fixed for "the wrappers". | `EventSourceWrapper` (`injected.js:3563`, installed `:3574`) is never passed to `maskNative` (fetch is at `:1857`, XHR at `:2177`). | `String(EventSource)`. |
+| RA-6 | S3 | The masking is per frame: `iframe.contentWindow.Function.prototype.toString.call(top.fetch)` prints the wrapper's source. This is the usual bot-detection and anti-tamper check, so SpliceTap users can be flagged even when it is paused. | The `nativeSources` registry and the replaced `toString` belong to each frame separately (`injected.js:204-224`). | Call one frame's `toString` on another frame's `fetch`. |
+| RA-7 | S3 (perf.) | The first fetch or XHR in every frame blocks the main thread for 20–43 ms with 50 regex rules, against about 1 ms without them. Every regex rule's catastrophic-pattern timing probe runs again in each frame. | The matcher cache is per frame (`src/matcher.js:130`). `isCatastrophicRegex` (`:561`, `:629`) runs at the first request (`src/rule-oracle.js:188`), although the background already checked the same patterns at save. | Time the first `fetch()` with and without 50 regex rules. |
+| RB-1 ✔ | S3 | "Try a URL" says a header or query-parameter rule with a path-anchored regex (`/^\/anything\/x/`) matches. The network layer only sees absolute URLs, so the rule is never applied, and it saves without a warning. | `urlFormFor` falls back to the absolute form (`background.js:2347`); `explainUrl` also tries the relative form (`matcher.js:1201`). | A headers rule `/^\/anything\/rb1/` on httpbin: the header never arrives. |
+| RB-3 | S3 (docs) | On a site run by a service worker (Excalidraw), files the worker serves from its cache bypass block, redirect and header rules. This is Chrome's behaviour, and the log and hit counts report it correctly, but README's reach table does not say so. | README "What each rule type reaches". | Block `index-*.css` on excalidraw.com with "all requests" ticked: it still loads, from the service worker. |
+| RC-5 | S3 | Under a patch rule, an XHR's non-standard method is upper-cased (`open('patch')` goes out as `PATCH`). httpbin then answers 200 instead of 405, which hides an app bug. | `requestMethod = String(method).toUpperCase()` (`injected.js:3091`). | `open('patch', …)` with and without a patch rule. |
+| RC-8 | S3 | A patched or mocked XHR's `responseXML` has the page's URL, not the response's, so relative links in it resolve against the page. | `buildDocument` uses `DOMParser` (`injected.js:1565`). | `responseXML.URL` for httpbin `/xml`. |
+| RC-9 | S3 | A patched XHR reports `statusText` "OK" whatever the real status text was, including a real 404 over HTTP/2, where it is `""`. The fetch path keeps the real value. | `real.statusText \|\| 'OK'` (`injected.js:2972`). | jsonplaceholder 404 with a patch rule. |
+| RC-12 | S3 | Patched and mocked XHRs carry enumerable own properties (`status`, `responseText`, …), so `JSON.stringify(xhr)` and `Object.assign` copy the whole response. A delay rule with `xhr.timeout` set adds an own `timeout`. Mocked Responses have own `url`, `type` and `clone`. | `setState` sets `enumerable: true` (`injected.js:2287`), as do `passTimeoutBudget` (`:2497`) and `overrideResponse` (`:1347`). | `Object.keys(xhr)`. |
+| RC-13 | S3 | A mocked 204, 304 or HEAD response has `body === null`; Chrome's real ones have an empty stream, so `res.body.getReader()` throws only when the response is mocked. | `buildMockResponse` (`injected.js:1314`); HEAD path (`:2130`). | Mock a 204 and call `res.body.getReader()`. |
+| RD-2 | S3 | A mock body's keys come back alphabetised, because `chrome.storage` sorts object keys, so the served JSON's key order differs from what the user typed. | Static bodies are stored as parsed objects in `chrome.storage.local`. | Save the body `{"zebra":1,"apple":2,"mango":3}`: it is served as `{"apple":2,"mango":3,"zebra":1}`. |
+| RD-4 | S3 | In the popup, a rule's name shrinks to about 3 characters ("Mock…") beside its DISABLED and type chips. | `popup/popup.css`, rule row: the chips take priority over the name. | A disabled query-parameter rule named "Mock user profile API". |
+| RD-5 | S3 | A long rule name makes the popup's rule list scroll sideways (`scrollWidth` 585 in a 380 px popup). | `popup/popup.css`, rule row. | An 88-character name: `.rules-list` `scrollWidth` is 585 against a `clientWidth` of 380. |
+| RD-6 | S3 | After Try a URL → Check, a save error scrolls the dialog 170 px, hiding its title and close button. | `showError` calls `scrollIntoView` (`src/rule-editor.js:1822`) after the Check result has made the backdrop scrollable (`:471-480`). | New rule → name → Try a URL → Check → set the URL to `/api/(users/` → Save. |
+| RD-7 | S3 | The page behind the in-page editor still scrolls (no scroll lock). | `content/overlay.js` sets only `document.body.inert`. | Open the editor on Wikipedia and use the mouse wheel over the backdrop: `scrollY` goes from 0 to 500. |
+| RD-8 | S3 | At 200% zoom the editor's Save and Cancel are below the fold. They are reached only by scrolling the backdrop, which gives two nested scrollbars. | The editor panel keeps a minimum height instead of fitting the viewport (`src/rule-editor.js`, `.tm-backdrop`). | A 640×360 CSS viewport (1280×720 at 200%): Save sits at y = 401–433. |
+| RD-9 | S3 (UX) | A headers rule does not touch the page load itself unless "Pages" is ticked, and the editor does not say so. "Add a header and check it on httpbin.org/headers" fails at the first try. | Header rule resource types in the editor (`src/rule-editor.js`). | Set a request header and load `https://httpbin.org/headers`. |
+| RD-10 | S3 | The bad-regex message repeats itself and shows a trailing `/i` the user never typed: "Invalid URL pattern: Invalid regex: Invalid regular expression: /api/(users/i: Unterminated group". | The validation message wraps the browser's `RegExp` error, which prints the compiled flags. | URL `/api/(users/`. |
+| TT-1 | tooling | `tests/e2e/harness.js` `waitForRulesInPage` times out once a code response has run in the page. The USER_SCRIPT world is a second isolated context with the extension's origin, and the helper takes the first one it finds. | `tests/e2e/harness.js` (`waitForRulesInPage`). | Lanes B and C worked around it by checking every isolated context. |
+
+**Re-confirmed on real sites:**
+- known gaps GAP-1, GAP-2, GAP-4, GAP-5, GAP-7, GAP-9, GAP-10 and GAP-19;
+- the REL-7 per-frame cost: MDN content loaded 30–60 ms later;
+- the REL-13 single error in a sandboxed frame;
+- the SWS-6 residual (per-instance XHR methods).
+
+**Not filed:** every fetch error's stack now starts with a `main-world.bundle.js` frame, as it would with any wrapper, so error trackers attribute those errors differently. Speculation-rules prerendering could not be tested, because Puppeteer disables it.
+
+### What held up on real traffic
+
+- **Rule types.** Every rule type did what README says, judged by what the site's own UI showed:
+  - Wikipedia previews: static, patch and code mocks, `patchStatus`, delay and block. Live rule changes reached open tabs.
+  - GitHub: mocks during Turbo navigation; code responses under GitHub's strict CSP; image and script blocking; stylesheet redirect, including a regex redirect with `$1-$2`. Stripping CSP was refused.
+  - GraphQL: `operationName` matching (in the body, inside the query, batched, over GET) and nested patching.
+  - EventSource: mock, delay, block and redirect.
+  - WebSocket: an "all requests" block works.
+  - `sendBeacon`: blocking works.
+  - Request side: request bodies, query parameters and request headers, checked against what the server received.
+- **Capture to mock.** Captured responses replayed byte-identical; a page served from a capture kept GitHub working with the real host blocked.
+- **Accessibility.** axe found 0 violations on the popup (three tabs, with 0, 1 and 50 rules), on the in-page editor over GitHub (five rule types), on the options page at 1280, 800, 640 and 320 px, and on the real DevTools panel.
+- **Performance** (Chrome 158, medians of 3):
+  - with 200 non-matching rules, each `fetch()` costs 0.13 ms more;
+  - a streamed `/drip` gets its headers about 45 ms later, and its chunks then arrive on the baseline's cadence;
+  - the JS heap grows by 0.5–0.7 MB on Hacker News;
+  - bfcache restores 4 of 4 sites, as in the baseline.
+
+### Requestly parity: ranked gaps (scope: extension and local workflow; no cloud features, no Insert Script)
+
+Requestly's side comes from its public documentation, as quoted in search results; its docs host could not be fetched from the test environment. Items marked † are not verified against Requestly. Effort: S ≤ 1 day, M 1–3 days, L > 3 days.
+
+| Rank | Gap | SpliceTap today | Effort | Design that fits SpliceTap |
+|---|---|---|---|---|
+| P6-1 | Transform the **real** response with code (status, headers, body, JSON in; result out) | ◑ code responses see only the request (`src/code-bridge.js:32`); patch mode covers declarative changes | M | `response.codeInput: 'real'`: injected.js makes the real request (the patch path already does), then calls the user-script bridge with `{request, response}`. Large bodies above a cap pass through; binary bodies only when asked for. |
+| P6-2 | One-click Mock, Patch, Block or Delay from a request seen in DevTools; bulk mock | ✗ the panel lists only requests a rule handled (`devtools/devtools.js:5`); capture must be armed first | M | An "All requests" tab built on `chrome.devtools.network.onRequestFinished` and `getContent()` (no new permission). Row actions open the existing editor session, pre-filled; multi-select gives bulk mocks; auth headers are redacted. |
+| P6-3 | "Why didn't it match" for real requests (near misses) | ◑ per-rule Try a URL is ahead of Requestly, but nothing starts from a real request nothing handled (GAP-2) | S on top of P6-2 | Run `explainRuleMatch` for each rule against the entry, and show the closest three rules with the condition that failed. |
+| P6-4 | Per-tab badge and a "fired on this tab" list | ◑ global badge (`background.js:430-457`); the popup shows only "This tab: N intercepted" (GAP-5) | S | Per-tab hit counts where interceptions are logged, `setBadgeText({tabId})`, cleared on navigation, and an expandable list in the popup. |
+| P6-5 | URL operators: Host, Path or full URL × Equals, Contains, Regex or Wildcard; case-sensitive regex | ◑ one pattern whose kind is inferred from its syntax (`src/matcher.js:629-705`); regex always ignores case (`:648`) | M | Optional `match.urlKey` and `match.urlOperator`, compiled to the existing matcher kinds, plus an exact-match kind. DNR maps them to `requestDomains` and an anchored `regexFilter`. Keep `pattern` for existing rules, and update the Requestly importer (GAP-18). |
+| P6-6 | Import from a file, including HAR as mocks, and drag-and-drop | ✗ paste only (GAP-9) | S | A file input and drop zone on the options page, feeding the existing import path. New `src/importers/har.js`: one mock per unique method and URL, auth headers stripped, sizes capped. |
+| P6-7 | Replace String rule | ◑ only through a regex redirect; the importer approximates it | M | `redirect.mode: 'replace'` with `{from, to, regex}`. In-page through the redirect path; network through DNR `regexSubstitution`. |
+| P6-8 | Full User-Agent: header, `navigator.userAgent`, `userAgentData`, `Sec-CH-UA*`, and device presets | ◑ header only, through templates | M | DNR sets `User-Agent` and the `Sec-CH-UA*` headers (†: confirm Chrome lets DNR change them). A MAIN-world getter override, scoped to the rule's page domains and masked like fetch. A preset picker. This would put SpliceTap ahead of Requestly (†). |
+| P6-9 | Scenario switching | ◑ groups switch on and off; nothing is mutually exclusive or named (GAP-15) | S–M | Named scenarios applied atomically in one storage mutation (so one DNR sync), a popup selector, and a keyboard shortcut. |
+| P6-10 | No storage ceiling | ◑ `storage.local` is capped at 10 MB (GAP-8) | S | `unlimitedStorage` (no install warning) and a usage meter. |
+| P6-11 | Remove CSP or `X-Frame-Options` | ✗ refused by design (S-3) | S | Allow it per rule only from the editor, behind a Settings opt-in and with a visible "unsafe" badge. Imports always strip it. |
+| P6-12 | Edge: tested and listed | ◑ expected to work, not tested | S | Run the e2e suite against Edge and publish to Edge Add-ons. |
+| — | Mock non-fetch bodies (scripts, CSS, HTML) | ✗ | L | Probably out of scope: MV3 cannot rewrite those bodies without a proxy. A `data:` redirect for small text needs testing first (†). |
+
+**Out of scope:**
+- **Cloud features:** team workspaces, shared lists, sync, hosted mock servers and the API client.
+- **Insert Script:** excluded by the owner.
+- **Map Local:** Requestly supports it only in its desktop app.
+- **Delaying scripts, styles and images:** Requestly routes these through its own server.
+- **Session video recording:** the network part of it is covered by P6-2 and HAR export.
+
+**Already ahead of Requestly:**
+- rules are never visible to page code (SWS-1);
+- code responses are not subject to the page's CSP (SWS-4);
+- a smaller permission set;
+- delays up to 30 s;
+- chaos mode, capture-to-mock, JSON merge patch and request-header conditions;
+- per-condition Try a URL with shadowing;
+- rule history;
+- importers for four tools.
+
+### Documentation found stale in this pass
+
+| ID | Where | Correction |
+|---|---|---|
+| DOC-10 | PARITY.md line 3 | Says 0.0.1; the manifest is 0.1.0. |
+| DOC-11 | PARITY.md: the dynamic-JS row, verdict item 4 and the closing table | Says code responses "run in the page" and can be blocked by its CSP. Since SWS-4 they run as user scripts and need "Allow User Scripts". |
+| DOC-12 | PARITY.md verdict | "Delay and mock act only on fetch/XHR": EventSource is covered too. |
+| DOC-13 | PARITY.md header | Says every "cannot" claim is pinned in `tests/e2e/parity-limits.e2e.test.js`; that file holds only a placeholder test. Pin the current limits there: code cannot read the real response, the User-Agent rule changes the header only, import is paste-only. |
+| DOC-14 | REQUESTLY-ANALYSIS.md permissions paragraph | Leaves out `userScripts` and the optional `webRequest`. |
+| DOC-15 | README reach table | No row for responses served by a service worker (RB-3). |
+
+### Proposed fix lanes (for the owner to choose)
+
+| Lane | Items | Main files |
+|---|---|---|
+| 1. Fetch and EventSource wrapper | RA-1, RA-2, RC-1, RC-2, RA-3, RA-5, RA-6, RA-7 | `content/injected.js`, `src/rule-oracle.js` |
+| 2. The XHR patch path | RC-3, RC-4, RC-5, RC-6, RC-7, RC-8, RC-9, RC-12, RC-13 | `content/injected.js` (`fetchForXHR`, `runPatchFlow`, the mock delivery code) |
+| 3. Patch and matching semantics | RC-10, RC-11 (a lossless JSON patch), RB-2 (normalise percent-encoding), RB-1, RD-2 | `content/injected.js`, `src/patch.js`, `src/matcher.js`, `src/rule-schema.js`, `src/storage.js` |
+| 4. UI | RD-1, RD-3 to RD-10 | `popup/`, `src/rule-editor.js`, `options/embed.css`, `content/overlay.js` |
+| 5. Docs and test tooling | RB-3, DOC-10 to DOC-15, TT-1 | README, PARITY.md, REQUESTLY-ANALYSIS.md, `tests/e2e/harness.js`, `tests/e2e/parity-limits.e2e.test.js` |
+| 6. Parity features | P6-1 to P6-12, in rank order | as in the table |
+
+Every fix adds a regression test that fails on `4d8bf00`: a unit or headless e2e test where the behaviour can be reproduced locally, and a `tests/real/` test where it needs a live site.
+
+### Status after the fix pass (7 December 2026)
+
+Lanes 1 to 5 were fixed on `claude/loving-wozniak-y6fj82`; lane 6 (parity features) follows in a separate pull request. Every fix has a regression test that fails without it (each lane reverted its source change and watched the new tests fail). Tests: lane 1 `tests/rt-fetch-wrapper.test.js` and `tests/e2e/rt-fetch-wrapper.e2e.test.js`; lane 2 `tests/rt-json-patch.test.js`, `tests/rt-xhr-patch.test.js` and `tests/e2e/rt-xhr-patch.e2e.test.js`; lane 3 `tests/rt-matching.test.js` and `tests/e2e/rt-matching.e2e.test.js`; lane 4 `tests/rt-ui.test.js` and `tests/e2e/rt-ui.e2e.test.js`; lane 5 `tests/e2e/rt-harness.e2e.test.js` and `tests/e2e/parity-limits.e2e.test.js`.
+
+"Live" is the original reproduction from this pass, run again against the fixed build on the live site (Chrome 158): ✔ now matches the baseline browser; ◑ fixed with the residual shown; — not re-run live (the headless test covers it).
+
+| ID | Status | Commit | Live | What remains |
+|---|---|---|---|---|
+| RA-1 | Fixed | 65a64a8 | ✔ fetch 200, XHR "Document is already detached", as the baseline | — |
+| RA-2 | Fixed | f089cbf | ✔ `bodyUsed` true after fetch; a stream upload leaves while open | A redirect or request-body rule that matches a streamed body still reads the whole stream before sending it on. |
+| RC-2 | Fixed | f089cbf | ✔ the same RequestInit members read; invalid `targetAddressSpace` and `privateToken` reject as in the baseline | A held request uses dictionary members (e.g. `privateToken`) by reference, so a change the page makes before it leaves still applies. |
+| RC-3 | Fixed | ab2eb9a | ✔ httpbin sees `<root><a>1</a></root>` as `application/xml;charset=UTF-8` | — |
+| RC-4 | Fixed | ab2eb9a | ✔ `X-Dup: first, second` | — |
+| RC-6 | Partly | d89ff7a | ✔ x-user-defined bytes and latin-1 text match | HTML returned as a document is not decoded by its `<meta charset>`. |
+| RC-7 | Partly | 91d93f7 | ✔ event sequences match for JSON, UTF-8 text, drip, 204, HEAD and a FormData upload | On a cross-origin response that does not expose `Content-Encoding`, a gzip body's `total` is the compressed length until `loaded` passes it. |
+| RC-10 | Fixed | 418a3d1 | ✔ fetch and XHR patched on `text/json` | — |
+| RC-11 | Fixed | 418a3d1 | ✔ `12345678901234567890`, `1e400` and `-0` unchanged | — |
+| RB-2 | Fixed | 7feeafc | ✔ all four cases mocked; Try a URL agrees | — |
+| RD-1 | Fixed | 818bd97, 7218bd4 | ✔ on reqres.in: the switch is ticked, the saved rule is on, the mock is served after reload | — |
+| RD-3 | Fixed | ac2d0e3 | — | — |
+| RC-1 | Fixed | f089cbf | ✔ a throwing getter and a throwing Proxy reject, never throw | When the constructor refuses an init, its object members (headers, a body with its own `toString`) are read a second time by the native call. |
+| RA-3 | Partly | 83f1810 | ◑ XHR `loadstart` now inside `send()`; EventSource has no own properties | An early EventSource stand-in's events have `isTrusted: false`; a held XHR's `upload.loadstart` fires after `send()` returns. Per-instance XHR methods remain (SWS-6 residual). |
+| RA-5 | Fixed | 45a76e8 | ✔ `String(EventSource)` reads native | — |
+| RA-6 | Fixed | 45a76e8 | ✔ cross-frame `toString` reads native for fetch, XHR and toString | A same-origin realm SpliceTap never runs in (a URL no content-script pattern matches) keeps the browser's `toString`. |
+| RA-7 | Fixed | 7cbca4a | ✔ first fetch with 50 regex rules: 3.8–6.1 ms top frame, 1.0–1.2 ms iframe (was 20–43 ms) | — |
+| RB-1 | Fixed | 7feeafc | ✔ the path-anchored regex header rule is refused at save, with the fix; the wildcard control still applies | — |
+| RB-3 | Documented | a1c34bd | — | Chrome's behaviour; README reach table and a Known Limitations note. |
+| RC-5 | Fixed | ab2eb9a | ✔ `open('patch')` gets 405, as the baseline | — |
+| RC-8 | Partly | fd98e49 | ✔ `URL`, `documentURI`, `baseURI` are the response URL (patched and mocked) | URLs an element resolves itself (`a.href`, `img.src`, `form.action`) still resolve against the page. |
+| RC-9 | Fixed | ab2eb9a | ✔ `statusText` "" over HTTP/2, as native | — |
+| RC-12 | Partly | 78a1eea | ✔ `Object.keys(xhr)` `[]`, `JSON.stringify(xhr)` `{}`; a mocked Response has no own properties | XHR state is still own (non-enumerable) properties. |
+| RC-13 | Fixed | 1aca585 | ✔ 204, 304 and HEAD mocks have a body stream | — |
+| RD-2 | Fixed | e5fd159 | — | A JSON body is stored twice (`body` and `bodyText`). |
+| RD-4 | Fixed | ac2d0e3 | — | — |
+| RD-5 | Fixed | ac2d0e3 | — | — |
+| RD-6 | Fixed | 818bd97 | — | — |
+| RD-7 | Fixed | 818bd97 | — | — |
+| RD-8 | Fixed | 818bd97 | — | — |
+| RD-9 | Fixed | 818bd97 | — | — |
+| RD-10 | Fixed | 818bd97 | — | — |
+| TT-1 | Fixed | 72b8015 | — | — |
+| DOC-10–15 | Fixed | a1c34bd, fd47ef8 | — | DOC-13: `tests/e2e/parity-limits.e2e.test.js` now pins 8 remaining limits. |

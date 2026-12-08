@@ -234,10 +234,13 @@
         // interceptor gets the summary.
         const isInterceptorRule = oracleApi ? oracleApi.isInterceptorRule : () => false;
         const rules = state.rules.filter(isInterceptorRule);
-        const summary = oracle ? oracle.setRules(rules) : { hasRules: false };
+        // RA-7: the background's ReDoS verdicts, so this frame's matcher does
+        // not time every regex pattern again at its first request.
+        const regexVerdicts = state.regexVerdicts && typeof state.regexVerdicts === 'object' ? state.regexVerdicts : null;
+        const summary = oracle ? oracle.setRules(rules, regexVerdicts) : { hasRules: false };
         const settings = state.settings || {};
         const detail = Object.assign({ active: state.active, settings }, summary);
-        appliedState = { active: state.active, rules, settings, version: state.version };
+        appliedState = { active: state.active, rules, settings, version: state.version, regexVerdicts };
         forwardedAny = true;
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
     }

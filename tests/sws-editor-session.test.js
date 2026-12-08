@@ -53,10 +53,19 @@ describe('SWS-2: editor sessions', () => {
         expect(created.token).toMatch(/^[0-9a-f]{48}$/);
 
         const claimed = await send({ type: 'claimEditorSession', token: created.token }, EMBED(12));
-        expect(claimed).toEqual({ success: true, tabId: 12, payload: { mode: 'edit', rule, prefillUrl: undefined, referenceBody: '{"a":1}' } });
+        expect(claimed).toEqual({ success: true, tabId: 12, payload: { mode: 'edit', rule, prefillUrl: undefined, referenceBody: '{"a":1}', fromCapture: false } });
 
         // one-shot
         expect((await send({ type: 'claimEditorSession', token: created.token }, EMBED(12))).success).toBe(false);
+    });
+
+    test('RD-1: fromCapture survives only as a real true', async () => {
+        const { send } = await setup();
+        for (const [given, kept] of [[true, true], ['true', false], [1, false], [undefined, false]]) {
+            const { token } = await send({ type: 'createEditorSession', tabId: 12, payload: { mode: 'edit', rule, fromCapture: given } });
+            const claimed = await send({ type: 'claimEditorSession', token }, EMBED(12));
+            expect(claimed.payload.fromCapture).toBe(kept);
+        }
     });
 
     test('it is claimed only by the embed page, in the tab it was opened for', async () => {
@@ -100,7 +109,7 @@ describe('SWS-2: editor sessions', () => {
         }
         const { token } = await send({ type: 'createEditorSession', tabId: 3, payload: { mode: 'weird', rule: 'x', prefillUrl: 7, extra: 1 } });
         const { payload } = await send({ type: 'claimEditorSession', token }, EMBED(3));
-        expect(payload).toEqual({ mode: 'new', rule: null, prefillUrl: undefined, referenceBody: undefined });
+        expect(payload).toEqual({ mode: 'new', rule: null, prefillUrl: undefined, referenceBody: undefined, fromCapture: false });
     });
 });
 

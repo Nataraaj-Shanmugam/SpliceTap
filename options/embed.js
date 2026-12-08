@@ -51,15 +51,20 @@
             shadowMode: 'open',
             // PER-63: drafts stay keyed by the tab, as before.
             draftKey: tabId,
-            onClose({ saved }) {
-                // SWS-2: the rule's name stays in this frame.
-                tellOverlay({ type: 'closeRuleOverlay', saved: !!saved });
+            onClose({ saved, rule }) {
+                // SWS-2: the rule's name stays in this frame. Whether it was
+                // saved switched off is not sensitive, and worth saying.
+                tellOverlay({ type: 'closeRuleOverlay', saved: !!saved, off: !!saved && !!rule && rule.enabled === false });
             }
         });
         editor.open({
             rule: payload.mode === 'edit' ? payload.rule : null,
             prefillUrl: payload.prefillUrl,
-            referenceBody: payload.referenceBody
+            referenceBody: payload.referenceBody,
+            // RD-1: opened from a capture, the user is looking at the rule:
+            // Save switches it on. An explicit flag, not "a body came with
+            // it": a capture without a readable body is still a capture.
+            enableOnSave: payload.fromCapture === true
         });
         tellOverlay({ type: 'ruleOverlayReady' });
     }

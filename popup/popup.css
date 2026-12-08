@@ -1246,6 +1246,13 @@ a.mini-btn {
   text-overflow: ellipsis;
   white-space: nowrap;
   border-radius: 3px;
+  /* RD-4 / RD-5: the name keeps its width and truncates only at the row's
+     edge, never because chips squeezed it. Positioned so the visually-hidden
+     ", edit rule" span is clipped with the name: out of flow it sat past the
+     end of the full text and widened the whole list sideways. */
+  position: relative;
+  flex: 0 1 auto;
+  max-width: calc(100% - 34px);
 }
 
 .rule-name-btn:hover {
@@ -1409,6 +1416,14 @@ a.mini-btn {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* RD-4: chips wrap to a second line instead of crowding the name. */
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.rule-name > :not(.rule-name-btn):not(.rule-checkbox) {
+  flex: none;
+  max-width: 100%;
 }
 
 /* A11Y-11: the comment here claimed a "24x24 hit target" while the rule set
@@ -2329,9 +2344,26 @@ body.theme-light .group-off-chip {
     border: 1px solid CanvasText;
   }
 
+  /* RD-3: the strip is always shown here (no hover cue is dependable), so it
+     must not overlay the row's chips and URL: it takes its own line under
+     them, wrapping, and every button keeps a visible focus ring. */
   .rule-actions {
+    position: static;
+    transform: none;
+    flex-wrap: wrap;
+    padding: 0 8px 6px 12px;
     opacity: 1;
     pointer-events: auto;
     background: Canvas;
+  }
+
+  .rule-action {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+
+  .rule-action:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 }

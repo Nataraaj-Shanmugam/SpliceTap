@@ -81,8 +81,8 @@ Every rule has a `type`. Legacy rules exported without a `type` field are automa
 
 ### `mock` — Return a synthetic or patched response
 Two response **modes**:
-- **`static`** (default): Return a fully synthetic response you define — `statusCode`, `statusText`, `headers`, `body`, optional `delay`. Placeholders in the body are expanded at request time.
-- **`patch`**: Let the **real** request go to the network, then apply an RFC 7386 **JSON Merge Patch** to the response body. Objects merge recursively, `null` deletes a key, and arrays/scalars replace the existing value. A patch is skipped (the real response passes through, and the log notes why) when the response is not JSON, or its root is not an object. An empty patch `{}` changes nothing. Patch mode keeps the original status code unless `response.patchStatus` (200–599) sets another — the real body, patched, with the status you choose.
+- **`static`** (default): Return a fully synthetic response you define — `statusCode`, `statusText`, `headers`, `body`, optional `delay`. Placeholders in the body are expanded at request time. A JSON body is served with its keys in the order you wrote them (or as captured): the rule keeps the text as `response.bodyText` beside the parsed `body`, because `chrome.storage` sorts object keys. That stores such a body twice.
+- **`patch`**: Let the **real** request go to the network, then apply an RFC 7386 **JSON Merge Patch** to the response body. Objects merge recursively, `null` deletes a key, and arrays/scalars replace the existing value. The patch is applied to the text: members it does not name keep their exact bytes, so large integers (`12345678901234567890`), `-0`, number formatting, key order and whitespace come through unchanged. A JSON response is one whose type is `application/json`, `text/json` or any `+json` type. A patch is skipped (the real response passes through, and the log notes why) when the response is not JSON, or its root is not an object. An empty patch `{}` changes nothing. Patch mode keeps the original status code unless `response.patchStatus` (200–599) sets another — the real body, patched, with the status you choose.
 
 Mock rules also support two optional matching conditions:
 - **`match.graphql.operationName`** — matches `operationName` for POST bodies, batched (array) bodies, GET requests with `?operationName=`, and names declared in the `query`. This is the key to mocking a single query/mutation on a shared single-endpoint GraphQL API. (Method: POST, GET or Any (`*`).)
@@ -123,6 +123,8 @@ The first enabled matching request-body rule applies; then the usual first match
 - Status codes must be 200–599, because 1xx are interim responses.
 - Header names and values must not contain characters above U+00FF.
 - `/regex/flags` is refused (matching is already case-insensitive).
+- A `/regex/` that spells non-ASCII text, or is anchored at the path (`^/`), is refused on header and query-parameter rules; an all-request rule saves it with a warning (see Matching).
+- `response.bodyText`, when present, must be valid JSON equal to `body` (keys in any order), beside an object or array body.
 - Bodies and patches can be nested at most 64 levels.
 - `Access-Control-Allow-Credentials: true` needs a URL pattern that names a host.
 - `appliesTo` is only for block and redirect rules. A rule that applies to all requests cannot use header or GraphQL conditions (only fetch/XHR can be checked against them), and its wildcard pattern must be plain ASCII.
@@ -138,6 +140,9 @@ The first enabled matching request-body rule applies; then the usual first match
   - Wrapped in `/.../` → treated as a regular expression
   - Otherwise → substring match
 - **Header and query-param rules** use the same anchored wildcard semantics as other rules: `*/echo` does not match `/echo/sub` or `/echo?x=1`.
+- **Non-ASCII URLs**: patterns and URLs are compared the way the browser sends them. Non-ASCII text is percent-encoded as UTF-8, and percent escapes compare case-insensitively, so `*/wiki/São_Paulo` matches the request for `/wiki/S%C3%A3o_Paulo`. ASCII letters still match in any case, but non-ASCII letters do not (`ã` is not `Ã`). An internationalised host is converted to punycode only where the pattern shows it is a host: after a scheme (`https://münchen.de/*`, `*://münchen.de/*`) or a leading `//`; otherwise write it in punycode (`*xn--mnchen-3ya.de/*`).
+- **Regexes see the encoded URL**: write `/S%C3%A3o/`, not `/São/`. A regex that spells non-ASCII text is refused on header, query-parameter and all-request rules (Chrome refuses it), and the editor warns before saving one on any other rule.
+- **Regexes anchored at the path** (`/^\/api\//`) only work for rules handled in the page, where the URL the page wrote is also tried. Chrome's network layer sees only absolute URLs, so such a regex is refused on header and query-parameter rules, and the editor warns on an all-request rule; Try a URL says why. Anchor at the scheme instead (`/^https?:\/\/[^/]+\/api\//`).
 - **Method** `*` matches any method.
 - **Optional conditions** narrow a rule further:
   - `match.pageDomains` — only when the request is made by a page (or frame) on one of these domains; a domain covers its subdomains. For network-layer rules this is Chrome's *initiator*, so a navigation typed in the address bar has none and never matches.
@@ -275,10 +280,12 @@ offers two buttons:
   into it. Offered only when the captured body is a JSON object; open the
   capture's response in Chrome's Network tab to see which fields exist to change.
 
-New rules are created **disabled**, so nothing starts intercepting while you are
-still looking at it. Captured URLs are redacted like the log, so a URL that
-carried a secret parameter yields a pattern containing `[redacted]` — edit it
-before enabling the rule.
+The rule stays **off** while you look at it in the editor, so nothing starts
+intercepting before you save; **Save switches it on** (the "Rule enabled" switch
+beside the name is already ticked — untick it to save the rule off, and the
+saved message then says so). Captured URLs are redacted like the log, so a URL
+that carried a secret parameter yields a pattern containing `[redacted]` — edit
+it before saving.
 
 Capture is the one feature that records response bodies, so it is deliberately
 bounded: off until you switch it on, a **REC** badge on the toolbar icon the
@@ -353,12 +360,22 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 | navigator.sendBeacon | no | yes, with "all requests" (the call still returns `true`) | no |
 | WebSocket | no | yes, with "all requests" (the handshake fails) | no |
 | `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked | no |
+| Scripts, styles, images and other files a page's **service worker** answers from its cache | no | no | no |
 
 - Mock, delay and request-body rules act on **fetch and XHR only**. Block and redirect reach scripts, styles, images and navigations only when "Also apply to scripts, images, styles and pages" is ticked (see Rule Types).
-- Until a page (or frame) has received its rules, its first fetch, XHR and EventSource requests are **held for up to 300 ms** so they are matched once the rules arrive; after that nothing is held. A synchronous XHR can't wait and passes through.
+- **Pages run by a service worker.** When a service worker controls the page, a file it answers from its cache never reaches the network, so declarativeNetRequest never sees it: block and redirect rules (even with "all requests" ticked), header rules and query-parameter rules do not apply to it. The page's own fetch and XHR calls are still handled by the in-page rules. The interception log and hit counts show this correctly: they count only what SpliceTap or Chrome applied. To test such a rule, open DevTools → Application → Service workers and tick **Bypass for network**, then reload.
+- Until a page (or frame) has received its rules, its first fetch, XHR and EventSource requests are **held for up to 300 ms** so they are matched once the rules arrive; after that nothing is held. A synchronous XHR can't wait and passes through, and so does a call through `fetch` or `XMLHttpRequest` taken from a frame that has since been removed (the "clean realm" pattern). A held XHR fires `loadstart` from inside `send()`, as natively, but its upload's `loadstart` fires when the request leaves. An `EventSource` created while requests are held is a stand-in for the real one: `EventSource.prototype`'s members work on it, but the events it passes on have `isTrusted: false`.
+- **Request bodies are read only when a rule needs them.** A fetch body is read before sending only when a GraphQL or payload rule's URL and method match the request. A streamed body (`ReadableStream`, `duplex: 'half'`) is never waited on and so never matches those conditions; a redirect or request-body rule that matches one reads the whole stream before sending it on.
+- **Wrappers read as native code.** `Function.prototype.toString` prints `function fetch() { [native code] }` for every function SpliceTap installs, in every frame it runs in, including when one frame's `toString` is asked about another frame's `fetch`. A same-origin document SpliceTap never runs in (one whose URL no content-script pattern matches) has the browser's own `toString`, which prints the wrappers' source.
 - A **delayed XHR** fires `loadstart` when the request actually leaves, after the delay, rather than immediately. `fetch` is unaffected.
 - Rules created from the *CORS Unblock* or *Custom User-Agent* templates before 10 October 2026 used a pattern that missed local ports; recreate them from the template.
-- XHR **patch mode** re-fetches the original response via `fetch(url, { method, headers, body, credentials })` — an approximation of the original XHR request. `credentials` is `include` only when `xhr.withCredentials` is set, otherwise `same-origin`, and the request's headers are forwarded.
+- XHR **patch mode** re-issues the request through `fetch`, with what the native `send()` would have sent: the same body (a Document is serialised, with an XML or HTML `Content-Type` when the page set none), every header (one set twice is sent as `first, second`), the method as written (only DELETE, GET, HEAD, OPTIONS, POST and PUT are upper-cased) and `credentials: 'include'` only when `xhr.withCredentials` is set. The response is decoded as XHR decodes it (byte order mark, `overrideMimeType()` charset, the response's charset, an XML declaration, `x-user-defined`), and `progress` and `readystatechange` fire as Chrome fires them (at most one `progress` per 50 ms, `loaded` in bytes). What remains different:
+  - a response document (`responseXML`, `responseType: 'document'`) reports the response's URL in `URL`, `documentURI` and every node's `baseURI`, but URLs an element resolves itself (`a.href`, `img.src`, `form.action`) still resolve against the page's;
+  - HTML returned as a document is not decoded by its `<meta charset>`;
+  - on a cross-origin response that does not expose `Content-Encoding`, a gzip body's `progress.total` is the compressed length until `loaded` passes it;
+  - the XHR's state (`status`, `responseText`, …) is non-enumerable but still own properties: `Object.keys(xhr)` is `[]`, `Object.getOwnPropertyNames(xhr)` is not.
+- A mocked `Response` has no own properties: its `url`, `status`, `ok`, `type`, `redirected` and `clone()` are read through `Response.prototype`, whose getters SpliceTap wraps (masked as native code) once the first mocked or patched response is made. `Document.prototype.URL`/`documentURI` and `Node.prototype.baseURI` are wrapped the same way once a mocked or patched XHR returns a document. A page that later replaces those getters itself drops the overrides; one that has frozen the prototype gets non-enumerable own properties instead.
+- A mocked 204, 205, 304 or HEAD response has an empty body stream, as Chrome's real ones do, not `body === null`.
 - `headers` / `queryparams` rules, and block/redirect rules that apply to all requests, **cannot** use `match.headers` or `match.graphql` conditions — the network layer can't express them, so the editor rejects those combinations.
 - Network-layer log entries are SpliceTap's own match of the request against the rule ("Seen on the network"); Chrome does not say which rule it applied. A headers rule with both request and response operations is logged once, without a status.
 - **Firefox** support is out of scope for this release.
@@ -397,6 +414,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
         "statusText": "OK",
         "headers": { "Content-Type": "application/json" },
         "body": { "id": 123, "name": "John Doe" },
+        "bodyText": "{ \"id\": 123, \"name\": \"John Doe\" }",  // optional; the JSON body as typed, served instead of body
         "delay": 0,
         "mode": "static",             // static | patch | code
         "patch": {}                   // JSON Merge Patch, used when mode === 'patch'

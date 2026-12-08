@@ -10,7 +10,7 @@ Every claim below carries its basis:
 
 | Tag | Meaning |
 |---|---|
-| **[source]** | Read in Requestly's open-source extension and web app, [requestly/interceptor](https://github.com/requestly/interceptor) at `6209537` (29 Sep 2026). Read only, not executed: the extension was not installed or run, so these describe the code as written, not measured behaviour. |
+| **[source]** | Read in Requestly's open-source extension and web app, [requestly/interceptor](https://github.com/requestly/interceptor) at `6209537` (29 Sep 2026). A later check (sixth pass, December 2026) found the open-source repository at [github.com/requestly/requestly](https://github.com/requestly/requestly); that check was not repeated when this page was corrected, so which of the two is the current home of the extension code, and whether the `6209537` reading still holds there, is unverified. Read only, not executed: the extension was not installed or run, so these describe the code as written, not measured behaviour. |
 | **[REA]** | Static analysis of the public web app's JavaScript bundle (`app.requestly.io`, signed out) with REA 6.5.0 (`analyze-web-bundle`). |
 | **[observed]** | Hosts the public web app contacted while loading in headless Chrome, signed out, with nothing submitted. |
 | **[site]** | requestly.com's own product pages. |
@@ -155,8 +155,11 @@ not measurements.
    - `proxy`, `webRequest`, `scripting`, `tabs`, `browsingData`, `webNavigation`,
      `unlimitedStorage` and `<all_urls>`, plus `externally_connectable` for `*.browserstack.com`,
      `*.bsstag.com` and one other extension.
-   - SpliceTap asks for `storage`, `contextMenus` and `declarativeNetRequestWithHostAccess`, plus
-     host access to all sites. It has no `externally_connectable` and no web-accessible resources.
+   - SpliceTap asks for `storage`, `contextMenus`, `declarativeNetRequestWithHostAccess` and
+     `userScripts` (used only by code responses, which are off by default and need Chrome's
+     "Allow User Scripts" switch), plus host access to all sites. `webRequest` is optional,
+     requested at runtime only when the user turns on the network observer. It has no
+     `externally_connectable` and no web-accessible resources.
 7. **Possible bug: only the first delay rule is checked [source].**
    `getMatchedDelayRule` returns inside the first loop iteration. If the first enabled delay rule
    doesn't match, later delay rules are never consulted for fetch/XHR. Read from the code; not
@@ -170,6 +173,9 @@ not measurements.
 third column: the network observer behind an optional permission, all-request block/redirect
 via declarativeNetRequest, opt-in code responses (global switch, off by default), request-body
 rules, and HAR export from the DevTools panel. See README and PARITY.md.
+Code responses ended up different from the third column's suggestion: since the fifth pass (SWS-4)
+they run as user scripts through `chrome.userScripts`, outside the page, so the page's CSP does not
+stop them and the page never holds the code.
 
 | Idea | Requestly's way | Suggested SpliceTap way |
 |---|---|---|
