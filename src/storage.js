@@ -33,6 +33,15 @@ function byteSize(text) {
 export const SCHEMA_VERSION = 3;
 
 /**
+ * P6-10: with the `unlimitedStorage` permission chrome.storage.local has no
+ * 10 MB ceiling (chrome.storage.local.QUOTA_BYTES still reports the 10 MB that
+ * would apply without it). This is a sanity check, not a limit: a store past
+ * it is far beyond what rules and their history normally take — a runaway
+ * import, say — so checkQuota logs it. Nothing is refused.
+ */
+export const LARGE_STORE_WARNING_BYTES = 100 * 1024 * 1024;
+
+/**
  * REL-9: from-version -> async (storage) => void, run in order on load for
  * stored data older than SCHEMA_VERSION. Data from before the stamp has no
  * version; nothing it holds needs rewriting, so it is only stamped.
@@ -97,9 +106,10 @@ export class SpliceTapStorage {
             lastUpdated: new Date().toISOString()
         };
 
-        // Storage quota constants
-        this.QUOTA_BYTES = chrome.storage.local.QUOTA_BYTES || 10485760; // 10MB default
-        this.QUOTA_WARNING_THRESHOLD = 0.8; // Warn at 80%
+        // P6-10: was QUOTA_BYTES (10 MB) with a warning at 80% of it, which
+        // the unlimitedStorage permission made wrong: it warned on every save
+        // of a store that could keep growing. See LARGE_STORE_WARNING_BYTES.
+        this.LARGE_STORE_WARNING_BYTES = LARGE_STORE_WARNING_BYTES;
 
         // QA-2: saveRule/deleteRule/toggleRule are read-modify-write
         // (getRules -> mutate -> saveRules). Run concurrently — popup and
@@ -191,8 +201,9 @@ export class SpliceTapStorage {
             // PERF-9: this ran getBytesInUse() before every single save — a
             // scan of all extension storage to answer a question that only
             // changes slowly. Throttled to once a minute; the write itself
-            // still surfaces a genuine QUOTA_BYTES failure through the catch
-            // below, so nothing depends on the pre-check to stay correct.
+            // still surfaces a genuine quota failure through the catch below
+            // (P6-10: with unlimitedStorage, the disk being full), so nothing
+            // depends on the pre-check to stay correct.
             const now = Date.now();
             if (now - (this._lastQuotaCheck || 0) > 60000) {
                 this._lastQuotaCheck = now;
@@ -975,15 +986,18 @@ export class SpliceTapStorage {
     }
 
     /**
-     * Check storage quota and warn if approaching limit
+     * P6-10: log when the store is past LARGE_STORE_WARNING_BYTES (100 MB).
+     * There is no quota to approach any more (unlimitedStorage); `percentUsed`
+     * is of that sanity line, not of a limit.
      */
     async checkQuota() {
         try {
             const bytesInUse = await chrome.storage.local.getBytesInUse();
-            const percentUsed = bytesInUse / this.QUOTA_BYTES;
+            const limit = this.LARGE_STORE_WARNING_BYTES;
+            const warning = bytesInUse > limit;
 
-            if (percentUsed > this.QUOTA_WARNING_THRESHOLD) {
-                console.warn(`Storage quota warning: ${Math.round(percentUsed * 100)}% used (${this.formatBytes(bytesInUse)} / ${this.formatBytes(this.QUOTA_BYTES)})`);
+            if (warning) {
+                console.warn(`SpliceTap stores ${this.formatBytes(bytesInUse)}, more than the ${this.formatBytes(limit)} it expects; delete rules or their history you no longer need.`);
                 // CQ-5: this used to prune old backups here. Nothing in the
                 // product ever created one — createBackup() had no callers —
                 // so it was scanning storage to delete keys that never exist,
@@ -992,14 +1006,29 @@ export class SpliceTapStorage {
 
             return {
                 bytesInUse,
-                quota: this.QUOTA_BYTES,
-                percentUsed: percentUsed * 100,
-                warning: percentUsed > this.QUOTA_WARNING_THRESHOLD
+                limit,
+                percentUsed: (bytesInUse / limit) * 100,
+                warning
             };
         } catch (error) {
             console.error('Failed to check quota:', error);
             return null;
         }
+    }
+
+    /**
+     * P6-10: what the usage meter shows — bytes in chrome.storage.local, in
+     * all and for the rules and their edit history; `other` is the rest
+     * (settings, groups, scenarios, stats, the DNR counter...).
+     */
+    async getUsage() {
+        const local = chrome.storage.local;
+        const [total, rules, history] = await Promise.all([
+            local.getBytesInUse(null),
+            local.getBytesInUse([this.storageKeys.rules]),
+            local.getBytesInUse(Object.values(this.historyKeys))
+        ]);
+        return { total, rules, history, other: Math.max(0, total - rules - history) };
     }
 
     async clearAll() {

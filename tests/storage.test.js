@@ -306,18 +306,20 @@ describe('quota check throttling (PERF-9)', () => {
         expect(result.success).toBe(true);
     });
 
+    // P6-10: the threshold is the 100 MB sanity line (unlimitedStorage), not
+    // 80% of a 10 MB quota; percentUsed is of that line.
     test('reports a warning above the threshold', async () => {
-        const { mock, storage } = setup({ quotaBytes: 1000 });
-        mock.setBytesInUse(900);
+        const { mock, storage } = setup();
+        mock.setBytesInUse(150 * 1024 * 1024);
 
         const quota = await storage.checkQuota();
         expect(quota.warning).toBe(true);
-        expect(Math.round(quota.percentUsed)).toBe(90);
+        expect(Math.round(quota.percentUsed)).toBe(150);
     });
 
     test('reports no warning below the threshold', async () => {
-        const { mock, storage } = setup({ quotaBytes: 1000 });
-        mock.setBytesInUse(100);
+        const { mock, storage } = setup();
+        mock.setBytesInUse(90 * 1024 * 1024);
 
         expect((await storage.checkQuota()).warning).toBe(false);
     });

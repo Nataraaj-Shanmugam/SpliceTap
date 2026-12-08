@@ -1084,6 +1084,11 @@ class SpliceTapBackground {
                 case 'claimEditorSession':
                     return this._claimEditorSession(request.token, sender);
 
+                // P6-10: the usage meter (popup's Data tab, options page);
+                // extension pages only (PER-6).
+                case 'getStorageUsage':
+                    return { success: true, ...(await this.storage.getUsage()) };
+
                 // SWS-4: is the user-script route open, and how many rules ride it?
                 case 'getCodeResponsesStatus':
                     return { success: true, ...(await this._syncCodeResponses(true)) };

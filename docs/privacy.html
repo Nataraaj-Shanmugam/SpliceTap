@@ -353,7 +353,9 @@
             <h2>What SpliceTap stores, and where</h2>
             <p>Everything SpliceTap stores stays on your own device — in <code>chrome.storage</code>, Chrome's
                 built-in extension storage, plus one cached theme setting in the extension's own pages. Never a
-                remote server.</p>
+                remote server. SpliceTap holds the <code>unlimitedStorage</code> permission, which only lifts
+                Chrome's 10 MB limit on that storage; the popup's Data tab and the options page show how much it
+                uses.</p>
 
             <div class="table-wrap">
                 <table>

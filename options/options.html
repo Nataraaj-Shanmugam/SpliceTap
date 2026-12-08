@@ -113,6 +113,15 @@
             <div class="import-report" id="importReport" hidden></div>
             <div class="visually-hidden" id="importLive" role="status" aria-live="polite" aria-atomic="true"></div>
         </section>
+
+        <!-- P6-10: how much SpliceTap keeps on this device. With the
+             unlimitedStorage permission there is no 10 MB ceiling, so this is
+             a reading and what it is made of, not a countdown. -->
+        <section class="card storage-card" id="storage" aria-labelledby="storageHeading">
+            <h2 id="storageHeading">Stored data</h2>
+            <p class="storage-total" id="storageUsage">Storage: calculating…</p>
+            <ul class="storage-breakdown" id="storageBreakdown" aria-labelledby="storageUsage"></ul>
+        </section>
     </main>
 
     <script src="../src/common.js"></script>

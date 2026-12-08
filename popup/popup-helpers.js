@@ -374,6 +374,32 @@
         return payload;
     }
 
+    // ---- P6-10: the storage usage meter -----------------------------------
+
+    /** 512 B, 3.4 KB, 1.2 MB. */
+    function formatSize(bytes) {
+        const n = Math.max(0, Number(bytes) || 0);
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+        return (n / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+    }
+
+    /** The meter's line: "Storage: 1.2 MB used". */
+    function usageText(usage) {
+        return 'Storage: ' + formatSize(usage && usage.total) + ' used';
+    }
+
+    /** What it is made of, as [label, size] pairs: rules, rule history, other keys. */
+    function usageParts(usage) {
+        const u = usage || {};
+        return [
+            ['Rules', formatSize(u.rules)],
+            ['Rule history', formatSize(u.history)],
+            ['Other (settings, groups, scenarios, stats)', formatSize(u.other)]
+        ];
+    }
+
     /** "Auth (3 rules)" style option text for the filter. */
     function plural(n, word) {
         return n + ' ' + word + (n === 1 ? '' : 's');
@@ -572,6 +598,7 @@
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,
         normalizeConversion, importSummary,
+        formatSize, usageText, usageParts,
         GROUP_NAME_MAX, SCENARIO_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
         sanitizeGroup, sanitizeGroups, planGroupImport, carryRuleGroup, exportPayload, plural,
         versionSummary, versionAge,

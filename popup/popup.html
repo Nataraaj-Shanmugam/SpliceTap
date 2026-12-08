@@ -306,7 +306,10 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">On this device</div>
-            <p class="set-desc" id="storageInfo">Calculating&hellip;</p>
+            <!-- P6-10: the usage meter. With unlimitedStorage there is no
+                 ceiling to count down to, so it is a reading and a breakdown. -->
+            <p class="set-desc" id="storageInfo">Storage: calculating&hellip;</p>
+            <p class="set-desc storage-breakdown" id="storageBreakdown"></p>
           </div>
         </div>
 

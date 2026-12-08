@@ -9,7 +9,9 @@ Last updated: 4 December 2026
 
 Everything SpliceTap stores stays on your own device — in `chrome.storage`,
 Chrome's built-in extension storage, plus one cached theme setting. Never a
-remote server:
+remote server. SpliceTap holds the `unlimitedStorage` permission, which only
+lifts Chrome's 10 MB limit on that storage; the popup's Data tab and the
+options page show how much it uses.
 
 - **Rules** (`chrome.storage.local`) — the mock/block/delay/redirect/headers/
   query-param/request-body rules you create: names, URL patterns, methods,

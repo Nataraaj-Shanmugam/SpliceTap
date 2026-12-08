@@ -364,6 +364,7 @@ Supporting pieces:
 
 ### Permissions
 - `storage` — persist rules and settings locally
+- `unlimitedStorage` — lifts `chrome.storage.local`'s 10 MB limit, so many rules and large mock bodies fit (P6-10). Chrome shows no install warning for it, and it changes nothing about where data is kept: on this device only.
 - `contextMenus` — the right-click "create rule" entry
 - `declarativeNetRequestWithHostAccess` — apply `headers` / `queryparams` rules, and block/redirect rules that apply to all requests, at the network layer, scoped to the host(s) a rule's URL pattern matches
 - `userScripts` — code responses only (off by default): each rule's code is registered as a user script and runs in Chrome's user-script world, never compiled in the page. Chrome keeps it inert until you turn on **Allow User Scripts** for SpliceTap.
@@ -502,6 +503,8 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 }
 ```
 `match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`. Either gains a `"scenarios": [...]` key (the stored shape) when any scenario is saved.
+
+**How much is stored.** With `unlimitedStorage` there is no 10 MB ceiling: saves are not refused or warned about as the store grows. The popup's **Data** tab (under "On this device") and the options page (**Stored data**) show the usage meter — "Storage: 1.2 MB used" — and what it is made of: rules, rule history (`spliceTapRuleHistory` and the deleted-rule history), and the other keys (settings, groups, scenarios, stats). Past 100 MB, a sanity line rather than a limit, the service worker logs a warning to its console; nothing is refused.
 
 `chrome.storage.session` (memory only, gone when the browser closes) holds the interception log and, under `spliceTapTabHits`, each open tab's per-tab badge count: `{ "[tabId]": { "url": "https://app.example.com/orders", "since": 1767225600000, "requests": 12, "rules": { "rule_123456789": { "name": "User Profile API", "hits": 9, "lastUrl": "https://api.example.com/users/[redacted]" } } } }`.
 

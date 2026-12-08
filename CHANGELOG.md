@@ -94,6 +94,14 @@ All notable changes to SpliceTap are recorded here. The format follows
   only). Export adds a `scenarios` key when there are any; importing such an
   export offers **Also import its N scenarios**, with rule and group ids
   carried over to the ones stored. Older exports import as before.
+- No storage ceiling (P6-10): the `unlimitedStorage` permission lifts
+  `chrome.storage.local`'s 10 MB limit; Chrome shows no install warning for
+  it. A usage meter, "Storage: 1.2 MB used", with rules, rule history and
+  other keys (settings, groups, scenarios, stats), is in the popup's Data tab
+  and on the options page (**Stored data**), measured by the background
+  (new message `getStorageUsage`, extension pages only). The storage layer no
+  longer warns at 80% of 10 MB; it logs only past 100 MB
+  (`LARGE_STORE_WARNING_BYTES`, a sanity line), and never refuses a save.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

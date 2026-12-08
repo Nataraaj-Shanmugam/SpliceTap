@@ -150,7 +150,9 @@ const importFlow = window.SpliceTapImportFlow.create({
     onImported: ({ rules, groups }) => {
         importRules = Array.isArray(rules) ? rules : importRules;
         if (Array.isArray(groups)) importGroups = groups;
-    }
+    },
+    // P6-10: an import changes how much is stored.
+    afterImport: () => { refreshStorageUsage(); }
 });
 
 /** Forget the chosen file (after an import, or on Clear). */
@@ -293,6 +295,31 @@ function setupImport() {
 
 setupImport();
 
+/**
+ * P6-10: the usage meter — "Storage: 1.2 MB used" and what it is made of
+ * (rules, rule history, other keys), measured by the background. Refreshed
+ * after an import.
+ */
+async function refreshStorageUsage() {
+    const total = document.getElementById('storageUsage');
+    const list = document.getElementById('storageBreakdown');
+    if (!total || !list) return;
+    const helpers = window.SpliceTapPopupHelpers;
+    try {
+        const usage = await chrome.runtime.sendMessage({ type: 'getStorageUsage' });
+        if (!usage || !usage.success) throw new Error((usage && usage.error) || 'no answer');
+        total.textContent = helpers.usageText(usage);
+        list.replaceChildren(...helpers.usageParts(usage).map(([label, size]) => {
+            const item = document.createElement('li');
+            item.textContent = `${label}: ${size}`;
+            return item;
+        }));
+    } catch (error) {
+        total.textContent = 'Storage: could not be measured';
+        list.replaceChildren();
+    }
+}
+
 async function init() {
     const manifest = chrome.runtime.getManifest();
     document.getElementById('version').textContent = `v${manifest.version}`;
@@ -316,6 +343,7 @@ async function init() {
         setStatus('SpliceTap could not be reached. Reload this tab to try again.', 'error');
         return;
     }
+    refreshStorageUsage();
 
     const params = new URLSearchParams(window.location.search);
     const editRuleId = params.get('editRule');

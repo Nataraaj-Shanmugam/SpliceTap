@@ -3429,9 +3429,10 @@ class SpliceTapPopup {
     }
 
     /**
-     * Refresh the Data/Stored-data rows. Storage size is read straight from
-     * chrome.storage rather than measured off `this.rules`, so it reflects
-     * settings, stats and backups too — not just the rule list.
+     * Refresh the Data/Stored-data rows. Storage size is measured over all of
+     * chrome.storage.local (by the background, P6-10) rather than off
+     * `this.rules`, so it reflects settings, stats and history too — not just
+     * the rule list.
      */
     async renderDataSection() {
         const count = (this.rules || []).length;
@@ -3444,15 +3445,23 @@ class SpliceTapPopup {
             groupsEl.textContent = g ? ` and ${this.helpers.plural(g, 'group')}` : '';
         }
 
+        // P6-10: "Storage: 1.2 MB used", then what it is made of. The
+        // background measures it (it owns the storage keys).
         const infoEl = document.getElementById('storageInfo');
         if (!infoEl) return;
+        const breakdownEl = document.getElementById('storageBreakdown');
+        const rules = this.helpers.plural(count, 'rule');
         try {
-            const bytes = await chrome.storage.local.getBytesInUse(null);
-            const kb = bytes / 1024;
-            const size = kb < 1 ? `${bytes} B` : (kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(1)} MB`);
-            infoEl.textContent = `${size} · ${count} rule${count === 1 ? '' : 's'}`;
+            const usage = await this.sendMessage({ type: 'getStorageUsage' });
+            if (!usage || !usage.success) throw new Error((usage && usage.error) || 'no answer');
+            infoEl.textContent = `${this.helpers.usageText(usage)} · ${rules}`;
+            if (breakdownEl) {
+                breakdownEl.textContent = this.helpers.usageParts(usage)
+                    .map(([label, size], i) => `${i ? label.toLowerCase() : label} ${size}`).join(' · ');
+            }
         } catch (error) {
-            infoEl.textContent = `${count} rule${count === 1 ? '' : 's'}`;
+            infoEl.textContent = rules;
+            if (breakdownEl) breakdownEl.textContent = '';
         }
     }
 

@@ -2353,6 +2353,15 @@ body.theme-light .group-off-chip {
   cursor: default;
 }
 
+/* P6-10: the usage meter's breakdown, under "Storage: … used". */
+.storage-breakdown {
+  margin-top: 2px;
+}
+
+.storage-breakdown:empty {
+  display: none;
+}
+
 /* .check-row sets display, which would otherwise win over [hidden]. The
    extra space keeps both checkboxes' targets 24px apart (WCAG 2.5.8). */
 #importScenariosRow {
