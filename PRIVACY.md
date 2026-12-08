@@ -9,7 +9,9 @@ Last updated: 4 December 2026
 
 Everything SpliceTap stores stays on your own device — in `chrome.storage`,
 Chrome's built-in extension storage, plus one cached theme setting. Never a
-remote server:
+remote server. SpliceTap holds the `unlimitedStorage` permission, which only
+lifts Chrome's 10 MB limit on that storage; the popup's Data tab and the
+options page show how much it uses.
 
 - **Rules** (`chrome.storage.local`) — the mock/block/delay/redirect/headers/
   query-param/request-body rules you create: names, URL patterns, methods,
@@ -17,6 +19,9 @@ remote server:
   how many times each rule has matched, and the internal DNR
   rule id used to register `headers`/`queryparams` rules with
   `chrome.declarativeNetRequest`.
+- **Groups and scenarios** (`chrome.storage.local`) — the names of your
+  rule groups and scenarios, and which rules and groups each scenario
+  switches on or off.
 - **Settings** (`chrome.storage.local`) — theme, debug mode, chaos mode
   configuration, keyboard shortcut preferences, and the two opt-in switches:
   "Allow code responses" and "Show header, query-param and all-request rules
@@ -112,16 +117,22 @@ device.
 
 ## Rule import and export
 
-Export (popup → Data → Export) writes a JSON file of your rules (and groups, if you have any) to your own downloads folder. It contains your rules' bodies, headers
+Export (popup → Data → Export) writes a JSON file of your rules (and groups and scenarios, if you have any) to your own downloads folder. It contains your rules' bodies, headers
 and any code responses in clear text.
 
-Import (popup → Data → Import) takes JSON you paste into the extension. There
-is no file picker: a Chrome popup closes as soon as an operating-system dialog
-takes focus, which would discard the import mid-flow.
+Import (popup → Data → Import) takes JSON you paste into the extension. The
+popup has no file picker, because a Chrome popup closes as soon as an
+operating-system dialog takes focus; **Import from a file** opens the options
+page, where you choose or drop a file. The file is read by the page itself and
+never leaves your device.
 
 Import can also convert rule exports from Requestly, ModHeader, Charles and
-Resource Override that you paste in. Both operations are entirely local. Pasted JSON is validated and applied on
-your own device, and neither export nor import uploads anything anywhere.
+Resource Override, and turn a HAR file into mocks. A HAR can hold cookies and
+authorization headers: SpliceTap copies only each response's status,
+`Content-Type` and body into a rule, never a request or response header
+otherwise, and redacts tokens in the URLs it keeps. Both operations are
+entirely local. Imported data is validated and applied on your own device, and
+neither export nor import uploads anything anywhere.
 
 **Export HAR** (DevTools → SpliceTap panel) writes the interception log to a
 `.har` file in your downloads folder, adding the response body from Capture
@@ -136,7 +147,7 @@ All SpliceTap data lives on your device, so you control it completely:
 - Clear the interception log with **Clear** in the SpliceTap DevTools panel,
   and captured responses from the popup's **Data** tab.
 - Use **Reset** in the popup's **Data** tab to delete everything at once:
-  rules, groups, settings, stats, the interception log, captured responses,
+  rules, groups, scenarios, settings, stats, the interception log, captured responses,
   editor drafts, rule edit history and the theme cache. Reset also switches
   Capture off.
 - Uninstalling the extension removes everything Chrome has stored for it.

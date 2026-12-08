@@ -49,6 +49,59 @@ All notable changes to SpliceTap are recorded here. The format follows
   extension pages only, with inputs bounded as `explainMatch`'s are (a URL up
   to 4096 characters, 100 headers, a body up to 1 MiB). The panel sends a
   request body only when it is at most 64 KiB.
+- Per-tab badge (P6-4): on a tab where rules fired since it last loaded, the
+  toolbar badge shows how many distinct rules fired there (teal), with a
+  tooltip such as "SpliceTap: 3 rules fired on this tab (12 requests); 5 rules
+  on"; other tabs keep the global count. CHAOS, REC and OFF still win on every
+  tab. In-page interceptions and the network observer's matches both count.
+  The count resets when the tab loads a page or its URL changes (not on a
+  `#fragment` change alone), lives in `chrome.storage.session` under
+  `spliceTapTabHits`, and is dropped when the tab closes. No new permission.
+  The popup's "This tab" line is now a disclosure button for **Rules that
+  fired on this tab** (name, hit count, last URL redacted), announced when it
+  opens, served by a new background message, `getTabHits` (extension pages
+  only).
+- Import from a file, and HAR files as mocks (P6-6): the options page has an
+  **Import rules from a file** section — a file input and a labelled drop zone
+  that is also a keyboard button — reached from the popup's Data tab
+  (**Choose a file…**; the popup itself has no file input, since a file dialog
+  closes it). It takes SpliceTap exports, every format the existing importers
+  detect, and HAR. The popup's import code moved into a shared module,
+  `src/import-flow.js`, so a file and a paste get the same preview,
+  replace confirmation and report. The new HAR importer
+  (`src/importers/har.js`) makes one mock per method and URL from fetch and XHR
+  calls (optionally every type), the last response winning, copying only
+  status, `Content-Type` and body (base64 text decoded), never credentials,
+  with URLs redacted; bodies over 1 MiB, non-text or missing bodies and
+  unservable statuses are skipped with the reason, and it stops at 500 mocks.
+  The mocks go into a new group named after the file, switched off, added with
+  `addRules` in one write. The DevTools helpers' `planBulkMocks` gained three
+  options the importer uses (`anyResourceType`, `max`, `itemized`); DevTools'
+  own results are unchanged.
+- Scenarios (P6-9): a named record of which rules and groups are switched on
+  ("Staging", "Offline"), applied in one step. The Rules tab has a
+  **Scenario** selector with **Apply**, **Save current as scenario…**,
+  **Rename** and **Delete**; choosing alone applies nothing. Applying switches
+  every rule and group the scenario names in one storage write (rules, groups
+  and the active id), so one network sync; rules and groups made after it keep
+  their state, and deleted ones are ignored. Any switch by hand clears the
+  active scenario ("Custom"). A keyboard command, "Switch to the next
+  scenario", has no default key; the toolbar tooltip names the scenario in
+  force. Stored as `spliceTapScenarios` and `spliceTapActiveScenario`;
+  names of 1 to 60 characters, at most 50 scenarios, checked by the
+  background (new messages `saveScenario`, `deleteScenario`,
+  `applyScenario`, `cycleScenario`, `importScenarios`; extension pages
+  only). Export adds a `scenarios` key when there are any; importing such an
+  export offers **Also import its N scenarios**, with rule and group ids
+  carried over to the ones stored. Older exports import as before.
+- No storage ceiling (P6-10): the `unlimitedStorage` permission lifts
+  `chrome.storage.local`'s 10 MB limit; Chrome shows no install warning for
+  it. A usage meter, "Storage: 1.2 MB used", with rules, rule history and
+  other keys (settings, groups, scenarios, stats), is in the popup's Data tab
+  and on the options page (**Stored data**), measured by the background
+  (new message `getStorageUsage`, extension pages only). The storage layer no
+  longer warns at 80% of 10 MB; it logs only past 100 MB
+  (`LARGE_STORE_WARNING_BYTES`, a sanity line), and never refuses a save.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

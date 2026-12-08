@@ -40,6 +40,36 @@
         return 'This tab: ' + count + ' · last ' + formatAgo(Number(now) - last);
     }
 
+    // ---- P6-4: the rules that fired on this tab ---------------------------
+
+    /** "1 hit", "12 hits". */
+    function hitsLabel(n) {
+        const count = Math.max(0, Math.floor(Number(n) || 0));
+        return count + ' hit' + (count === 1 ? '' : 's');
+    }
+
+    /**
+     * The line above the list. `hits` is getTabHits' answer: { rules, requests }.
+     * "3 rules fired since this tab last loaded (12 requests)."
+     */
+    function tabFiredSummary(hits) {
+        const rules = hits && Array.isArray(hits.rules) ? hits.rules.length : 0;
+        if (rules === 0) return 'No rule has fired on this tab since it last loaded.';
+        const requests = Math.max(0, Math.floor(Number(hits.requests) || 0));
+        return rules + ' rule' + (rules === 1 ? '' : 's') + ' fired since this tab last loaded ('
+            + requests + ' request' + (requests === 1 ? '' : 's') + ').';
+    }
+
+    /** What is announced when the list opens: the summary, then the first few rules by name. */
+    function tabFiredAnnouncement(hits) {
+        const list = hits && Array.isArray(hits.rules) ? hits.rules : [];
+        const summary = tabFiredSummary(hits);
+        if (list.length === 0) return summary;
+        const named = list.slice(0, 3).map((r) => String((r && r.name) || '(unnamed rule)') + ', ' + hitsLabel(r && r.hits));
+        const more = list.length > 3 ? '; and ' + (list.length - 3) + ' more' : '';
+        return summary + ' ' + named.join('; ') + more + '.';
+    }
+
     // ---- PER-59: the shadowing chip --------------------------------------
 
     /**
@@ -118,7 +148,16 @@
         })).filter((item) => item.message);
         // B3-GROUPS: Requestly groups come back as SpliceTap groups.
         const groups = (Array.isArray(out.groups) ? out.groups : []).filter((g) => g && typeof g === 'object' && !Array.isArray(g));
-        return { rules, skipped, warnings, groups };
+        const normalized = { rules, skipped, warnings, groups };
+        // P6-6 (the HAR importer): every rule belongs to the one group it made,
+        // which is to be created new; and the report counts what the input
+        // held (requests) rather than rules.
+        if (out.newGroup === true && groups.length === 1) normalized.newGroup = true;
+        const count = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+        if (count(out.total)) normalized.total = out.total;
+        if (count(out.converted)) normalized.converted = out.converted;
+        if (typeof out.unit === 'string' && /^[a-z]{1,20}$/.test(out.unit)) normalized.unit = out.unit;
+        return normalized;
     }
 
     /**
@@ -126,7 +165,8 @@
      *   { added, replaced, notConverted, duplicates, invalid, total?, converted? }
      * With `total` it speaks of a conversion ("Converted 6 of 8 Requestly
      * rules, ..."; `converted` defaults to total - notConverted); without, it
-     * is the plain import wording the popup always had.
+     * is the plain import wording the popup always had. P6-6: `unit` names
+     * what was counted when it is not rules ("of 120 HAR requests").
      */
     function importSummary(parts) {
         const added = Number(parts.added) || 0;
@@ -142,7 +182,8 @@
             const converted = parts.converted !== undefined
                 ? Number(parts.converted) || 0
                 : Math.max(total - notConverted, 0);
-            summary = 'Converted ' + converted + ' of ' + total + ' ' + (parts.tool || 'Requestly') + ' rule' + (total === 1 ? '' : 's')
+            const unit = typeof parts.unit === 'string' && parts.unit ? parts.unit : 'rule';
+            summary = 'Converted ' + converted + ' of ' + total + ' ' + (parts.tool || 'Requestly') + ' ' + unit + (total === 1 ? '' : 's')
                 + ', imported ' + added;
         } else {
             summary = 'Imported ' + added + ' rule' + (added === 1 ? '' : 's');
@@ -151,6 +192,9 @@
         // B3-GROUPS: groups that came with the file.
         const groupsAdded = Number(parts.groupsAdded) || 0;
         if (groupsAdded) summary += ', added ' + groupsAdded + ' group' + (groupsAdded === 1 ? '' : 's');
+        // P6-9: scenarios that came with the export.
+        const scenariosAdded = Number(parts.scenariosAdded) || 0;
+        if (scenariosAdded) summary += ', added ' + scenariosAdded + ' scenario' + (scenariosAdded === 1 ? '' : 's');
         if (left) {
             const bits = [];
             if (notConverted) bits.push(notConverted + ' not converted');
@@ -165,6 +209,8 @@
 
     const GROUP_NAME_MAX = 60;
     const GROUP_ID_MAX = 64;
+    // P6-9: as src/scenarios.js's LIMITS.NAME_MAX (the background checks it too).
+    const SCENARIO_NAME_MAX = 60;
 
     function mintGroupId() {
         return 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
@@ -306,11 +352,52 @@
         return next;
     }
 
-    /** What Export writes: today's format, or version 2 once any group exists. */
-    function exportPayload(rules, groups, exportedAt) {
+    /**
+     * What Export writes: today's format, or version 2 once any group exists.
+     * P6-9: saved scenarios ride along as an additive `scenarios` key, only
+     * when there are some; an older SpliceTap reads `rules` (and `groups`)
+     * and never looks at it. Their states name the exported rules' ids.
+     */
+    function exportPayload(rules, groups, exportedAt, scenarios) {
         const list = Array.isArray(groups) ? groups.map((g) => ({ id: g.id, name: g.name, enabled: g.enabled === true })) : [];
-        if (!list.length) return { exportedAt, rules };
-        return { version: 2, exportedAt, rules, groups: list };
+        const payload = list.length ? { version: 2, exportedAt, rules, groups: list } : { exportedAt, rules };
+        const saved = (Array.isArray(scenarios) ? scenarios : [])
+            .filter((s) => s && typeof s.name === 'string' && s.ruleStates && typeof s.ruleStates === 'object')
+            .map((s) => ({
+                id: s.id,
+                name: s.name,
+                ruleStates: { ...s.ruleStates },
+                groupStates: { ...(s.groupStates && typeof s.groupStates === 'object' ? s.groupStates : {}) },
+                created: s.created
+            }));
+        if (saved.length) payload.scenarios = saved;
+        return payload;
+    }
+
+    // ---- P6-10: the storage usage meter -----------------------------------
+
+    /** 512 B, 3.4 KB, 1.2 MB. */
+    function formatSize(bytes) {
+        const n = Math.max(0, Number(bytes) || 0);
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+        return (n / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+    }
+
+    /** The meter's line: "Storage: 1.2 MB used". */
+    function usageText(usage) {
+        return 'Storage: ' + formatSize(usage && usage.total) + ' used';
+    }
+
+    /** What it is made of, as [label, size] pairs: rules, rule history, other keys. */
+    function usageParts(usage) {
+        const u = usage || {};
+        return [
+            ['Rules', formatSize(u.rules)],
+            ['Rule history', formatSize(u.history)],
+            ['Other (settings, groups, scenarios, stats)', formatSize(u.other)]
+        ];
     }
 
     /** "Auth (3 rules)" style option text for the filter. */
@@ -340,7 +427,8 @@
         { id: 'requestly', label: 'Requestly' },
         { id: 'modheader', label: 'ModHeader' },
         { id: 'resourceoverride', label: 'Resource Override' },
-        { id: 'charles', label: 'Charles' }
+        { id: 'charles', label: 'Charles' },
+        { id: 'har', label: 'HAR' } // P6-6
     ];
 
     const normaliseKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -401,12 +489,16 @@
         return null;
     }
 
-    /** How many rules a file holds, for "Convert N <Tool> rules". */
-    function countImportable(entry, candidate) {
+    /**
+     * How many rules a file holds, for "Convert N <Tool> rules". P6-6:
+     * `options` are the converter's (the HAR importer counts the mocks it
+     * would make, which depends on them).
+     */
+    function countImportable(entry, candidate, options) {
         if (entry.id === 'requestly') return countRequestlyRules(candidate);
         try {
-            if (typeof entry.importer.count === 'function') return Number(entry.importer.count(candidate)) || 0;
-            const out = normalizeConversion(entry.importer.convert(candidate));
+            if (typeof entry.importer.count === 'function') return Number(entry.importer.count(candidate, options)) || 0;
+            const out = normalizeConversion(entry.importer.convert(candidate, options));
             return out.rules.length + out.skipped.length;
         } catch (error) {
             return 0;
@@ -502,10 +594,12 @@
     const api = {
         browserMajor, buildLabel, versionText, buildDiagnostics, bugReportUrl, ISSUES_URL,
         formatAgo, tabStatusText,
+        hitsLabel, tabFiredSummary, tabFiredAnnouncement, // P6-4
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,
         normalizeConversion, importSummary,
-        GROUP_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
+        formatSize, usageText, usageParts,
+        GROUP_NAME_MAX, SCENARIO_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
         sanitizeGroup, sanitizeGroups, planGroupImport, carryRuleGroup, exportPayload, plural,
         versionSummary, versionAge,
         availableImporters, looksNative, looksLikeXml, findImporter, countImportable

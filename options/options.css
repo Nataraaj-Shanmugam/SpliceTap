@@ -36,6 +36,9 @@
   --signal-text: #5fdcf0;
   --success: #22c55e;
   --danger: #ef4444;
+  /* P6-6: the import report's text tones, as the popup has them. */
+  --danger-text: #fca5a5;
+  --caution-text: #fbbf5a;
   --border: rgba(148, 163, 184, 0.12);
   --hairline: rgba(148, 163, 184, 0.09);
   --border-strong: rgba(148, 163, 184, 0.6);
@@ -70,6 +73,8 @@ body.theme-light {
   --signal-text: #03707f;
   --success: #15803d;
   --danger: #dc2626;
+  --danger-text: #b91c1c;
+  --caution-text: #92400e;
   --border: #e2e8f0;
   --hairline: #eef1f6;
   --border-strong: rgba(15, 23, 42, 0.5);
@@ -274,4 +279,294 @@ code {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+/* ── P6-6: import from a file ─────────────────────────────── */
+.import-card {
+  margin-top: 20px;
+}
+
+.file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.file-row input[type="file"] {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 100%;
+}
+
+.file-row input[type="file"]::file-selector-button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  margin-right: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.file-row input[type="file"]:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+/* The drop zone: a dashed target that is also a button (Enter or Space
+   opens the file dialog), so it is never a mouse-only control. */
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 22px 16px;
+  border: 2px dashed var(--border-strong);
+  border-radius: 10px;
+  color: var(--text-main);
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.drop-zone:hover,
+.drop-zone.is-over {
+  border-color: var(--accent-bright);
+  background: var(--bg-card-hover);
+}
+
+.drop-zone:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.drop-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--accent-text);
+}
+
+.drop-title {
+  font-weight: 600;
+}
+
+.drop-hint {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.file-info {
+  margin-top: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.file-info[hidden],
+.sub-warn[hidden],
+#importScenariosRow[hidden] {
+  display: none;
+}
+
+.sub-warn {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.sub-warn.is-danger {
+  color: var(--danger-text);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.check-row input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.import-actions {
+  margin-top: 16px;
+  margin-bottom: 14px;
+}
+
+/* The import flow switches its buttons between these two (src/import-flow.js). */
+.btn.is-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn.is-primary:hover { background: var(--accent-hover); }
+
+.btn.is-danger {
+  background: transparent;
+  color: var(--danger-text);
+  border-color: var(--danger);
+}
+
+.btn[hidden] {
+  display: none;
+}
+
+/* The report the flow leaves after an import: what was converted, skipped
+   (with the reason) and approximated, until dismissed. */
+.import-report {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--bg-chip);
+  border: 1px solid var(--border);
+}
+
+.import-report[hidden] {
+  display: none;
+}
+
+.import-report.is-error {
+  background: rgba(239, 68, 68, 0.10);
+  border-color: rgba(239, 68, 68, 0.5);
+}
+
+.import-report-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.import-report.is-error .import-report-title {
+  color: var(--danger-text);
+}
+
+.import-report-heading {
+  margin-top: 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.import-report-list,
+.import-report-names {
+  list-style: none;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.import-report-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ir-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ir-reason {
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+
+.ir-warn {
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+}
+
+.import-report-converted {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.import-report-converted summary {
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.import-report-converted summary:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.import-report .sub-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.import-report .mini-btn {
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.import-report .mini-btn:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .drop-zone,
+  .import-report,
+  .import-report .mini-btn {
+    border-color: CanvasText;
+  }
+
+  .drop-zone.is-over,
+  .drop-zone:hover {
+    border-color: Highlight;
+  }
+
+  .drop-icon {
+    color: CanvasText;
+  }
+}
+
+/* ── P6-10: the storage usage meter ─────────────────────────────── */
+.storage-total {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.storage-breakdown {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-muted);
 }

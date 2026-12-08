@@ -379,10 +379,16 @@
      * Patch and Delay act on fetch, XHR and EventSource only, so other rows
      * offer Block (which reaches every resource type) and "Why not matched?".
      * Mock and Patch also need a final status a mock can serve.
+     *
+     * P6-6: `options.anyResourceType` treats every request as one a mock can
+     * answer — the HAR importer's "every request type", for a HAR whose
+     * entries carry no `_resourceType` (one not saved by Chrome) or whose API
+     * calls Chrome filed as "other". The rule still acts only on fetch, XHR
+     * and EventSource calls to that URL.
      */
-    function actionsFor(entry) {
+    function actionsFor(entry, options) {
         const row = rowFromHarEntry(entry);
-        const page = row.resourceType === 'fetch-xhr';
+        const page = row.resourceType === 'fetch-xhr' || !!(options && options.anyResourceType);
         const servable = row.status === 304 || (row.status >= MOCK_STATUS_MIN && row.status <= MOCK_STATUS_MAX);
         return { mock: page && servable, patch: page && servable, block: true, delay: page };
     }
@@ -415,7 +421,7 @@
             lastModified: now,
             match
         });
-        const actions = actionsFor(entry);
+        const actions = actionsFor(entry, opts);
 
         if (mode === 'block') {
             // F1: a new block rule applies to all requests, as the editor's
@@ -435,7 +441,7 @@
         if (mode !== 'mock' && mode !== 'patch') return { ok: false, code: 'mode', reason: 'Unknown action' };
 
         if (!actions.mock) {
-            return row.resourceType === 'fetch-xhr'
+            return row.resourceType === 'fetch-xhr' || opts.anyResourceType
                 ? { ok: false, code: 'noStatus', reason: 'This request has no response status a mock can serve' }
                 : { ok: false, code: 'notPageCall', reason: 'Mocks answer fetch, XHR and EventSource requests only' };
         }
@@ -506,25 +512,42 @@
      * `/api/items/7` from a mock made for it in the same batch.
      *
      * Returns { rules, skipped: { notText, notPageCall, noStatus, tooLarge, unreadable }, duplicates }.
+     *
+     * P6-6, for the HAR importer (DevTools passes none of these):
+     *   options.anyResourceType  every request may become a mock (actionsFor)
+     *   options.max              at most this many rules; a request that would
+     *                            make one more is skipped as 'overLimit'
+     *   options.itemized         also return skippedItems: [{ index, code,
+     *                            reason }] (index into `items`) and overLimit
      */
     function planBulkMocks(items, options) {
         const opts = options || {};
         const list = Array.isArray(items) ? items : [];
         const byKey = new Map();
         const skipped = { notText: 0, notPageCall: 0, noStatus: 0, tooLarge: 0, unreadable: 0 };
+        const max = Number.isInteger(opts.max) && opts.max > 0 ? opts.max : Infinity;
+        const skippedItems = [];
+        let overLimit = 0;
         let duplicates = 0;
         let seq = 0;
-        for (const item of list) {
+        for (let index = 0; index < list.length; index++) {
+            const item = list[index];
             if (!item || !item.entry) continue;
-            const draft = ruleDraft(item.entry, 'mock', { body: item.body, now: opts.now });
+            const draft = ruleDraft(item.entry, 'mock', { body: item.body, now: opts.now, anyResourceType: !!opts.anyResourceType });
             if (!draft.ok) {
                 if (Object.prototype.hasOwnProperty.call(skipped, draft.code)) skipped[draft.code]++;
+                skippedItems.push({ index, code: draft.code, reason: draft.reason });
                 continue;
             }
             const m = draft.rule.match;
             const key = m.method + ' ' + m.url + ' ' + (m.graphql ? m.graphql.operationName : '');
             const started = rowFromHarEntry(item.entry).started;
             const previous = byKey.get(key);
+            if (!previous && byKey.size >= max) {
+                overLimit++;
+                skippedItems.push({ index, code: 'overLimit', reason: 'The import stops at ' + max + ' rules' });
+                continue;
+            }
             if (previous) {
                 duplicates++;
                 if (started < previous.started) continue; // keep the latest response
@@ -542,7 +565,7 @@
             if (opts.groupId) rule.groupId = opts.groupId;
             return rule;
         });
-        return { rules, skipped, duplicates };
+        return opts.itemized ? { rules, skipped, duplicates, skippedItems, overLimit } : { rules, skipped, duplicates };
     }
 
     /** "3 skipped: 2 with a body that is not text, 1 not a fetch or XHR call." ('' when none). */

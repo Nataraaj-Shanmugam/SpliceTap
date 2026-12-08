@@ -106,7 +106,16 @@ function createChromeMock(options = {}) {
 
     const session = createStorageArea(sessionData, calls, fail, 'session');
 
-    const badge = { text: null, color: null };
+    // P6-4: a call with a tabId sets that tab's own value (badge.tabs[id]),
+    // as Chrome does; without one, the global value.
+    const badge = { text: null, color: null, title: null, tabs: {} };
+    const setBadge = (field, details, value) => {
+        if (details && details.tabId !== undefined) {
+            badge.tabs[details.tabId] = { ...(badge.tabs[details.tabId] || {}), [field]: value };
+        } else {
+            badge[field] = value;
+        }
+    };
     const sentTabMessages = [];
     let tabs = options.tabs || [];
 
@@ -147,8 +156,9 @@ function createChromeMock(options = {}) {
         },
 
         action: {
-            async setBadgeText({ text }) { calls.setBadgeText++; badge.text = text; },
-            async setBadgeBackgroundColor({ color }) { badge.color = color; }
+            async setBadgeText(details) { calls.setBadgeText++; setBadge('text', details, details.text); },
+            async setBadgeBackgroundColor(details) { setBadge('color', details, details.color); },
+            async setTitle(details) { setBadge('title', details, details.title); }
         },
 
         contextMenus: {

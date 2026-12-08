@@ -155,7 +155,8 @@ not measurements.
    - `proxy`, `webRequest`, `scripting`, `tabs`, `browsingData`, `webNavigation`,
      `unlimitedStorage` and `<all_urls>`, plus `externally_connectable` for `*.browserstack.com`,
      `*.bsstag.com` and one other extension.
-   - SpliceTap asks for `storage`, `contextMenus`, `declarativeNetRequestWithHostAccess` and
+   - SpliceTap asks for `storage`, `unlimitedStorage` (since P6-10; it brings no install
+     warning), `contextMenus`, `declarativeNetRequestWithHostAccess` and
      `userScripts` (used only by code responses, which are off by default and need Chrome's
      "Allow User Scripts" switch), plus host access to all sites. `webRequest` is optional,
      requested at runtime only when the user turns on the network observer. It has no

@@ -54,9 +54,73 @@
             </div>
 
             <p class="note">
-                Your rule list, theme, chaos mode, import, export and stored data are in
-                the SpliceTap toolbar popup.
+                Your rule list, theme, chaos mode, export and stored data are in
+                the SpliceTap toolbar popup. Files are imported below.
             </p>
+        </section>
+
+        <!-- P6-6: import from a file. A popup closes when a file dialog opens,
+             so files are imported here, through the same flow (src/import-flow.js)
+             as the popup's paste: what the file holds is shown first, and
+             nothing changes until Import is pressed. -->
+        <section class="card import-card" id="import" aria-labelledby="importHeading">
+            <h2 id="importHeading">Import rules from a file</h2>
+            <p class="lead" id="importLead">
+                A SpliceTap export; an export from Requestly, ModHeader, Resource Override
+                or Charles; or a HAR file, whose fetch and XHR calls become mocks in a new
+                group that starts switched off.
+            </p>
+
+            <div class="file-row">
+                <label class="field-label" for="importFile">File to import</label>
+                <input type="file" id="importFile" accept=".json,.har,.xml,application/json,text/xml,application/xml" aria-describedby="importLead">
+            </div>
+
+            <div class="drop-zone" id="importDropZone" role="button" tabindex="0"
+                 aria-labelledby="importDropTitle importDropHint">
+                <svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
+                <span class="drop-title" id="importDropTitle">Drop a file here to import it</span>
+                <span class="drop-hint" id="importDropHint">or press Enter to choose one</span>
+            </div>
+
+            <!-- What the chosen file holds: its name, then what importing it does. -->
+            <p class="file-info" id="importFileInfo" hidden></p>
+            <p class="sub-warn import-offer" id="importOffer" hidden></p>
+
+            <label class="check-row">
+                <input type="checkbox" id="importMerge" checked>
+                <span>Keep existing rules</span>
+            </label>
+            <!-- P6-9: shown while the file is a SpliceTap export that has scenarios. -->
+            <label class="check-row" id="importScenariosRow" hidden>
+                <input type="checkbox" id="importScenarios" checked>
+                <span id="importScenariosLabel"></span>
+            </label>
+            <label class="check-row">
+                <input type="checkbox" id="importIncludeAll">
+                <span>HAR files: include every request type, not only fetch and XHR</span>
+            </label>
+            <p class="sub-warn is-danger" id="importReplaceWarn" hidden></p>
+
+            <div class="actions import-actions">
+                <button type="button" class="btn btn-secondary" id="importClearBtn">Clear</button>
+                <button type="button" class="btn is-primary" id="importConfirmBtn">Import</button>
+                <button type="button" class="btn is-primary" id="importConvertBtn" hidden>Convert</button>
+            </div>
+
+            <!-- The visible outcome of the last action; read out through #importLive. -->
+            <p class="status" id="importMessage"></p>
+            <div class="import-report" id="importReport" hidden></div>
+            <div class="visually-hidden" id="importLive" role="status" aria-live="polite" aria-atomic="true"></div>
+        </section>
+
+        <!-- P6-10: how much SpliceTap keeps on this device. With the
+             unlimitedStorage permission there is no 10 MB ceiling, so this is
+             a reading and what it is made of, not a countdown. -->
+        <section class="card storage-card" id="storage" aria-labelledby="storageHeading">
+            <h2 id="storageHeading">Stored data</h2>
+            <p class="storage-total" id="storageUsage">Storage: calculating…</p>
+            <ul class="storage-breakdown" id="storageBreakdown" aria-labelledby="storageUsage"></ul>
         </section>
     </main>
 
@@ -65,6 +129,19 @@
     <script src="../src/templates.js"></script>
     <script src="../src/rule-schema.js"></script>
     <script src="../src/rule-editor.js"></script>
+    <!-- P6-6: the importers and the shared import flow. The HAR importer makes
+         its mocks with the DevTools panel's helpers, which use the log's URL
+         redaction and the interceptor's MIME helpers. -->
+    <script src="../src/redact.js"></script>
+    <script src="../src/patch.js"></script>
+    <script src="../devtools/panel-helpers.js"></script>
+    <script src="../src/importers/requestly.js"></script>
+    <script src="../src/importers/modheader.js"></script>
+    <script src="../src/importers/resource-override.js"></script>
+    <script src="../src/importers/charles.js"></script>
+    <script src="../src/importers/har.js"></script>
+    <script src="../popup/popup-helpers.js"></script>
+    <script src="../src/import-flow.js"></script>
     <script src="options.js"></script>
 </body>
 

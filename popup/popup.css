@@ -231,6 +231,116 @@ body::before {
   display: none;
 }
 
+/* P6-4: the line as a disclosure button for the "rules that fired" list. It
+   reads as the line it replaces: same type, no button chrome. */
+.tab-status-toggle {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tab-status-toggle:hover {
+  color: var(--text-main);
+}
+
+.tab-status-toggle:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+
+.tab-status-chevron {
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+  margin-top: 1px;
+  transition: transform 0.15s var(--ease, ease);
+}
+
+.tab-status-toggle[aria-expanded="true"] .tab-status-chevron {
+  transform: rotate(90deg);
+}
+
+.tab-fired {
+  flex-shrink: 0;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 6px 16px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.tab-fired[hidden] {
+  display: none;
+}
+
+.tab-fired-title {
+  margin: 0 0 2px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.tab-fired-summary {
+  margin: 0 0 4px;
+  font-size: 0.65625rem;
+  color: var(--text-muted);
+}
+
+.tab-fired-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tab-fired-list[hidden] {
+  display: none;
+}
+
+.tab-fired-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--hairline);
+  font-size: 0.6875rem;
+}
+
+.tf-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.tf-hits {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  color: var(--text-muted);
+}
+
+.tf-url {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  color: var(--text-muted);
+}
+
 /* Master on/off pill */
 .status-badge {
   display: inline-flex;
@@ -2198,6 +2308,70 @@ body.theme-light .group-off-chip {
   white-space: nowrap;
 }
 
+/* ── P6-9: the scenario bar (the group bar's layout, above it) ─────── */
+.scenario-bar {
+  padding-bottom: 6px;
+}
+
+.scenario-head {
+  flex-wrap: nowrap;
+}
+
+.scenario-label {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.scenario-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.71875rem;
+}
+
+.scenario-select:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+
+.scenario-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* Apply is disabled while the list shows what is already in force. */
+.mini-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* P6-10: the usage meter's breakdown, under "Storage: … used". */
+.storage-breakdown {
+  margin-top: 2px;
+}
+
+.storage-breakdown:empty {
+  display: none;
+}
+
+/* .check-row sets display, which would otherwise win over [hidden]. The
+   extra space keeps both checkboxes' targets 24px apart (WCAG 2.5.8). */
+#importScenariosRow {
+  margin-top: 14px;
+}
+
+#importScenariosRow[hidden] {
+  display: none;
+}
+
 /* 400% zoom: the bar and panels stack instead of crowding one line. */
 @media (max-width: 300px) {
   .group-bar {
@@ -2207,6 +2381,10 @@ body.theme-light .group-off-chip {
 
   .group-filter select {
     max-width: 100px;
+  }
+
+  .scenario-head {
+    flex-wrap: wrap;
   }
 
   .group-chip-name {
@@ -2320,8 +2498,15 @@ body.theme-light .group-off-chip {
   .rule-panel,
   .group-filter select,
   .rule-panel-select,
-  .group-form input[type="text"] {
+  .group-form input[type="text"],
+  .scenario-select {
     border-color: CanvasText;
+  }
+
+  /* P6-9: a disabled Apply reads as disabled without relying on opacity. */
+  .mini-btn:disabled {
+    color: GrayText;
+    border-color: GrayText;
   }
 
   /* REL-8: the support buttons keep an edge and a visible focus ring. */
@@ -2336,7 +2521,8 @@ body.theme-light .group-off-chip {
   .group-filter select:focus-visible,
   .rule-panel-select:focus-visible,
   .group-form input[type="text"]:focus-visible,
-  .group-chip-btn:focus-visible {
+  .group-chip-btn:focus-visible,
+  .scenario-select:focus-visible {
     outline-color: Highlight;
   }
 
