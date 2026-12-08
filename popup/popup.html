@@ -213,9 +213,10 @@
           <button type="button" class="mini-btn" id="exportRulesBtn">Export</button>
         </div>
 
-        <!-- Import is paste-based, not a file picker: opening an OS file dialog
-             blurs the popup, which closes it and destroys the document before
-             the input's change event can ever fire. -->
+        <!-- Import here is paste-based, not a file picker: opening an OS file
+             dialog blurs the popup, which closes it and destroys the document
+             before the input's change event can ever fire. Files are imported
+             on the options page (the "Import from a file" row below). -->
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Import rules</div>
@@ -243,6 +244,16 @@
         <!-- PER-62: what the last import skipped, and why. A 3-second toast
              named nothing; this stays until dismissed or the next import. -->
         <div class="import-report" id="importReport" hidden></div>
+
+        <!-- P6-6: a file (or a HAR) is chosen or dropped on the options page,
+             a full tab that a file dialog cannot close. Same import flow. -->
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="importFileTitle">Import from a file</span>
+            <p class="set-desc" id="importFileDesc">Choose or drop a file, or a HAR to turn its fetch and XHR calls into mocks, in a new tab</p>
+          </div>
+          <a class="mini-btn" id="importFileLink" href="../options/options.html#import" target="_blank" rel="noopener" aria-describedby="importFileDesc">Choose a file&hellip;</a>
+        </div>
       </section>
 
       <section class="set-group" aria-labelledby="setStorage">
@@ -473,6 +484,8 @@
   <script src="../src/importers/resource-override.js"></script>
   <script src="../src/importers/charles.js"></script>
   <script src="popup-helpers.js"></script>
+  <!-- P6-6: the import flow, shared with the options page's file import. -->
+  <script src="../src/import-flow.js"></script>
   <script src="popup.js"></script>
   <script src="popup-host.js"></script>
 </body>

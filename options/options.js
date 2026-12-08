@@ -87,6 +87,212 @@ async function takePrefill() {
     }
 }
 
+// ---- P6-6: import from a file ---------------------------------------------
+//
+// A file chosen with the input or dropped on the drop zone is read as text and
+// handed to the import flow the popup uses for a paste (src/import-flow.js):
+// the same converters, the same "what this holds" step before anything is
+// written, the same replace confirmation and the same report. The popup's
+// Data tab links here (#import), because a file dialog closes a popup.
+
+// Far beyond any rule export; a HAR saved with content can be large, but a
+// file this size would stall the page while it is parsed.
+const IMPORT_FILE_MAX = 100 * 1024 * 1024;
+
+const importState = { name: '', text: '', size: 0 };
+let importRules = [];
+let importGroups = [];
+
+const importEl = (id) => document.getElementById(id);
+
+/** Read out a message through the hidden live region; errors assertively. */
+function importAnnounce(message, type = 'info') {
+    const region = importEl('importLive');
+    if (!region) return;
+    const assertive = type === 'error';
+    region.setAttribute('role', assertive ? 'alert' : 'status');
+    region.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+    // An identical message is not a change, so it would not be read again.
+    region.textContent = '';
+    setTimeout(() => { region.textContent = message; }, 30);
+}
+
+function importSay(message, kind) {
+    const el = importEl('importMessage');
+    if (el) {
+        el.textContent = message;
+        el.dataset.kind = kind;
+    }
+    importAnnounce(message, kind === 'error' ? 'error' : 'info');
+}
+
+function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const importFlow = window.SpliceTapImportFlow.create({
+    helpers: window.SpliceTapPopupHelpers,
+    sendMessage: (message) => chrome.runtime.sendMessage(message),
+    announce: importAnnounce,
+    showError: (message) => importSay(message, 'error'),
+    showNotification: (message) => importSay(message, 'success'),
+    snapshot: () => ({ rules: importRules, groups: importGroups }),
+    readSource: () => importState.text,
+    clearSource: () => clearImportFile({ quiet: true }),
+    converterOptions: () => ({
+        includeAll: !!(importEl('importIncludeAll') && importEl('importIncludeAll').checked),
+        fileName: importState.name
+    }),
+    messages: { empty: 'Choose a file to import first' },
+    ids: { trigger: 'importFile' },
+    onImported: ({ rules, groups }) => {
+        importRules = Array.isArray(rules) ? rules : importRules;
+        if (Array.isArray(groups)) importGroups = groups;
+    }
+});
+
+/** Forget the chosen file (after an import, or on Clear). */
+function clearImportFile({ quiet = false } = {}) {
+    importState.name = '';
+    importState.text = '';
+    importState.size = 0;
+    const input = importEl('importFile');
+    if (input) input.value = '';
+    const info = importEl('importFileInfo');
+    if (info) {
+        info.hidden = true;
+        info.textContent = '';
+    }
+    if (!quiet) {
+        importFlow.refreshImportOffer({ announce: false });
+        importFlow.updateImportMode();
+        const message = importEl('importMessage');
+        if (message) message.textContent = '';
+    }
+}
+
+/** Load a File: say what it holds and what importing it would do. Nothing is written. */
+async function loadImportFile(file) {
+    if (!file) return;
+    if (file.size > IMPORT_FILE_MAX) {
+        clearImportFile();
+        importSay(`"${file.name}" is ${formatFileSize(file.size)}; files over ${formatFileSize(IMPORT_FILE_MAX)} cannot be imported.`, 'error');
+        return;
+    }
+    let text;
+    try {
+        text = await file.text();
+    } catch (error) {
+        clearImportFile();
+        importSay(`"${file.name}" could not be read.`, 'error');
+        return;
+    }
+    importState.name = file.name;
+    importState.text = text;
+    importState.size = file.size;
+    const message = importEl('importMessage');
+    if (message) message.textContent = '';
+    // The rule list as it is now, for the replace confirmation's count.
+    try {
+        const state = await chrome.runtime.sendMessage({ type: 'getRules' });
+        if (state && state.success) {
+            importRules = Array.isArray(state.rules) ? state.rules : [];
+            importGroups = Array.isArray(state.groups) ? state.groups : [];
+        }
+    } catch (error) {
+        // The import itself fetches them again before writing.
+    }
+    showImportPreview({ announce: true });
+}
+
+/** "rules.json (4.2 KB): a SpliceTap export with 12 rules." and the offer to convert, if any. */
+function showImportPreview({ announce = false } = {}) {
+    const info = importEl('importFileInfo');
+    if (!importState.name) return;
+    const what = importFlow.describeSource();
+    importFlow.updateImportMode();
+    const line = `${importState.name} (${formatFileSize(importState.size)})${what ? ': ' + what : ''}`;
+    if (info) {
+        info.hidden = false;
+        // When a converter takes the file, #importOffer says what it does.
+        info.textContent = importFlow.importOffer ? `${importState.name} (${formatFileSize(importState.size)})` : line;
+    }
+    if (announce) {
+        const action = importFlow.importOffer
+            ? (importFlow.importOffer.actionLabel || window.SpliceTapPopupHelpers.convertLabel(importFlow.importOffer.count, importFlow.importOffer.label))
+            : 'Import';
+        importAnnounce(`${line} Use "${action}" to import.`);
+    }
+}
+
+function setupImport() {
+    const input = importEl('importFile');
+    const zone = importEl('importDropZone');
+    if (!input || !zone) return;
+
+    input.addEventListener('change', () => loadImportFile(input.files && input.files[0]));
+
+    // The drop zone is a button too: Enter or Space (or a click) opens the
+    // same file dialog, so it is not a mouse-only control.
+    zone.addEventListener('click', () => input.click());
+    zone.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            input.click();
+        }
+    });
+    const hasFiles = (event) => !!(event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files'));
+    zone.addEventListener('dragenter', (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        zone.classList.add('is-over');
+    });
+    zone.addEventListener('dragover', (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        zone.classList.add('is-over');
+    });
+    zone.addEventListener('dragleave', (event) => {
+        if (!zone.contains(event.relatedTarget)) zone.classList.remove('is-over');
+    });
+    zone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        zone.classList.remove('is-over');
+        const files = event.dataTransfer && event.dataTransfer.files;
+        if (!files || !files.length) return;
+        if (files.length > 1) importSay(`${files.length} files were dropped; only "${files[0].name}" is read. Import the others one at a time.`, 'info');
+        loadImportFile(files[0]);
+    });
+    // A file dropped beside the zone would otherwise replace this page with it.
+    for (const type of ['dragover', 'drop']) {
+        window.addEventListener(type, (event) => {
+            if (!zone.contains(event.target) && event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) {
+                event.preventDefault();
+                if (type === 'dragover') event.dataTransfer.dropEffect = 'none';
+            }
+        });
+    }
+
+    importEl('importConfirmBtn').addEventListener('click', () => importFlow.confirmImport());
+    importEl('importConvertBtn').addEventListener('click', () => importFlow.convertImport());
+    importEl('importMerge').addEventListener('change', () => importFlow.updateImportMode());
+    // The HAR option changes what the file makes, so the preview is redone.
+    importEl('importIncludeAll').addEventListener('change', () => {
+        importFlow.disarmReplace();
+        showImportPreview({ announce: !!importFlow.importOffer });
+    });
+    importEl('importClearBtn').addEventListener('click', () => {
+        clearImportFile();
+        input.focus();
+    });
+    importFlow.updateImportMode();
+}
+
+setupImport();
+
 async function init() {
     const manifest = chrome.runtime.getManifest();
     document.getElementById('version').textContent = `v${manifest.version}`;
@@ -101,6 +307,11 @@ async function init() {
     try {
         state = await chrome.runtime.sendMessage({ type: 'getRules' });
         applyTheme(state && state.settings);
+        if (state && state.success) {
+            importRules = Array.isArray(state.rules) ? state.rules : [];
+            importGroups = Array.isArray(state.groups) ? state.groups : [];
+            importFlow.updateImportMode();
+        }
     } catch (error) {
         setStatus('SpliceTap could not be reached. Reload this tab to try again.', 'error');
         return;
@@ -121,6 +332,9 @@ async function init() {
         }
     } else if (params.get('action') === 'new') {
         editor.open({});
+    } else if (window.location.hash === '#import') {
+        // The popup's "Import from a file" lands here: start at the file input.
+        importEl('importFile').focus();
     }
 }
 

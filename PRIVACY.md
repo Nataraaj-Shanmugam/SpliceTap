@@ -115,13 +115,19 @@ device.
 Export (popup → Data → Export) writes a JSON file of your rules (and groups, if you have any) to your own downloads folder. It contains your rules' bodies, headers
 and any code responses in clear text.
 
-Import (popup → Data → Import) takes JSON you paste into the extension. There
-is no file picker: a Chrome popup closes as soon as an operating-system dialog
-takes focus, which would discard the import mid-flow.
+Import (popup → Data → Import) takes JSON you paste into the extension. The
+popup has no file picker, because a Chrome popup closes as soon as an
+operating-system dialog takes focus; **Import from a file** opens the options
+page, where you choose or drop a file. The file is read by the page itself and
+never leaves your device.
 
 Import can also convert rule exports from Requestly, ModHeader, Charles and
-Resource Override that you paste in. Both operations are entirely local. Pasted JSON is validated and applied on
-your own device, and neither export nor import uploads anything anywhere.
+Resource Override, and turn a HAR file into mocks. A HAR can hold cookies and
+authorization headers: SpliceTap copies only each response's status,
+`Content-Type` and body into a rule, never a request or response header
+otherwise, and redacts tokens in the URLs it keeps. Both operations are
+entirely local. Imported data is validated and applied on your own device, and
+neither export nor import uploads anything anywhere.
 
 **Export HAR** (DevTools → SpliceTap panel) writes the interception log to a
 `.har` file in your downloads folder, adding the response body from Capture

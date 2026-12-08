@@ -61,6 +61,23 @@ All notable changes to SpliceTap are recorded here. The format follows
   fired on this tab** (name, hit count, last URL redacted), announced when it
   opens, served by a new background message, `getTabHits` (extension pages
   only).
+- Import from a file, and HAR files as mocks (P6-6): the options page has an
+  **Import rules from a file** section — a file input and a labelled drop zone
+  that is also a keyboard button — reached from the popup's Data tab
+  (**Choose a file…**; the popup itself has no file input, since a file dialog
+  closes it). It takes SpliceTap exports, every format the existing importers
+  detect, and HAR. The popup's import code moved into a shared module,
+  `src/import-flow.js`, so a file and a paste get the same preview,
+  replace confirmation and report. The new HAR importer
+  (`src/importers/har.js`) makes one mock per method and URL from fetch and XHR
+  calls (optionally every type), the last response winning, copying only
+  status, `Content-Type` and body (base64 text decoded), never credentials,
+  with URLs redacted; bodies over 1 MiB, non-text or missing bodies and
+  unservable statuses are skipped with the reason, and it stops at 500 mocks.
+  The mocks go into a new group named after the file, switched off, added with
+  `addRules` in one write. The DevTools helpers' `planBulkMocks` gained three
+  options the importer uses (`anyResourceType`, `max`, `itemized`); DevTools'
+  own results are unchanged.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

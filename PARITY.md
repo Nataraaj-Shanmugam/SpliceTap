@@ -64,8 +64,6 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 
 - **Full User-Agent.** A User-Agent rule changes the header only, through a
   headers rule; `navigator.userAgent` and `Sec-CH-UA*` are untouched (P6-8).
-- **Import from a file.** Import is paste-only, with no file picker, drag and
-  drop, or HAR (P6-6).
 - **Host and Path operators.** A rule has one URL pattern; there are no
   separate Host, Path or Equals fields, and regex always ignores case (P6-5).
 - **Replace String.** Only through a regex redirect (P6-7).
@@ -116,11 +114,11 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 | Rule groups | ✅ | Named groups switched on and off as a unit, with a filter and "Move to group"; imported from Requestly. Precedence still follows the full list order. |
 | "Test" a rule | ✅ | The editor's **Try a URL** box checks a URL (and optionally method, page and body) against the rule, condition by condition, says whether Chrome's network layer would handle it, and warns when an earlier rule takes precedence. Rows show "Shadowed by …" chips and live hit counts. From a real request, the DevTools panel's **Why not matched?** names the rule that handled it, or the three closest rules that are switched on, each with the condition it fails (URL, method, header, GraphQL, payload, page domain, resource type, call filter, or "applied by Chrome" for network-layer rules). Requestly instead opens a page and reports whether the rule applied. |
 | Templates | ✅ | Eleven (Modify request body and three User-Agent presets added), each verified for its stated purpose. Two were broken (see bugs); the persona review found two more gaps — Redirect to localhost on absolute URLs, CORS Unblock on PUT/DELETE — now fixed (PER-9, PER-24). |
-| Export / import own rules | ✅ | Including v1 files and replace-vs-merge. |
+| Export / import own rules | ✅ | Including v1 files and replace-vs-merge. Paste into the popup, or choose or drop a file on the options page (P6-6); both go through the same preview, confirmation and report. |
 | Import from Requestly / ModHeader / Charles / Resource Override | ✅ | All four convert on import (Charles: Rewrite, Map Remote, Block List), each with a report of skipped and approximated rules. |
 | Execution visibility | ✅ | DevTools panel log (redacted) of every mock, block, delay, redirect and request-body rule — with the final status for delays and redirects — plus chaos failures and skipped patches; per-rule hit counts; a "Not applied" marker for rules Chrome refused. Header, query-param and all-request rules appear too once you switch on the opt-in network observer (optional `webRequest` permission), marked "Seen on the network" — like Requestly, SpliceTap infers these by matching the request itself, because Chrome does not report which network rule fired. |
 | Rule from a request seen in DevTools | ✅ | The DevTools panel's **All requests** view lists every request the inspected tab finished (from DevTools' own network API, no extra permission). Any row becomes a Mock (status, `Content-Type` and body), Patch (JSON objects), Block or Delay rule, opened pre-filled in the editor over the page. Credential headers are never copied and the URL is redacted. **Mock selected** turns many rows into one mock per method and URL, in a new group created switched off. The group and its mocks are added in one write that leaves existing rules untouched. |
-| Session recording / HAR | ◑ | **HAR export** of the interception log from the DevTools panel, with response bodies from Capture where one matches. The All requests view lists the tab's real traffic while DevTools is open. No session recording. |
+| Session recording / HAR | ◑ | **HAR export** of the interception log from the DevTools panel, with response bodies from Capture where one matches. **HAR import** (options page) turns a HAR's fetch and XHR calls into mocks — one per method and URL, the last response winning, credentials never copied, URLs redacted, at most 500 — in a new group named after the file, switched off. The All requests view lists the tab's real traffic while DevTools is open. No session recording. |
 | Team sync, sharing, workspaces | ✗ | Not planned: SpliceTap stores nothing off-device. |
 | API client, hosted mock server, file server | ✗ | Separate products; out of scope. |
 | Browsers | ◑ | Chrome 120+, tested. Requestly lists Chrome, Firefox, Edge, Brave, Arc, Vivaldi and Opera. |

@@ -148,7 +148,16 @@
         })).filter((item) => item.message);
         // B3-GROUPS: Requestly groups come back as SpliceTap groups.
         const groups = (Array.isArray(out.groups) ? out.groups : []).filter((g) => g && typeof g === 'object' && !Array.isArray(g));
-        return { rules, skipped, warnings, groups };
+        const normalized = { rules, skipped, warnings, groups };
+        // P6-6 (the HAR importer): every rule belongs to the one group it made,
+        // which is to be created new; and the report counts what the input
+        // held (requests) rather than rules.
+        if (out.newGroup === true && groups.length === 1) normalized.newGroup = true;
+        const count = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+        if (count(out.total)) normalized.total = out.total;
+        if (count(out.converted)) normalized.converted = out.converted;
+        if (typeof out.unit === 'string' && /^[a-z]{1,20}$/.test(out.unit)) normalized.unit = out.unit;
+        return normalized;
     }
 
     /**
@@ -156,7 +165,8 @@
      *   { added, replaced, notConverted, duplicates, invalid, total?, converted? }
      * With `total` it speaks of a conversion ("Converted 6 of 8 Requestly
      * rules, ..."; `converted` defaults to total - notConverted); without, it
-     * is the plain import wording the popup always had.
+     * is the plain import wording the popup always had. P6-6: `unit` names
+     * what was counted when it is not rules ("of 120 HAR requests").
      */
     function importSummary(parts) {
         const added = Number(parts.added) || 0;
@@ -172,7 +182,8 @@
             const converted = parts.converted !== undefined
                 ? Number(parts.converted) || 0
                 : Math.max(total - notConverted, 0);
-            summary = 'Converted ' + converted + ' of ' + total + ' ' + (parts.tool || 'Requestly') + ' rule' + (total === 1 ? '' : 's')
+            const unit = typeof parts.unit === 'string' && parts.unit ? parts.unit : 'rule';
+            summary = 'Converted ' + converted + ' of ' + total + ' ' + (parts.tool || 'Requestly') + ' ' + unit + (total === 1 ? '' : 's')
                 + ', imported ' + added;
         } else {
             summary = 'Imported ' + added + ' rule' + (added === 1 ? '' : 's');
@@ -370,7 +381,8 @@
         { id: 'requestly', label: 'Requestly' },
         { id: 'modheader', label: 'ModHeader' },
         { id: 'resourceoverride', label: 'Resource Override' },
-        { id: 'charles', label: 'Charles' }
+        { id: 'charles', label: 'Charles' },
+        { id: 'har', label: 'HAR' } // P6-6
     ];
 
     const normaliseKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -431,12 +443,16 @@
         return null;
     }
 
-    /** How many rules a file holds, for "Convert N <Tool> rules". */
-    function countImportable(entry, candidate) {
+    /**
+     * How many rules a file holds, for "Convert N <Tool> rules". P6-6:
+     * `options` are the converter's (the HAR importer counts the mocks it
+     * would make, which depends on them).
+     */
+    function countImportable(entry, candidate, options) {
         if (entry.id === 'requestly') return countRequestlyRules(candidate);
         try {
-            if (typeof entry.importer.count === 'function') return Number(entry.importer.count(candidate)) || 0;
-            const out = normalizeConversion(entry.importer.convert(candidate));
+            if (typeof entry.importer.count === 'function') return Number(entry.importer.count(candidate, options)) || 0;
+            const out = normalizeConversion(entry.importer.convert(candidate, options));
             return out.rules.length + out.skipped.length;
         } catch (error) {
             return 0;
