@@ -101,6 +101,45 @@
         </div>
       </div>
 
+      <!-- P6-9: scenarios — a saved set of which rules and groups are on,
+           applied in one step. Choosing one only selects it; Apply switches
+           the rules (arrowing through the list must not apply each in turn,
+           and lose the switches set by hand). "Custom" is the switches as set
+           by hand. Built by popup.js; hidden until there is something to save. -->
+      <section class="group-bar scenario-bar" id="scenarioBar" aria-labelledby="scenarioBarTitle" hidden>
+        <h2 class="visually-hidden" id="scenarioBarTitle">Scenarios</h2>
+        <div class="group-bar-head scenario-head">
+          <label class="group-bar-title scenario-label" for="scenarioSelect">Scenario</label>
+          <select id="scenarioSelect" class="scenario-select"></select>
+          <button type="button" class="mini-btn is-primary" id="scenarioApplyBtn" disabled>Apply</button>
+        </div>
+        <div class="scenario-actions">
+          <button type="button" class="mini-btn" id="scenarioSaveBtn" aria-expanded="false" aria-controls="scenarioForm">Save current as scenario…</button>
+          <button type="button" class="mini-btn" id="scenarioRenameBtn" aria-expanded="false" aria-controls="scenarioForm" hidden>Rename</button>
+          <button type="button" class="mini-btn is-danger" id="scenarioDeleteBtn" aria-expanded="false" aria-controls="scenarioDeletePanel" hidden>Delete</button>
+        </div>
+
+        <form class="sub-panel group-form" id="scenarioForm" aria-labelledby="scenarioFormTitle" novalidate hidden>
+          <p class="group-form-title" id="scenarioFormTitle">Save current as scenario</p>
+          <p class="group-help" id="scenarioFormHelp">Saves which rules and groups are on now. Rules added later keep their own switch when it is applied.</p>
+          <label class="group-form-label" for="scenarioNameInput">Scenario name</label>
+          <input type="text" id="scenarioNameInput" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="scenarioFormHelp scenarioNameError">
+          <p class="sub-warn is-danger" id="scenarioNameError" hidden></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="scenarioFormCancel">Cancel</button>
+            <button type="submit" class="mini-btn is-primary" id="scenarioFormSave">Save scenario</button>
+          </div>
+        </form>
+
+        <div class="sub-panel group-delete" id="scenarioDeletePanel" role="group" aria-labelledby="scenarioDeleteTitle" hidden>
+          <p class="sub-warn" id="scenarioDeleteTitle"></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="scenarioDeleteCancel">Cancel</button>
+            <button type="button" class="mini-btn is-danger" id="scenarioDeleteConfirm">Delete scenario</button>
+          </div>
+        </div>
+      </section>
+
       <!-- B3-GROUPS: one chip per group (on/off switch, rule count, rename,
            delete), a "New group" button and a filter. Built by popup.js. -->
       <section class="group-bar" id="groupBar" aria-labelledby="groupBarTitle">
@@ -232,6 +271,11 @@
           <label class="check-row">
             <input type="checkbox" id="importMerge" checked>
             <span>Keep existing rules</span>
+          </label>
+          <!-- P6-9: shown while the JSON is a SpliceTap export that has scenarios. -->
+          <label class="check-row" id="importScenariosRow" hidden>
+            <input type="checkbox" id="importScenarios" checked>
+            <span id="importScenariosLabel"></span>
           </label>
           <p class="sub-warn is-danger" id="importReplaceWarn" hidden></p>
           <div class="sub-actions">

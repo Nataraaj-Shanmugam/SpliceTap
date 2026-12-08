@@ -192,6 +192,9 @@
         // B3-GROUPS: groups that came with the file.
         const groupsAdded = Number(parts.groupsAdded) || 0;
         if (groupsAdded) summary += ', added ' + groupsAdded + ' group' + (groupsAdded === 1 ? '' : 's');
+        // P6-9: scenarios that came with the export.
+        const scenariosAdded = Number(parts.scenariosAdded) || 0;
+        if (scenariosAdded) summary += ', added ' + scenariosAdded + ' scenario' + (scenariosAdded === 1 ? '' : 's');
         if (left) {
             const bits = [];
             if (notConverted) bits.push(notConverted + ' not converted');
@@ -206,6 +209,8 @@
 
     const GROUP_NAME_MAX = 60;
     const GROUP_ID_MAX = 64;
+    // P6-9: as src/scenarios.js's LIMITS.NAME_MAX (the background checks it too).
+    const SCENARIO_NAME_MAX = 60;
 
     function mintGroupId() {
         return 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
@@ -347,11 +352,26 @@
         return next;
     }
 
-    /** What Export writes: today's format, or version 2 once any group exists. */
-    function exportPayload(rules, groups, exportedAt) {
+    /**
+     * What Export writes: today's format, or version 2 once any group exists.
+     * P6-9: saved scenarios ride along as an additive `scenarios` key, only
+     * when there are some; an older SpliceTap reads `rules` (and `groups`)
+     * and never looks at it. Their states name the exported rules' ids.
+     */
+    function exportPayload(rules, groups, exportedAt, scenarios) {
         const list = Array.isArray(groups) ? groups.map((g) => ({ id: g.id, name: g.name, enabled: g.enabled === true })) : [];
-        if (!list.length) return { exportedAt, rules };
-        return { version: 2, exportedAt, rules, groups: list };
+        const payload = list.length ? { version: 2, exportedAt, rules, groups: list } : { exportedAt, rules };
+        const saved = (Array.isArray(scenarios) ? scenarios : [])
+            .filter((s) => s && typeof s.name === 'string' && s.ruleStates && typeof s.ruleStates === 'object')
+            .map((s) => ({
+                id: s.id,
+                name: s.name,
+                ruleStates: { ...s.ruleStates },
+                groupStates: { ...(s.groupStates && typeof s.groupStates === 'object' ? s.groupStates : {}) },
+                created: s.created
+            }));
+        if (saved.length) payload.scenarios = saved;
+        return payload;
     }
 
     /** "Auth (3 rules)" style option text for the filter. */
@@ -552,7 +572,7 @@
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,
         normalizeConversion, importSummary,
-        GROUP_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
+        GROUP_NAME_MAX, SCENARIO_NAME_MAX, groupOf, isEffective, isGroupOff, groupCounts, filterByGroup,
         sanitizeGroup, sanitizeGroups, planGroupImport, carryRuleGroup, exportPayload, plural,
         versionSummary, versionAge,
         availableImporters, looksNative, looksLikeXml, findImporter, countImportable

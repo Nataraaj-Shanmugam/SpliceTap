@@ -17,6 +17,9 @@ remote server:
   how many times each rule has matched, and the internal DNR
   rule id used to register `headers`/`queryparams` rules with
   `chrome.declarativeNetRequest`.
+- **Groups and scenarios** (`chrome.storage.local`) — the names of your
+  rule groups and scenarios, and which rules and groups each scenario
+  switches on or off.
 - **Settings** (`chrome.storage.local`) — theme, debug mode, chaos mode
   configuration, keyboard shortcut preferences, and the two opt-in switches:
   "Allow code responses" and "Show header, query-param and all-request rules
@@ -112,7 +115,7 @@ device.
 
 ## Rule import and export
 
-Export (popup → Data → Export) writes a JSON file of your rules (and groups, if you have any) to your own downloads folder. It contains your rules' bodies, headers
+Export (popup → Data → Export) writes a JSON file of your rules (and groups and scenarios, if you have any) to your own downloads folder. It contains your rules' bodies, headers
 and any code responses in clear text.
 
 Import (popup → Data → Import) takes JSON you paste into the extension. The
@@ -142,7 +145,7 @@ All SpliceTap data lives on your device, so you control it completely:
 - Clear the interception log with **Clear** in the SpliceTap DevTools panel,
   and captured responses from the popup's **Data** tab.
 - Use **Reset** in the popup's **Data** tab to delete everything at once:
-  rules, groups, settings, stats, the interception log, captured responses,
+  rules, groups, scenarios, settings, stats, the interception log, captured responses,
   editor drafts, rule edit history and the theme cache. Reset also switches
   Capture off.
 - Uninstalling the extension removes everything Chrome has stored for it.

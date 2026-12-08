@@ -16,6 +16,7 @@ import '../src/templates.js'; // status reason phrases, read by storage.normaliz
 import '../src/matcher.js';
 import '../src/rule-schema.js';
 import '../src/redact.js';
+import '../src/scenarios.js'; // P6-9
 import './dnr.js';
 import { syncCodeResponses } from './code-responses.js'; // SWS-4
 
@@ -24,6 +25,7 @@ const { generateId } = globalThis.SpliceTapCommon;
 const RuleSchema = globalThis.SpliceTapRuleSchema;
 const { matchUrl } = globalThis.SpliceTapMatcher;
 const { redactUrl } = globalThis.SpliceTapRedact;
+const Scenarios = globalThis.SpliceTapScenarios; // P6-9
 
 // F2: the network observer (optional webRequest permission). Each listener
 // has its own precomputed candidate list; see _refreshNetworkObserver.
@@ -125,6 +127,10 @@ class SpliceTapBackground {
         this.isActive = true;
         this.rules = [];
         this.groups = []; // B3-GROUPS
+        // P6-9: [{ id, name, ruleStates, groupStates, created }] and the id of
+        // the one last applied (null: "Custom", the switches as the user set them).
+        this.scenarios = [];
+        this.activeScenario = null;
         this.stats = {
             intercepted: 0,
             lastReset: new Date().toISOString()
@@ -414,7 +420,14 @@ class SpliceTapBackground {
      * which does not have the bump yet — so the increment was lost permanently
      * once the trailing flush wrote the replaced array back.
      */
-    async reloadRulesPreservingHits() {
+    /**
+     * Re-read the rules and groups after a write. P6-9: when a rule or group
+     * that was there before has switched on or off, and the write was not a
+     * scenario being applied (`scenarioApplied`), it was switched by hand —
+     * a toggle, toggle-all, an editor save, an import over it — so no
+     * scenario is active any more. Rules added or deleted are not a switch.
+     */
+    async reloadRulesPreservingHits({ scenarioApplied = false } = {}) {
         const pending = new Map();
         if (this._rulesDirty) {
             for (const r of this.rules || []) {
@@ -426,7 +439,10 @@ class SpliceTapBackground {
         // replacing the rules in memory (and then everywhere) with [].
         const fresh = await this.storage.readRules();
         // B3-GROUPS: groups change alongside rules (deleteGroup, setRules).
-        this.groups = await this.storage.readGroups();
+        const freshGroups = await this.storage.readGroups();
+        const switchedByHand = !scenarioApplied && this.activeScenario !== null
+            && Scenarios.statesChanged(this.rules, fresh, this.groups, freshGroups);
+        this.groups = freshGroups;
 
         if (pending.size) {
             for (const rule of fresh) {
@@ -440,6 +456,7 @@ class SpliceTapBackground {
         }
 
         this.rules = fresh;
+        if (switchedByHand) await this._clearActiveScenario();
     }
 
     /**
@@ -510,6 +527,9 @@ class SpliceTapBackground {
         const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
         const rulesOn = `${plural(enabledCount, 'rule')} on`;
+        // P6-9: which scenario is applied (the next-scenario command shows it here).
+        const scenario = this._activeScenarioInfo();
+        const scenarioPart = scenario ? `scenario "${scenario.name}"` : '';
         const firedPart = fired > 0 ? `${plural(fired, 'rule')} fired on this tab (${plural(requests, 'request')})` : '';
         let text = '';
         let color = BADGE_COLORS.rulesOn;
@@ -535,7 +555,7 @@ class SpliceTapBackground {
         } else if (enabledCount > 0) {
             text = count(enabledCount);
         }
-        const parts = [state, firedPart, rulesOn].filter(Boolean);
+        const parts = [state, scenarioPart, firedPart, rulesOn].filter(Boolean);
         return { text, color, title: `SpliceTap: ${parts.join('; ')}` };
     }
 
@@ -725,6 +745,7 @@ class SpliceTapBackground {
                 lastReset: new Date().toISOString()
             };
             this.settings = data.settings || {};
+            await this._loadScenarios();
 
             // Restore the volatile interception log from session storage so the
             // DevTools panel keeps its history across SW suspensions.
@@ -844,6 +865,9 @@ class SpliceTapBackground {
                         // B3-GROUPS: for the rule lists and the editors; the
                         // interceptor has already been sent only rules in force.
                         groups: interceptorOnly ? undefined : this.groups,
+                        // P6-9: for the popup's scenario selector.
+                        scenarios: interceptorOnly ? undefined : this.scenarios,
+                        activeScenario: interceptorOnly ? undefined : this.activeScenario,
                         active: this.isActive,
                         stats: this.stats,
                         settings: this.settings,
@@ -913,6 +937,7 @@ class SpliceTapBackground {
                         groups: this.groups,
                         rejected: rejected.length ? rejected : undefined,
                         rejectedGroups: groupPlan && groupPlan.rejected.length ? groupPlan.rejected : undefined,
+                        activeScenario: this.activeScenario, // P6-9: null after toggle-all
                         dnrWarning
                     };
                 }
@@ -933,7 +958,8 @@ class SpliceTapBackground {
                     await this.reloadRulesPreservingHits();
                     // This path used to discard the sync result, so a toggle
                     // Chrome had not applied still answered plain success.
-                    return { success: true, dnrWarning: await this._syncThenBroadcast() };
+                    // P6-9: activeScenario is null now ("Custom"): a switch by hand.
+                    return { success: true, dnrWarning: await this._syncThenBroadcast(), activeScenario: this.activeScenario };
 
                 case 'deleteRule':
                     if (!request.ruleId) {
@@ -951,6 +977,14 @@ class SpliceTapBackground {
                 case 'toggleGroup':
                 case 'setRuleGroup':
                     return await this._groupMessage(request);
+
+                // P6-9: scenarios; extension pages only (PER-6).
+                case 'saveScenario':
+                case 'deleteScenario':
+                case 'applyScenario':
+                case 'cycleScenario':
+                case 'importScenarios':
+                    return await this._scenarioMessage(request);
 
                 case 'resetStats':
                     this.stats = {
@@ -990,6 +1024,8 @@ class SpliceTapBackground {
                     this._rulesDirty = false;
                     this.rules = [];
                     this.groups = [];
+                    this.scenarios = []; // P6-9
+                    this.activeScenario = null;
                     this.captures = [];
                     this.interceptionLog = [];
                     this.settings = {};
@@ -1619,6 +1655,222 @@ class SpliceTapBackground {
         return { ...saved, rule: this._ruleById(request.ruleId) || saved.rule };
     }
 
+    // ---- P6-9: scenarios ---------------------------------------------------
+
+    /**
+     * P6-9: read the scenarios at start-up. One that cannot be read does not
+     * stop the rules loading; every scenario write reads storage afresh
+     * inside the mutation chain, so nothing is written over what is there.
+     */
+    async _loadScenarios() {
+        try {
+            const stored = await this.storage.readScenarios();
+            this.scenarios = Scenarios.normalizeScenarios(stored.scenarios);
+            this.activeScenario = Scenarios.normalizeActive(stored.active, this.scenarios);
+        } catch (error) {
+            console.error('Failed to load scenarios:', error);
+            this.scenarios = [];
+            this.activeScenario = null;
+        }
+    }
+
+    /** The active scenario's { id, name }, or null ("Custom"). */
+    _activeScenarioInfo() {
+        const scenario = this.activeScenario && (this.scenarios || []).find((s) => s.id === this.activeScenario);
+        return scenario ? { id: scenario.id, name: scenario.name } : null;
+    }
+
+    /** Take the stored list and active id an update answered with. */
+    _takeScenarios(outcome) {
+        this.scenarios = Scenarios.normalizeScenarios(outcome.scenarios);
+        this.activeScenario = Scenarios.normalizeActive(outcome.active, this.scenarios);
+    }
+
+    /**
+     * P6-9: saveScenario {name} saves the switches as they are now and makes
+     * it the active scenario; saveScenario {id, name} renames one;
+     * deleteScenario {id}; applyScenario {id}; cycleScenario {} applies the
+     * one after the active one (the next-scenario command's action);
+     * importScenarios {scenarios, ruleIds, groupIds} adds an export's
+     * scenarios. Extension pages only (PER-6: none is a content-script
+     * message). Every answer carries the list and the active id.
+     */
+    async _scenarioMessage(request) {
+        let answer;
+        if (request.type === 'saveScenario') answer = await this._saveScenario(request);
+        else if (request.type === 'deleteScenario') answer = await this._deleteScenario(request);
+        else if (request.type === 'applyScenario') return this._applyScenario(request.id);
+        else if (request.type === 'cycleScenario') return this._cycleScenario();
+        else answer = await this._importScenarios(request);
+        if (answer.success) this.updateBadge(); // the tooltip names the active scenario
+        return { ...answer, scenarios: this.scenarios, activeScenario: this.activeScenario };
+    }
+
+    async _saveScenario(request) {
+        const named = Scenarios.checkName(request.name);
+        if (named.error) return { success: false, error: named.error };
+        const renaming = request.id !== undefined && request.id !== null;
+        if (renaming && (typeof request.id !== 'string' || !request.id)) return { success: false, error: 'Scenario id must be text' };
+        const outcome = await this.storage.updateScenarios(async ({ scenarios: stored, active }) => {
+            const scenarios = Scenarios.normalizeScenarios(stored);
+            const lower = named.name.toLowerCase();
+            const clash = scenarios.find((s) => s.id !== request.id && s.name.toLowerCase() === lower);
+            if (clash) return { error: `A scenario named "${clash.name}" already exists` };
+            if (renaming) {
+                const at = scenarios.findIndex((s) => s.id === request.id);
+                if (at < 0) return { error: 'Scenario not found' };
+                scenarios[at] = { ...scenarios[at], name: named.name };
+                return { scenarios, active: Scenarios.normalizeActive(active, scenarios), result: { scenario: scenarios[at] } };
+            }
+            if (scenarios.length >= Scenarios.LIMITS.SCENARIOS_MAX) {
+                return { error: `At most ${Scenarios.LIMITS.SCENARIOS_MAX} scenarios can be saved; delete one first` };
+            }
+            // Read here, inside the chain, so the states are the stored ones
+            // as of this write, not a toggle behind.
+            const states = Scenarios.capture(await this.storage.readRules(), await this.storage.readGroups());
+            const scenario = { id: Scenarios.generateId(), name: named.name, ...states, created: new Date().toISOString() };
+            const errors = Scenarios.validateScenario(scenario);
+            if (errors.length) return { error: errors.join('; ') };
+            scenarios.push(scenario);
+            // The switches are exactly this scenario now, so it is the active one.
+            return { scenarios, active: scenario.id, result: { scenario } };
+        });
+        if (!outcome.success) return { success: false, error: outcome.error };
+        this._takeScenarios(outcome);
+        return { success: true, scenario: outcome.scenario };
+    }
+
+    async _deleteScenario(request) {
+        if (typeof request.id !== 'string' || !request.id) return { success: false, error: 'Scenario id is required' };
+        const outcome = await this.storage.updateScenarios(({ scenarios: stored, active }) => {
+            const scenarios = Scenarios.normalizeScenarios(stored);
+            const kept = scenarios.filter((s) => s.id !== request.id);
+            if (kept.length === scenarios.length) return { error: 'Scenario not found' };
+            return { scenarios: kept, active: Scenarios.normalizeActive(active, kept) };
+        });
+        if (!outcome.success) return { success: false, error: outcome.error };
+        this._takeScenarios(outcome);
+        return { success: true };
+    }
+
+    /**
+     * P6-9: apply a scenario. The rules, the groups and the active id are one
+     * storage write (storage.applyScenario), so there is one network sync and
+     * no reader ever sees half a scenario. Rules and groups it does not name
+     * — made after it was saved — keep their state; ids it names that are
+     * gone are ignored.
+     */
+    async _applyScenario(id) {
+        if (typeof id !== 'string' || !id) {
+            return { success: false, error: 'Scenario id is required', scenarios: this.scenarios, activeScenario: this.activeScenario };
+        }
+        const outcome = await this.storage.applyScenario(id, {
+            find: (stored, wanted) => Scenarios.normalizeScenarios(stored).find((s) => s.id === wanted) || null,
+            plan: (scenario, rules, groups) => {
+                const now = new Date().toISOString();
+                // BUG-11: a switch is not a content edit.
+                return Scenarios.applyStates(scenario, rules, groups,
+                    (rule) => ({ contentModified: this.storage._contentTime(rule), lastModified: now }));
+            }
+        });
+        if (!outcome || !outcome.success) {
+            return { success: false, error: (outcome && outcome.error) || 'Failed to apply the scenario', scenarios: this.scenarios, activeScenario: this.activeScenario };
+        }
+        await this.reloadRulesPreservingHits({ scenarioApplied: true });
+        // What storage holds once this write (and any queued before it) is
+        // done: a switch by hand that raced it may have cleared it again.
+        try {
+            this._takeScenarios(await this.storage.readScenariosAfterWrites());
+        } catch (error) {
+            this.activeScenario = outcome.scenario.id;
+        }
+        const dnrWarning = await this._syncThenBroadcast();
+        return {
+            success: true,
+            scenario: { id: outcome.scenario.id, name: outcome.scenario.name },
+            changedRules: outcome.changedRules,
+            changedGroups: outcome.changedGroups,
+            rules: this.rules,
+            groups: this.groups,
+            scenarios: this.scenarios,
+            activeScenario: this.activeScenario,
+            dnrWarning
+        };
+    }
+
+    /** P6-9: the next-scenario command: apply the scenario after the active one (the first, from "Custom"). */
+    async _cycleScenario() {
+        const id = Scenarios.nextScenarioId(this.scenarios, this.activeScenario);
+        if (!id) return { success: false, error: 'There are no scenarios to switch to', scenarios: this.scenarios, activeScenario: this.activeScenario };
+        return this._applyScenario(id);
+    }
+
+    /**
+     * P6-9: add an export's scenarios. `ruleIds` and `groupIds` map the ids
+     * in the file to the ids the import stored (the import flow knows both);
+     * states for anything that did not arrive are dropped, and a scenario
+     * left naming nothing is skipped. Names that clash get " (2)"; past the
+     * limit of 50 the rest are skipped. Each skip comes back with its reason.
+     */
+    async _importScenarios(request) {
+        const list = request.scenarios;
+        if (!Array.isArray(list) || list.length === 0) return { success: false, error: 'Scenarios must be a non-empty array' };
+        const isMap = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+        const ruleIds = isMap(request.ruleIds) ? request.ruleIds : {};
+        const groupIds = isMap(request.groupIds) ? request.groupIds : {};
+        const outcome = await this.storage.updateScenarios(async ({ scenarios: stored, active }) => {
+            const scenarios = Scenarios.normalizeScenarios(stored);
+            const known = {
+                rules: new Set((await this.storage.readRules()).map((rule) => rule && rule.id)),
+                groups: new Set((await this.storage.readGroups()).map((group) => group.id))
+            };
+            const added = [];
+            const skipped = [];
+            for (const raw of list) {
+                if (!isMap(raw)) {
+                    skipped.push({ name: '', errors: ['Not a scenario'] });
+                    continue;
+                }
+                const label = typeof raw.name === 'string' ? raw.name.trim().slice(0, Scenarios.LIMITS.NAME_MAX) : '';
+                const named = Scenarios.checkName(raw.name);
+                // The shape as the file has it, before any id is carried over.
+                const errors = named.error ? [named.error]
+                    : Scenarios.validateScenario({ id: 'imported', name: named.name, ruleStates: raw.ruleStates, groupStates: raw.groupStates });
+                if (errors.length) {
+                    skipped.push({ name: label, errors });
+                    continue;
+                }
+                if (scenarios.length >= Scenarios.LIMITS.SCENARIOS_MAX) {
+                    skipped.push({ name: label, errors: [`At most ${Scenarios.LIMITS.SCENARIOS_MAX} scenarios can be saved`] });
+                    continue;
+                }
+                const states = Scenarios.remapStates(raw, ruleIds, groupIds, known);
+                if (!Object.keys(states.ruleStates).length && !Object.keys(states.groupStates).length) {
+                    skipped.push({ name: label, errors: ['None of the rules or groups it switches was imported'] });
+                    continue;
+                }
+                const scenario = {
+                    id: Scenarios.generateId(),
+                    name: Scenarios.uniqueName(named.name, scenarios.map((s) => s.name)),
+                    ...states,
+                    created: new Date().toISOString()
+                };
+                scenarios.push(scenario);
+                added.push({ id: scenario.id, name: scenario.name });
+            }
+            return { scenarios, active: Scenarios.normalizeActive(active, scenarios), result: { added, skipped } };
+        });
+        if (!outcome.success) return { success: false, error: outcome.error };
+        this._takeScenarios(outcome);
+        return { success: true, added: outcome.added, skipped: outcome.skipped };
+    }
+
+    /** P6-9: a rule or group was switched by hand, so no scenario is active ("Custom"). */
+    async _clearActiveScenario() {
+        const outcome = await this.storage.clearActiveScenario();
+        if (outcome && outcome.success) this.activeScenario = null;
+    }
+
     /**
      * B3-GROUPS: saveGroup {group} / deleteGroup {groupId, deleteRules?} /
      * toggleGroup {groupId, enabled} / setRuleGroup {ruleId, groupId|null}.
@@ -1660,7 +1912,7 @@ class SpliceTapBackground {
 
         await this.reloadRulesPreservingHits();
         const dnrWarning = await this._syncThenBroadcast();
-        const answer = { success: true, groups: this.groups, dnrWarning };
+        const answer = { success: true, groups: this.groups, activeScenario: this.activeScenario, dnrWarning };
         if (outcome.group) answer.group = outcome.group;
         if (outcome.rule) answer.rule = this._ruleById(outcome.rule.id) || outcome.rule;
         if (outcome.deletedRuleIds) answer.deletedRuleIds = outcome.deletedRuleIds;
@@ -2597,6 +2849,12 @@ class SpliceTapBackground {
                         if (await this._openEditorInTab(tab.id, { mode: 'new', prefillUrl })) return;
                     }
                     chrome.runtime.openOptionsPage();
+                } else if (command === 'next-scenario') {
+                    // P6-9: no default key (the user assigns one); the badge
+                    // tooltip names the scenario it switched to.
+                    await this.ready;
+                    if (this._loadError) return;
+                    await this._cycleScenario();
                 }
             } catch (error) {
                 console.error(`Failed to handle command "${command}":`, error);

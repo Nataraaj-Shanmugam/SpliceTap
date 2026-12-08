@@ -17,7 +17,9 @@
  *     clearSource(),      empty it after an import
  *     converterOptions(), extra options for a converter (the HAR importer's
  *                         includeAll and fileName)
- *     onImported({ rules, groups }), the host refreshes its views
+ *     onImported({ rules, groups, scenarios, activeScenario }), the host
+ *                         refreshes its views (scenarios and activeScenario
+ *                         only when the import changed them)
  *     afterImport(),      the host's own clean-up once the report is shown
  *     messages: { empty } what to say when there is nothing to import
  *     ids: { ... }        element ids, when they differ from the popup's
@@ -28,6 +30,9 @@
  * input is another tool's export; with "Keep existing rules" off the first
  * click arms "Replace all N rules — confirm"; the report lists what was
  * converted, skipped (with reasons) and approximated, until dismissed.
+ * P6-9: a SpliceTap export that carries scenarios shows "Also import its N
+ * scenarios" (ticked); they are added after the rules, with their rule and
+ * group ids carried over to the ids the import stored.
  * Loads as a plain script on both pages and as a CommonJS module in Jest.
  */
 (function (global) {
@@ -41,7 +46,11 @@
         offer: 'importOffer',
         replaceWarn: 'importReplaceWarn',
         report: 'importReport',
-        trigger: 'importToggleBtn'
+        trigger: 'importToggleBtn',
+        // P6-9: the "Also import its N scenarios" offer.
+        scenariosRow: 'importScenariosRow',
+        scenarios: 'importScenarios',
+        scenariosLabel: 'importScenariosLabel'
     };
 
     /** Fields that describe this browser's use of a rule, not the rule. */
@@ -95,6 +104,14 @@
         return String(text === undefined || text === null ? '' : text)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    /** P6-9: the scenarios a SpliceTap export carries ([] when none, or not an export). */
+    function sourceScenarios(parsed) {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.rules)) return [];
+        return Array.isArray(parsed.scenarios)
+            ? parsed.scenarios.filter((s) => s && typeof s === 'object' && !Array.isArray(s))
+            : [];
     }
 
     function generateId() {
@@ -265,6 +282,7 @@
         refreshImportOffer({ announce = false } = {}) {
             const helpers = this.helpers;
             const read = this.readImportJson();
+            this.updateScenarioOffer(read);
             let next = null;
             if (read.candidates && !(read.parsed !== undefined && helpers.looksNative(read.parsed))) {
                 const hit = helpers.findImporter(helpers.availableImporters(), read.candidates);
@@ -299,6 +317,30 @@
         }
 
         /**
+         * P6-9: show "Also import its N scenarios" while the input is a
+         * SpliceTap export that has some. It starts ticked each time it
+         * appears; untick it to import the rules alone.
+         */
+        updateScenarioOffer(read) {
+            const row = this.el('scenariosRow');
+            if (!row) return;
+            const count = read && read.parsed !== undefined ? sourceScenarios(read.parsed).length : 0;
+            const box = this.el('scenarios');
+            if (count && row.hidden && box) box.checked = true;
+            row.hidden = !count;
+            const label = this.el('scenariosLabel');
+            if (label) label.textContent = count ? `Also import its ${plural(count, 'scenario')}` : '';
+        }
+
+        /** The scenarios to import with these rules: [] unless offered and ticked. */
+        wantedScenarios(parsed) {
+            const row = this.el('scenariosRow');
+            const box = this.el('scenarios');
+            if (!row || row.hidden || !box || !box.checked) return [];
+            return sourceScenarios(parsed);
+        }
+
+        /**
          * P6-6: one sentence on what the input holds, for a host that does not
          * show the input itself (the options page shows a file's name, not its
          * text). null when there is nothing to describe.
@@ -314,7 +356,9 @@
             const rules = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.rules) ? parsed.rules : null);
             if (!rules || !rules.length) return 'No rules were found in this file.';
             const groups = parsed && !Array.isArray(parsed) && Array.isArray(parsed.groups) ? parsed.groups.length : 0;
-            return `A SpliceTap export with ${plural(rules.length, 'rule')}${groups ? ` in ${plural(groups, 'group')}` : ''}.`;
+            const scenarios = sourceScenarios(parsed).length; // P6-9
+            return `A SpliceTap export with ${plural(rules.length, 'rule')}${groups ? ` in ${plural(groups, 'group')}` : ''}`
+                + `${scenarios ? `, and ${plural(scenarios, 'scenario')}` : ''}.`;
         }
 
         /** Typing or toggling after the warning appeared cancels the confirmation. */
@@ -460,7 +504,7 @@
                 return;
             }
 
-            await this.importRules(incoming, { groups: incomingGroups, source: parsed });
+            await this.importRules(incoming, { groups: incomingGroups, scenarios: this.wantedScenarios(parsed) });
         }
 
         /** Point the user at the Convert action and say what it will do. */
@@ -521,8 +565,13 @@
          * group in `groups`, which is always created new: merge mode then adds
          * the rules and the group with `addRules`, which never writes back a
          * stored rule.
+         * P6-9: `scenarios` (from a SpliceTap export, when the user kept the
+         * offer ticked) are added once the rules are stored, through
+         * importScenarios, with each rule and group id in the file mapped to
+         * the id it was stored under (or, for an exact duplicate, the id of
+         * the rule already here).
          */
-        async importRules(incoming, { conversion = null, groups = [], newGroup = false } = {}) {
+        async importRules(incoming, { conversion = null, groups = [], newGroup = false, scenarios = [] } = {}) {
             const merge = this.el('merge');
             const keepExisting = merge ? merge.checked : true;
             const snap = this.snapshot();
@@ -559,12 +608,14 @@
                 const { groupId: _group, ...rest } = rule;
                 return ruleSignature(rest);
             };
-            const known = new Map(); // fingerprint -> name of the rule that holds it
+            const known = new Map(); // fingerprint -> { name, id } of the rule that holds it
             if (keepExisting) {
                 for (const rule of existing) {
-                    if (rule && typeof rule === 'object') known.set(fingerprint(rule), rule.name);
+                    if (rule && typeof rule === 'object') known.set(fingerprint(rule), { name: rule.name, id: rule.id });
                 }
             }
+            // P6-9: id in the file -> id stored, for the scenarios.
+            const ruleIds = {};
 
             // B3-GROUPS: which groups the import leaves behind, and where an
             // incoming group is one the user already has (by id or name) its rules
@@ -591,15 +642,18 @@
                 const rule = asNewGroup ? original : this.helpers.carryRuleGroup(original, plan.remap, plan.groups);
                 const signature = fingerprint(rule);
                 if (known.has(signature)) {
-                    skipped.push({ name: rule.name, errors: [`Exact duplicate of "${known.get(signature)}"`], duplicate: true });
+                    const twin = known.get(signature);
+                    skipped.push({ name: rule.name, errors: [`Exact duplicate of "${twin.name}"`], duplicate: true });
+                    if (typeof original.id === 'string' && typeof twin.id === 'string') ruleIds[original.id] = twin.id;
                     continue;
                 }
-                known.set(signature, rule.name);
 
                 const next = {
                     ...stripRuntimeFields(rule),
                     id: keepExisting || !rule.id ? generateId() : rule.id
                 };
+                known.set(signature, { name: rule.name, id: next.id });
+                if (typeof original.id === 'string') ruleIds[original.id] = next.id;
                 // Same collision as duplicating a rule (PROD-1): exports carry
                 // dnrRuleId, and setRules only allocates one when it is missing.
                 // Re-importing alongside the originals would hand Chrome two DNR
@@ -611,9 +665,21 @@
                 prepared.push(next);
             }
 
+            // P6-9: id in the file -> id stored, for the groups (merge mode may
+            // have joined an incoming group to one of the user's).
+            const groupIds = {};
+            for (const group of Array.isArray(groups) ? groups : []) {
+                if (group && typeof group.id === 'string') {
+                    groupIds[group.id] = Object.prototype.hasOwnProperty.call(plan.remap || {}, group.id) ? plan.remap[group.id] : group.id;
+                }
+            }
+
             if (!prepared.length) {
-                // Everything was a duplicate or malformed: nothing to write.
-                this.finishImport({ added: 0, skipped, replaced: 0, dnrWarning: undefined, conversion });
+                // Everything was a duplicate or malformed: no rule to write,
+                // but a scenario can still switch the duplicates' twins.
+                const extra = await this.importScenarios(scenarios, ruleIds, groupIds);
+                if (extra.state) this.imported({ rules: existing, groups: existingGroups, ...extra.state });
+                this.finishImport({ added: 0, skipped, replaced: 0, dnrWarning: undefined, conversion, scenarios: extra });
                 return;
             }
 
@@ -638,7 +704,13 @@
                 }
                 const rules = response.rules || [];
                 const nextGroups = Array.isArray(response.groups) ? response.groups : (message.groups || null);
-                this.imported({ rules, groups: nextGroups });
+                const extra = await this.importScenarios(scenarios, ruleIds, groupIds);
+                this.imported({
+                    rules,
+                    groups: nextGroups,
+                    ...(response.activeScenario !== undefined ? { activeScenario: response.activeScenario } : {}),
+                    ...(extra.state || {})
+                });
 
                 // PER-27: the background names each rule it refused and why.
                 const rejected = normalizeRejected(response.rejected);
@@ -653,11 +725,42 @@
                     dnrWarning: response.dnrWarning,
                     conversion,
                     groupsAdded: plan.added,
-                    groupNotes
+                    groupNotes,
+                    scenarios: extra
                 });
             } catch (error) {
                 console.error('Import failed:', error);
                 this.showError('Import failed');
+            }
+        }
+
+        /**
+         * P6-9: add the export's scenarios once its rules are stored. Resolves
+         * { added, notes, state }: how many were added, a report line for each
+         * one skipped (or for a failure), and the scenarios and active id to
+         * hand the host. Never throws: the rules are already in.
+         */
+        async importScenarios(scenarios, ruleIds, groupIds) {
+            if (!Array.isArray(scenarios) || !scenarios.length) return { added: 0, notes: [] };
+            const label = (name) => `Scenario "${name || '(unnamed)'}"`;
+            try {
+                const response = await this.sendMessage({ type: 'importScenarios', scenarios, ruleIds, groupIds });
+                if (!response || !response.success) {
+                    const why = (response && response.error) || 'the scenarios could not be saved';
+                    return { added: 0, notes: [{ name: 'Scenarios', message: `Not imported: ${why}` }] };
+                }
+                const notes = (Array.isArray(response.skipped) ? response.skipped : [])
+                    .map((item) => ({ name: label(item && item.name), message: `Not imported: ${((item && item.errors) || []).join('; ') || 'not valid'}` }));
+                return {
+                    added: Array.isArray(response.added) ? response.added.length : 0,
+                    notes,
+                    state: Array.isArray(response.scenarios)
+                        ? { scenarios: response.scenarios, activeScenario: response.activeScenario === undefined ? null : response.activeScenario }
+                        : undefined
+                };
+            } catch (error) {
+                console.error('Scenario import failed:', error);
+                return { added: 0, notes: [{ name: 'Scenarios', message: 'Not imported: the scenarios could not be saved' }] };
             }
         }
 
@@ -707,14 +810,18 @@
         }
 
         /** Summarise an import: say it, record the details, refresh the views. */
-        finishImport({ added, skipped, replaced, dnrWarning, conversion = null, groupsAdded = 0, groupNotes = [] }) {
+        finishImport({ added, skipped, replaced, dnrWarning, conversion = null, groupsAdded = 0, groupNotes = [], scenarios = null }) {
             const duplicates = skipped.filter((item) => item.duplicate).length;
             const notConverted = skipped.filter((item) => item.notConverted).length;
             const invalid = skipped.length - duplicates - notConverted;
             const summary = this.helpers.importSummary({
                 added, replaced, duplicates, notConverted, invalid, groupsAdded,
+                scenariosAdded: scenarios ? scenarios.added : 0,
                 ...(conversion ? { total: conversion.total, converted: conversion.converted, tool: conversion.tool, unit: conversion.unit } : {})
             });
+            // P6-9: a scenario that was not imported is a note, beside the
+            // rules' report rather than counted among the rules skipped.
+            groupNotes = groupNotes.concat((scenarios && scenarios.notes) || []);
 
             // B2-F6: a conversion always leaves a report (what became what, and any
             // warnings), even when nothing was skipped; a plain import only when it skipped something.
@@ -752,6 +859,7 @@
         ImportFlow,
         stripRuntimeFields,
         ruleSignature,
+        sourceScenarios,
         normalizeRejected,
         DEFAULT_IDS
     };

@@ -34,6 +34,7 @@ reproduce, or the network is too fast to catch a loading state.
 - **Dynamic placeholders**: Inject timestamps, GUIDs, random data, and request details into responses
 - **Live DevTools panel**: A "SpliceTap" panel that logs every intercepted request, with HAR export
 - **Dark/Light Theme**: Automatic theme detection or manual selection
+- **Scenarios**: Save which rules and groups are on as a named scenario ("Staging", "Offline") and switch between them in one step
 - **Import/Export**: Backup and share your rules; v1 rule files migrate automatically
 - **Keyboard Shortcuts & Context Menu**: Fast rule creation from anywhere
 
@@ -224,6 +225,7 @@ produces `{ "user": { "name": "Real", "role": "admin" } }` — `role` is overwri
 - `Ctrl+T`: Check all rules' syntax (in popup)
 - `Ctrl+R`: Refresh data (in popup)
 - `Escape`: Close popup
+- **Switch to the next scenario** has no default key: assign one at `chrome://extensions/shortcuts`. It applies the scenario after the one in force (the first, from "Custom"), and the toolbar tooltip names it.
 
 ## Advanced Features
 
@@ -252,8 +254,19 @@ Both live in the popup's **Data** tab.
   failing the whole batch. Skipped or invalid rules are listed with reasons.
 - **From ModHeader, Resource Override and Charles**: paste a ModHeader profile export, a Resource Override export, or a Charles XML export (Rewrite, Map Remote, Block List) and choose **Convert N … rules**; what can't be expressed is skipped with the reason.
 - **Groups**: when you have groups, export writes `{ version: 2, rules, groups }`; import reads it (and the older array format).
+- **Scenarios**: when you have saved scenarios, export adds them as a `scenarios` key beside the rules (an older SpliceTap ignores it). Importing an export that has some shows **Also import its N scenarios**, ticked: each scenario is added with its rule and group ids carried over to the ids the import stored them under (an exact duplicate maps to your existing rule), so it switches the imported rules, not others. Importing applies nothing. A name you already use gets " (2)"; a scenario left switching nothing, or past the limit of 50, is listed in the report with the reason.
 - **From Requestly**: paste a Requestly export into Import and choose **Convert N Requestly rules**. Redirect, Cancel, Delay, Headers, Query Param, Modify Response (static and code), Modify Request Body (static), User-Agent and Replace rules are converted, with their URL conditions and page, resource-type, method and payload filters; Insert Script, local-file and compressed rules, and code request bodies are skipped, each with the reason, and anything approximated is listed as a warning. Requestly applies every matching rule while SpliceTap applies the first match, so review the order after importing.
 - **Migration**: v1 rule files (no `type` field) load transparently — each rule is normalized to `type: 'mock'` with `response.mode: 'static'`
+
+### Scenarios
+A scenario is a named record of which rules and groups are switched on — "Staging", "Offline", "Happy path" — that you apply in one step.
+- **Where**: the Rules tab's **Scenario** selector, above the groups. It shows the scenario in force, marked "(active)", or **Custom (switched by hand)**.
+- **Save current as scenario…** records every rule's and group's switch as they are now, under a name of 1 to 60 characters (unique, ignoring case), and makes it the active scenario. Up to 50 scenarios.
+- **Apply**: choose a scenario in the selector, then press **Apply** (choosing alone changes nothing, so arrowing through the list never discards switches you set by hand). Every rule and group it names is switched in **one storage write**, so the network rules are synced once and no page ever sees half a scenario. Rules and groups created after the scenario was saved keep their own state; ones it names that you have since deleted are ignored.
+- **Custom**: switching any rule or group by hand afterwards — its switch, a group's switch, Toggle all, or an editor save that changes it — means no scenario is in force, and the selector says **Custom**. Adding, deleting, editing or reordering rules does not.
+- **Rename** and **Delete** act on the scenario shown in the selector. Deleting a scenario switches and deletes nothing.
+- **Keyboard command**: "Switch to the next scenario" (no default key; see Keyboard Shortcuts). The toolbar tooltip names the scenario in force: "SpliceTap: scenario "Staging"; 5 rules on".
+- Scenarios are exported with your rules and offered on import (see Import/Export), and deleted by **Delete all SpliceTap data**.
 
 ### Popup & editor
 - After a Delete, Ctrl+Z or Alt+Z undoes it. Action toasts stay until dismissed.
@@ -467,6 +480,16 @@ SpliceTap's single purpose is local API request mocking and modification for dev
     }
   ],
   "spliceTapGroups": [ { "id": "grp_auth", "name": "Auth", "enabled": true } ],
+  "spliceTapScenarios": [
+    {
+      "id": "scenario_1767225600000_k3j9x2",
+      "name": "Staging",              // 1 to 60 characters, unique; at most 50 scenarios
+      "ruleStates": { "rule_123456789": true, "rule_987654321": false },
+      "groupStates": { "grp_auth": true },
+      "created": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "spliceTapActiveScenario": "scenario_1767225600000_k3j9x2",  // or null: "Custom" (switched by hand)
   "spliceTapActive": true,
   "spliceTapStats": { "intercepted": 156, "rulesCount": 12, "lastReset": "2026-01-01T00:00:00Z", "lastUpdated": "2026-01-01T00:00:00Z" },
   "spliceTapSettings": {
@@ -478,7 +501,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
   "spliceTapRuleHistory": { "rule_123456789": [ { "savedAt": "2026-01-01T00:00:00Z", "rule": { /* an earlier copy of the rule */ } } ] }
 }
 ```
-`match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`.
+`match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`. Either gains a `"scenarios": [...]` key (the stored shape) when any scenario is saved.
 
 `chrome.storage.session` (memory only, gone when the browser closes) holds the interception log and, under `spliceTapTabHits`, each open tab's per-tab badge count: `{ "[tabId]": { "url": "https://app.example.com/orders", "since": 1767225600000, "requests": 12, "rules": { "rule_123456789": { "name": "User Profile API", "hits": 9, "lastUrl": "https://api.example.com/users/[redacted]" } } } }`.
 
@@ -523,12 +546,15 @@ SpliceTap/
 │   ├── redact.js              # URL redaction for the interception log and captures
 │   ├── common.js              # escapeHtml, id generation, shared limits
 │   ├── storage.js             # chrome.storage wrapper, rule migration, edit history
+│   ├── scenarios.js           # Scenarios: shape, capture, apply, cycling, import remap
+│   ├── import-flow.js         # The import flow shared by the popup and the options page
 │   ├── index.js               # CommonJS entry for tests
 │   └── importers/             # Convert other tools' exports on import
 │       ├── requestly.js
 │       ├── modheader.js
 │       ├── charles.js
-│       └── resource-override.js
+│       ├── resource-override.js
+│       └── har.js             # HAR files: fetch/XHR responses as mocks
 ├── service_worker/
 │   ├── background.js          # State, sync, interception log, network observer, context menu
 │   └── dnr.js                 # declarativeNetRequest rule mapping/sync

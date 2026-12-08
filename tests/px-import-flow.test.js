@@ -8,6 +8,8 @@
  * module on its own: the read, the offer, the replace confirmation, the
  * duplicate check, the write (setRules, or addRules for a HAR's new group)
  * and the report — with a host that is not the popup.
+ * P6-9: a SpliceTap export's scenarios — the offer, and the ids each one's
+ * states are carried over to — are at the end.
  */
 
 // jsdom has no TextEncoder/TextDecoder; the DevTools helpers measure and decode bodies with them.
@@ -29,6 +31,7 @@ function dom() {
         <textarea id="importJson"></textarea>
         <p id="importOffer" hidden></p>
         <input type="checkbox" id="importMerge" checked>
+        <label id="importScenariosRow" hidden><input type="checkbox" id="importScenarios" checked><span id="importScenariosLabel"></span></label>
         <p id="importReplaceWarn" hidden></p>
         <button id="importConfirmBtn">Import</button>
         <button id="importConvertBtn" hidden>Convert</button>
@@ -60,6 +63,11 @@ function fakeBackground(initial = [], groups = []) {
             state.rules = state.rules.concat(added);
             if (group) state.groups = state.groups.concat(group);
             return { success: true, added: added.length, rejected: [], groupId: group ? group.id : null, rules: added };
+        }
+        if (m.type === 'importScenarios') {
+            const added = m.scenarios.map((sc, i) => ({ id: `scn_${i}`, name: sc.name }));
+            state.scenarios = added;
+            return { success: true, added, skipped: [], scenarios: added, activeScenario: null };
         }
         return { success: false, error: 'unexpected ' + m.type };
     };
@@ -257,5 +265,103 @@ describe('the report', () => {
     test('ruleSignature and stripRuntimeFields are the module\'s', () => {
         expect(Flow.ruleSignature(rule('x', { hitCount: 4, dnrRuleId: 9 }))).toBe(Flow.ruleSignature({ ...rule('x'), id: 'y', name: 'other', enabled: false }));
         expect(Flow.stripRuntimeFields(rule('x', { hitCount: 4, testStatus: 'ok', testError: '', dnrRuleId: 9 }))).toEqual(rule('x'));
+    });
+});
+
+describe('P6-9: an export with scenarios', () => {
+    const exported = (over = {}) => ({
+        version: 2,
+        exportedAt: '2026-12-01T00:00:00Z',
+        rules: [rule('a'), rule('b', { groupId: 'gx' })],
+        groups: [{ id: 'gx', name: 'Team', enabled: true }],
+        scenarios: [
+            { id: 's1', name: 'Staging', ruleStates: { a: false, b: true }, groupStates: { gx: false } },
+            { id: 's2', name: 'All on', ruleStates: { a: true, b: true }, groupStates: { gx: true } }
+        ],
+        ...over
+    });
+
+    test('the offer appears, ticked, with the count, and the description mentions them', () => {
+        const { flow } = flowWith(fakeBackground());
+        paste(exported());
+        flow.refreshImportOffer();
+        expect(document.getElementById('importScenariosRow').hidden).toBe(false);
+        expect(document.getElementById('importScenarios').checked).toBe(true);
+        expect(text('importScenariosLabel')).toBe('Also import its 2 scenarios');
+        expect(flow.describeSource()).toBe('A SpliceTap export with 2 rules in 1 group, and 2 scenarios.');
+        // An export without them, or another tool's file, has no offer.
+        paste({ rules: [rule('a')] });
+        flow.refreshImportOffer();
+        expect(document.getElementById('importScenariosRow').hidden).toBe(true);
+    });
+
+    test('merge: each state is carried to the id the rule was stored under, a duplicate to the rule already here', async () => {
+        const bg = fakeBackground([rule('a', { id: 'mine' })], [{ id: 'g_team', name: 'Team', enabled: true }]);
+        const { flow, said } = flowWith(bg, {
+            onImported: (state) => { bg.handed = state; }
+        });
+        paste(exported());
+        await flow.confirmImport();
+        const set = bg.sent.find((m) => m.type === 'setRules');
+        const storedB = set.rules.find((r) => r.name === 'Rule b');
+        const call = bg.sent.find((m) => m.type === 'importScenarios');
+        expect(call.scenarios.map((sc) => sc.name)).toEqual(['Staging', 'All on']);
+        // 'a' is an exact duplicate of the stored 'mine'; 'b' was stored under a fresh id.
+        expect(call.ruleIds).toEqual({ a: 'mine', b: storedB.id });
+        // The file's group joined the user's group of the same name.
+        expect(call.groupIds).toEqual({ gx: 'g_team' });
+        expect(bg.sent.map((m) => m.type)).toEqual(['getRules', 'setRules', 'importScenarios']);
+        expect(said[said.length - 1]).toEqual(['error', 'Imported 1 rule, added 2 scenarios, skipped 1 (1 duplicate)']);
+        // The host is handed the scenarios with the rules, to redraw its selector.
+        expect(bg.handed.scenarios.map((sc) => sc.name)).toEqual(['Staging', 'All on']);
+    });
+
+    test('replace: the file\'s own ids are kept, so the map is the identity for what was stored', async () => {
+        const bg = fakeBackground([rule('old')]);
+        const { flow } = flowWith(bg);
+        document.getElementById('importMerge').checked = false;
+        paste(exported());
+        await flow.confirmImport(); // arms
+        await flow.confirmImport();
+        const call = bg.sent.find((m) => m.type === 'importScenarios');
+        expect(call.ruleIds).toEqual({ a: 'a', b: 'b' });
+        expect(call.groupIds).toEqual({ gx: 'gx' });
+    });
+
+    test('unticked, only the rules are imported', async () => {
+        const bg = fakeBackground();
+        const { flow, said } = flowWith(bg);
+        paste(exported());
+        flow.refreshImportOffer();
+        document.getElementById('importScenarios').checked = false;
+        await flow.confirmImport();
+        expect(bg.sent.some((m) => m.type === 'importScenarios')).toBe(false);
+        expect(said[said.length - 1]).toEqual(['ok', 'Imported 2 rules, added 1 group']);
+    });
+
+    test('a scenario the background skips is a note in the report; a failure never undoes the rules', async () => {
+        const bg = fakeBackground();
+        const real = bg.send;
+        bg.send = async (m) => (m.type === 'importScenarios'
+            ? { success: true, added: [{ id: 'n1', name: 'Staging' }], skipped: [{ name: 'All on', errors: ['At most 50 scenarios can be saved'] }], scenarios: [], activeScenario: null }
+            : real(m));
+        const { flow, said } = flowWith(bg);
+        paste(exported());
+        await flow.confirmImport();
+        expect(said[said.length - 1]).toEqual(['ok', 'Imported 2 rules, added 1 group, added 1 scenario']);
+        expect(text('importReport')).toMatch(/Scenario "All on"\s*Not imported: At most 50 scenarios can be saved/);
+
+        bg.send = async (m) => (m.type === 'importScenarios' ? { success: false, error: 'storage is full' } : real(m));
+        paste(exported());
+        await flow.confirmImport();
+        expect(said[said.length - 1][1]).toMatch(/^Imported 0 rules, skipped 2/);
+        expect(text('importReport')).toMatch(/Scenarios\s*Not imported: storage is full/);
+    });
+
+    test('sourceScenarios reads only a SpliceTap export object', () => {
+        expect(Flow.sourceScenarios(exported())).toHaveLength(2);
+        expect(Flow.sourceScenarios([rule('a')])).toEqual([]);
+        expect(Flow.sourceScenarios({ scenarios: [{ name: 'x' }] })).toEqual([]);
+        expect(Flow.sourceScenarios({ rules: [], scenarios: 'no' })).toEqual([]);
     });
 });

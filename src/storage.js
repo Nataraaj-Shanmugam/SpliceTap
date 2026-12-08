@@ -61,6 +61,14 @@ export class SpliceTapStorage {
             deleted: 'spliceTapRuleHistoryDeleted' // { [ruleId]: ms the rule was deleted }
         };
 
+        // P6-9: scenarios (src/scenarios.js). Also outside storageKeys, so
+        // loadAll's shape is unchanged; the background reads them once at
+        // start-up. Both are cleared by clearAll (resetAll).
+        this.scenarioKeys = {
+            scenarios: 'spliceTapScenarios', // [{ id, name, ruleStates, groupStates, created }]
+            active: 'spliceTapActiveScenario' // id | null: the scenario last applied, until a manual switch
+        };
+
         // CQ-5: `notifications` and `autoBackup` were removed — no runtime code
         // ever read either, and options.js already documents them as dead.
         this.defaultSettings = {
@@ -366,6 +374,95 @@ export class SpliceTapStorage {
                 return result.success ? { success: true, rule } : result;
             } catch (error) {
                 console.error('Failed to move rule to group:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    // ---- P6-9: scenarios ---------------------------------------------------
+
+    /**
+     * The stored scenarios and the active one, as stored. Throws when they
+     * cannot be read (REL-6), so a write is never made against [] instead of
+     * what is there. The caller (the background) checks their shape.
+     */
+    async readScenarios() {
+        const keys = this.scenarioKeys;
+        const result = await chrome.storage.local.get([keys.scenarios, keys.active]);
+        return {
+            scenarios: Array.isArray(result[keys.scenarios]) ? result[keys.scenarios] : [],
+            active: typeof result[keys.active] === 'string' ? result[keys.active] : null
+        };
+    }
+
+    /** As readScenarios, once every write queued before this call is done. */
+    async readScenariosAfterWrites() {
+        return this._serializeMutation(() => this.readScenarios());
+    }
+
+    /**
+     * Change the scenarios and the active id together: `change({ scenarios,
+     * active })` runs inside the mutation chain, against what is stored, and
+     * returns the next `{ scenarios, active }` (written in one set) or
+     * `{ error }` (nothing written).
+     */
+    async updateScenarios(change) {
+        return this._serializeMutation(async () => {
+            try {
+                const next = await change(await this.readScenarios());
+                if (!next || next.error) return { success: false, error: (next && next.error) || 'Failed to save scenarios' };
+                await chrome.storage.local.set({
+                    [this.scenarioKeys.scenarios]: next.scenarios,
+                    [this.scenarioKeys.active]: next.active === undefined ? null : next.active
+                });
+                return { success: true, scenarios: next.scenarios, active: next.active === undefined ? null : next.active, ...(next.result || {}) };
+            } catch (error) {
+                console.error('Failed to save scenarios:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /**
+     * P6-9: switch rules and groups as scenario `id` says and make it the
+     * active one — the rules, the groups and the active id in ONE set, so a
+     * reader (and the network sync after it) sees all of the scenario or
+     * none of it. `plan(scenario, storedRules, storedGroups)` returns
+     * `{ rules, groups, ...counts }`; `find(scenarios, id)` picks the
+     * scenario from the stored list (checked by the caller's rules). The
+     * switch is not an edit (PER-65), so no history is recorded.
+     */
+    async applyScenario(id, { find, plan }) {
+        return this._serializeMutation(async () => {
+            try {
+                const { scenarios } = await this.readScenarios();
+                const scenario = find(scenarios, id);
+                if (!scenario) return { success: false, error: 'Scenario not found' };
+                const stored = await this.readRules();
+                const groups = await this.readGroups();
+                const next = plan(scenario, stored, groups);
+                const result = await this._writeRules(stored, next.rules, {
+                    [this.storageKeys.groups]: next.groups,
+                    [this.scenarioKeys.active]: scenario.id
+                }, { recordChanges: false });
+                if (!result.success) return result;
+                const { rules: _rules, groups: _groups, ...counts } = next;
+                return { success: true, scenario, ...counts };
+            } catch (error) {
+                console.error('Failed to apply scenario:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
+    /** P6-9: no scenario is active any more ("Custom"): a rule or group was switched by hand. */
+    async clearActiveScenario() {
+        return this._serializeMutation(async () => {
+            try {
+                await chrome.storage.local.set({ [this.scenarioKeys.active]: null });
+                return { success: true };
+            } catch (error) {
+                console.error('Failed to clear the active scenario:', error);
                 return { success: false, error: error.message };
             }
         });

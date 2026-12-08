@@ -78,6 +78,22 @@ All notable changes to SpliceTap are recorded here. The format follows
   `addRules` in one write. The DevTools helpers' `planBulkMocks` gained three
   options the importer uses (`anyResourceType`, `max`, `itemized`); DevTools'
   own results are unchanged.
+- Scenarios (P6-9): a named record of which rules and groups are switched on
+  ("Staging", "Offline"), applied in one step. The Rules tab has a
+  **Scenario** selector with **Apply**, **Save current as scenario…**,
+  **Rename** and **Delete**; choosing alone applies nothing. Applying switches
+  every rule and group the scenario names in one storage write (rules, groups
+  and the active id), so one network sync; rules and groups made after it keep
+  their state, and deleted ones are ignored. Any switch by hand clears the
+  active scenario ("Custom"). A keyboard command, "Switch to the next
+  scenario", has no default key; the toolbar tooltip names the scenario in
+  force. Stored as `spliceTapScenarios` and `spliceTapActiveScenario`;
+  names of 1 to 60 characters, at most 50 scenarios, checked by the
+  background (new messages `saveScenario`, `deleteScenario`,
+  `applyScenario`, `cycleScenario`, `importScenarios`; extension pages
+  only). Export adds a `scenarios` key when there are any; importing such an
+  export offers **Also import its N scenarios**, with rule and group ids
+  carried over to the ones stored. Older exports import as before.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

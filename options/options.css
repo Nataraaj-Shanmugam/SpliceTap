@@ -374,7 +374,8 @@ code {
 }
 
 .file-info[hidden],
-.sub-warn[hidden] {
+.sub-warn[hidden],
+#importScenariosRow[hidden] {
   display: none;
 }
 

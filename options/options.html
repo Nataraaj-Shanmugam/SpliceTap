@@ -91,6 +91,11 @@
                 <input type="checkbox" id="importMerge" checked>
                 <span>Keep existing rules</span>
             </label>
+            <!-- P6-9: shown while the file is a SpliceTap export that has scenarios. -->
+            <label class="check-row" id="importScenariosRow" hidden>
+                <input type="checkbox" id="importScenarios" checked>
+                <span id="importScenariosLabel"></span>
+            </label>
             <label class="check-row">
                 <input type="checkbox" id="importIncludeAll">
                 <span>HAR files: include every request type, not only fetch and XHR</span>

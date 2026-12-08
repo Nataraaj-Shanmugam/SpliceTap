@@ -390,6 +390,12 @@
                                 is kept for another 24 hours and then removed. Reset deletes it at once.</td>
                         </tr>
                         <tr>
+                            <td><strong>Scenarios</strong></td>
+                            <td><code>storage.local</code> (<code>spliceTapScenarios</code>, <code>spliceTapActiveScenario</code>)</td>
+                            <td>The names you give scenarios, which rules and groups each one switches on or off, and
+                                which scenario is in force.</td>
+                        </tr>
+                        <tr>
                             <td><strong>Settings</strong></td>
                             <td><code>storage.local</code></td>
                             <td>Theme, debug mode, chaos-mode configuration, keyboard shortcut preferences, and whether the optional network observer is switched on.</td>
@@ -496,7 +502,7 @@
 
         <section class="card">
             <h2>Rule import and export</h2>
-            <p>Exporting writes a JSON file of your rules (and groups, if you have any) to your own downloads folder;
+            <p>Exporting writes a JSON file of your rules (and groups and scenarios, if you have any) to your own downloads folder;
                 it contains your rules' bodies, headers and any code responses in clear text. Importing takes JSON you
                 paste into the extension, or a file you choose or drop on the options page, including rule exports
                 from Requestly, ModHeader, Charles and Resource Override, which SpliceTap converts, and HAR files,
@@ -527,7 +533,7 @@
                 <li>Clear the interception log with <strong>Clear</strong> in the SpliceTap DevTools panel, and
                     captured responses from the popup's <strong>Data</strong> tab.</li>
                 <li>Use <strong>Reset</strong> in the popup's <strong>Data</strong> tab to delete everything at
-                    once: rules, groups, settings, stats, the interception log, captured responses, editor drafts, rule
+                    once: rules, groups, scenarios, settings, stats, the interception log, captured responses, editor drafts, rule
                     edit history and the theme cache. Reset also switches Capture off.</li>
                 <li>Uninstalling the extension removes everything Chrome has stored for it.</li>
             </ul>

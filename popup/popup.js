@@ -45,6 +45,12 @@ class SpliceTapPopup {
         this.groupFilter = '';
         // The group the New/Rename form is working on (null = a new group).
         this.groupEditing = null;
+        // P6-9: [{ id, name, ruleStates, groupStates }] from getRules, the id
+        // of the one in force (null = "Custom"), and the one the Save/Rename
+        // form is working on (null = saving the current switches as new).
+        this.scenarios = [];
+        this.activeScenario = null;
+        this.scenarioEditing = null;
 
         this.init();
     }
@@ -117,6 +123,9 @@ class SpliceTapPopup {
                 // B3-GROUPS
                 this.groups = Array.isArray(response.groups) ? response.groups.filter((g) => g && typeof g.id === 'string') : [];
                 this.keepGroupFilterValid();
+                // P6-9
+                this.scenarios = Array.isArray(response.scenarios) ? response.scenarios.filter((s) => s && typeof s.id === 'string') : [];
+                this.activeScenario = typeof response.activeScenario === 'string' ? response.activeScenario : null;
                 this.filteredRules = [...this.rules];
                 // REL-6 / REL-9: the background could not read (or does not
                 // understand) the stored rules; an empty list is not "no rules".
@@ -438,6 +447,8 @@ class SpliceTapPopup {
         this.addListener('importConvertBtn', 'click', () => this.convertImport());
         // B3-GROUPS
         this.setupGroupListeners();
+        // P6-9
+        this.setupScenarioListeners();
         this.addListener('resetAllBtn', 'click', () => this.togglePanel('resetPanel', 'resetAllBtn'));
         this.addListener('resetCancelBtn', 'click', () => this.togglePanel('resetPanel', 'resetAllBtn', false));
         this.addListener('resetConfirmBtn', 'click', () => this.confirmReset());
@@ -723,6 +734,7 @@ class SpliceTapPopup {
                 return;
             }
             group.enabled = enabled;
+            this.noteActiveScenario(response); // P6-9: "Custom" now
             this.applySearchFilter();
             this.updateStatus();
             this.scheduleShadowChips();
@@ -899,6 +911,293 @@ class SpliceTapPopup {
         } catch (error) {
             console.error('Failed to delete the group:', error);
             this.showError('Could not delete the group');
+        }
+    }
+
+    // ====================================================================
+    // P6-9: scenarios — the selector, Apply, Save current as…, Rename, Delete
+    // ====================================================================
+
+    /** The scenario with this id, or null. */
+    scenarioById(id) {
+        return (this.scenarios || []).find((s) => s.id === id) || null;
+    }
+
+    /** The scenario the selector shows (null while it shows "Custom"). */
+    chosenScenario() {
+        const select = document.getElementById('scenarioSelect');
+        return select ? this.scenarioById(select.value) : null;
+    }
+
+    /** Take the list and the active id a scenario message answered with, and redraw. */
+    takeScenarios(response) {
+        if (Array.isArray(response.scenarios)) this.scenarios = response.scenarios.filter((s) => s && typeof s.id === 'string');
+        if (response.activeScenario !== undefined) {
+            this.activeScenario = typeof response.activeScenario === 'string' ? response.activeScenario : null;
+        }
+        this.renderScenarioBar({ force: true });
+    }
+
+    /**
+     * A switch's answer says whether a scenario is still in force: a rule or
+     * group switched by hand leaves none ("Custom"), and the selector says so.
+     */
+    noteActiveScenario(response) {
+        if (!response || response.activeScenario === undefined) return;
+        const next = typeof response.activeScenario === 'string' ? response.activeScenario : null;
+        if (next === this.activeScenario) return;
+        this.activeScenario = next;
+        this.renderScenarioBar({ force: true });
+    }
+
+    /**
+     * Draw the selector: "Custom" (only while no scenario is in force) and
+     * every scenario, the one in force marked "(active)". It is redrawn only
+     * when that changes, so a choice not yet applied survives a re-render of
+     * the list. Hidden while there are no rules and no scenarios.
+     */
+    renderScenarioBar({ force = false } = {}) {
+        const bar = document.getElementById('scenarioBar');
+        const select = document.getElementById('scenarioSelect');
+        if (!bar || !select) return;
+        const scenarios = this.scenarios || [];
+        bar.hidden = !(this.rules || []).length && !scenarios.length;
+        const signature = JSON.stringify([scenarios.map((s) => [s.id, s.name]), this.activeScenario]);
+        if (force || signature !== this._scenarioBarSignature) {
+            this._scenarioBarSignature = signature;
+            const option = (value, label) => `<option value="${this.escapeHtml(value)}">${this.escapeHtml(label)}</option>`;
+            select.innerHTML = (this.activeScenario ? '' : option('', 'Custom (switched by hand)'))
+                + scenarios.map((s) => option(s.id, s.id === this.activeScenario ? `${s.name} (active)` : s.name)).join('');
+            select.value = this.activeScenario || '';
+        }
+        this.updateScenarioActions();
+    }
+
+    /** Apply only for a scenario not already in force; Rename and Delete for the one chosen. */
+    updateScenarioActions() {
+        const chosen = this.chosenScenario();
+        const apply = document.getElementById('scenarioApplyBtn');
+        if (apply) {
+            apply.disabled = !chosen || chosen.id === this.activeScenario;
+            if (apply.disabled) apply.removeAttribute('aria-label');
+            else apply.setAttribute('aria-label', `Apply scenario ${chosen.name}`);
+        }
+        for (const [id, verb] of [['scenarioRenameBtn', 'Rename'], ['scenarioDeleteBtn', 'Delete']]) {
+            const btn = document.getElementById(id);
+            if (!btn) continue;
+            btn.hidden = !chosen;
+            if (chosen) btn.setAttribute('aria-label', `${verb} scenario ${chosen.name}`);
+            else btn.removeAttribute('aria-label');
+        }
+    }
+
+    setupScenarioListeners() {
+        this.addListener('scenarioSelect', 'change', () => this.updateScenarioActions());
+        this.addListener('scenarioApplyBtn', 'click', () => this.applyScenario());
+        this.addListener('scenarioSaveBtn', 'click', () => this.toggleScenarioForm(null));
+        this.addListener('scenarioRenameBtn', 'click', () => this.toggleScenarioForm(this.chosenScenario()));
+        this.addListener('scenarioDeleteBtn', 'click', () => this.openScenarioDelete(this.chosenScenario()));
+        this.addListener('scenarioForm', 'submit', (e) => {
+            e.preventDefault();
+            this.submitScenarioForm();
+        });
+        this.addListener('scenarioFormCancel', 'click', () => this.closeScenarioForm());
+        this.addListener('scenarioNameInput', 'input', () => this.setScenarioNameError(''));
+        this.addListener('scenarioDeleteCancel', 'click', () => this.closeScenarioDelete());
+        this.addListener('scenarioDeleteConfirm', 'click', () => this.confirmScenarioDelete());
+    }
+
+    /** Switch the rules and groups as the chosen scenario says (one write in the background). */
+    async applyScenario() {
+        const scenario = this.chosenScenario();
+        if (!scenario || scenario.id === this.activeScenario) return;
+        try {
+            const response = await this.sendMessage({ type: 'applyScenario', id: scenario.id });
+            if (!response || !response.success) {
+                if (response) this.takeScenarios(response);
+                this.showError((response && response.error) || 'Could not apply the scenario');
+                return;
+            }
+            if (Array.isArray(response.rules)) this.rules = response.rules;
+            if (Array.isArray(response.groups)) this.groups = response.groups.filter((g) => g && typeof g.id === 'string');
+            this.takeScenarios(response);
+            this.applySearchFilter();
+            this.updateStatus();
+            this.updateTabCount();
+            this.scheduleShadowChips();
+            // Apply is disabled now (the scenario is in force), so focus
+            // goes back to the selector rather than being lost.
+            const select = document.getElementById('scenarioSelect');
+            if (select) select.focus();
+            const H = this.helpers;
+            const rules = Number(response.changedRules) || 0;
+            const groups = Number(response.changedGroups) || 0;
+            const switched = [rules ? H.plural(rules, 'rule') : '', groups ? H.plural(groups, 'group') : ''].filter(Boolean).join(' and ');
+            const message = `Scenario "${scenario.name}" applied — ${switched ? `switched ${switched}` : 'everything was already as it says'}`;
+            if (response.dnrWarning) this.showError(`${message}, but ${response.dnrWarning}`);
+            else this.showNotification(message);
+        } catch (error) {
+            console.error('Failed to apply the scenario:', error);
+            this.showError('Could not apply the scenario');
+        }
+    }
+
+    setScenarioNameError(message) {
+        const input = document.getElementById('scenarioNameInput');
+        const err = document.getElementById('scenarioNameError');
+        if (err) {
+            err.textContent = message;
+            err.hidden = !message;
+        }
+        if (input) {
+            if (message) input.setAttribute('aria-invalid', 'true');
+            else input.removeAttribute('aria-invalid');
+        }
+    }
+
+    /** The Save / Rename buttons open the form, or close it when it is already open for them. */
+    toggleScenarioForm(scenario) {
+        const form = document.getElementById('scenarioForm');
+        const editing = scenario ? scenario.id : null;
+        if (form && !form.hidden && this.scenarioEditing === editing) this.closeScenarioForm();
+        else this.openScenarioForm(scenario);
+    }
+
+    openScenarioForm(scenario) {
+        const form = document.getElementById('scenarioForm');
+        const input = document.getElementById('scenarioNameInput');
+        if (!form || !input) return;
+        this.closeScenarioDelete({ restoreFocus: false });
+        this.closeGroupForm({ restoreFocus: false });
+        this.closeGroupDelete({ restoreFocus: false });
+        this.closeRulePanels();
+        this.scenarioEditing = scenario ? scenario.id : null;
+        const title = document.getElementById('scenarioFormTitle');
+        if (title) title.textContent = scenario ? `Rename scenario "${scenario.name}"` : 'Save current as scenario';
+        const help = document.getElementById('scenarioFormHelp');
+        if (help) {
+            help.textContent = scenario
+                ? 'Only the name changes; the switches it holds stay as saved.'
+                : 'Saves which rules and groups are on now. Rules added later keep their own switch when it is applied.';
+        }
+        const save = document.getElementById('scenarioFormSave');
+        if (save) save.textContent = scenario ? 'Save name' : 'Save scenario';
+        input.value = scenario ? scenario.name : '';
+        this.setScenarioNameError('');
+        form.hidden = false;
+        const saveBtn = document.getElementById('scenarioSaveBtn');
+        if (saveBtn) saveBtn.setAttribute('aria-expanded', String(!scenario));
+        const renameBtn = document.getElementById('scenarioRenameBtn');
+        if (renameBtn) renameBtn.setAttribute('aria-expanded', String(!!scenario));
+        input.focus();
+        input.select();
+    }
+
+    /** Hide the form and hand focus back to what opened it. */
+    closeScenarioForm({ restoreFocus = true } = {}) {
+        const form = document.getElementById('scenarioForm');
+        if (!form || form.hidden) return;
+        const renaming = this.scenarioEditing !== null;
+        form.hidden = true;
+        this.scenarioEditing = null;
+        const saveBtn = document.getElementById('scenarioSaveBtn');
+        const renameBtn = document.getElementById('scenarioRenameBtn');
+        if (saveBtn) saveBtn.setAttribute('aria-expanded', 'false');
+        if (renameBtn) renameBtn.setAttribute('aria-expanded', 'false');
+        if (!restoreFocus) return;
+        const trigger = renaming && renameBtn && !renameBtn.hidden ? renameBtn : saveBtn;
+        (trigger || document.body).focus();
+    }
+
+    async submitScenarioForm() {
+        const input = document.getElementById('scenarioNameInput');
+        const name = ((input && input.value) || '').trim();
+        const fail = (message) => {
+            this.setScenarioNameError(message);
+            this.announce(message, 'error');
+            if (input) input.focus();
+        };
+        const max = this.helpers.SCENARIO_NAME_MAX;
+        if (!name) return fail('Enter a name for the scenario.');
+        if (name.length > max) return fail(`A scenario name can be at most ${max} characters.`);
+        const editingId = this.scenarioEditing;
+        const clash = (this.scenarios || []).find((s) => s.id !== editingId && s.name.toLowerCase() === name.toLowerCase());
+        if (clash) return fail(`A scenario named "${clash.name}" already exists.`);
+        try {
+            const response = await this.sendMessage(editingId
+                ? { type: 'saveScenario', id: editingId, name }
+                : { type: 'saveScenario', name });
+            if (!response || !response.success) {
+                fail((response && response.error) || 'Could not save the scenario.');
+                return;
+            }
+            this.closeScenarioForm({ restoreFocus: false });
+            this.takeScenarios(response);
+            const saved = response.scenario || { name };
+            const select = document.getElementById('scenarioSelect');
+            if (editingId) {
+                // Keep the renamed scenario chosen, whether or not it is in force.
+                if (select && this.scenarioById(editingId)) select.value = editingId;
+                this.updateScenarioActions();
+                (document.getElementById('scenarioRenameBtn') || select || document.body).focus();
+                this.showNotification(`Scenario renamed to "${saved.name}"`);
+            } else {
+                (document.getElementById('scenarioSaveBtn') || document.body).focus();
+                const H = this.helpers;
+                const rules = Object.keys(saved.ruleStates || {}).length;
+                const groups = Object.keys(saved.groupStates || {}).length;
+                this.showNotification(`Saved scenario "${saved.name}" with the switches of ${H.plural(rules, 'rule')}${groups ? ` and ${H.plural(groups, 'group')}` : ''}`);
+            }
+        } catch (error) {
+            console.error('Failed to save the scenario:', error);
+            fail('Could not save the scenario.');
+        }
+    }
+
+    openScenarioDelete(scenario) {
+        const panel = document.getElementById('scenarioDeletePanel');
+        if (!panel || !scenario) return;
+        this.closeScenarioForm({ restoreFocus: false });
+        this.closeGroupForm({ restoreFocus: false });
+        this.closeGroupDelete({ restoreFocus: false });
+        this.closeRulePanels();
+        this.scenarioDeleting = scenario.id;
+        const title = document.getElementById('scenarioDeleteTitle');
+        if (title) title.textContent = `Delete scenario "${scenario.name}"? No rule or group is switched or deleted.`;
+        panel.hidden = false;
+        const del = document.getElementById('scenarioDeleteBtn');
+        if (del) del.setAttribute('aria-expanded', 'true');
+        const cancel = document.getElementById('scenarioDeleteCancel');
+        if (cancel) cancel.focus();
+    }
+
+    closeScenarioDelete({ restoreFocus = true } = {}) {
+        const panel = document.getElementById('scenarioDeletePanel');
+        if (!panel || panel.hidden) return;
+        panel.hidden = true;
+        this.scenarioDeleting = null;
+        const del = document.getElementById('scenarioDeleteBtn');
+        if (del) del.setAttribute('aria-expanded', 'false');
+        if (!restoreFocus) return;
+        (del && !del.hidden ? del : document.getElementById('scenarioSelect') || document.body).focus();
+    }
+
+    async confirmScenarioDelete() {
+        const scenario = this.scenarioById(this.scenarioDeleting);
+        if (!scenario) return;
+        try {
+            const response = await this.sendMessage({ type: 'deleteScenario', id: scenario.id });
+            if (!response || !response.success) {
+                this.showError((response && response.error) || 'Could not delete the scenario');
+                return;
+            }
+            this.closeScenarioDelete({ restoreFocus: false });
+            this.takeScenarios(response);
+            (document.getElementById('scenarioSelect') || document.body).focus();
+            this.showNotification(`Deleted scenario "${scenario.name}"`);
+        } catch (error) {
+            console.error('Failed to delete the scenario:', error);
+            this.showError('Could not delete the scenario');
         }
     }
 
@@ -1111,6 +1410,8 @@ class SpliceTapPopup {
         if (!container) return;
         // B3-GROUPS: the bar follows the list (counts, filter, chips).
         this.renderGroupBar();
+        // P6-9: so does the scenario selector (shown once there are rules).
+        this.renderScenarioBar();
 
         if (this.filteredRules.length === 0) {
             container.innerHTML = this.getEmptyStateHTML();
@@ -1488,6 +1789,7 @@ class SpliceTapPopup {
             }
 
             this.rules = response.rules || next;
+            this.noteActiveScenario(response); // P6-9: "Custom" now
             this.applySearchFilter();
             this.updateStatus();
             this.updateTabCount();
@@ -1850,6 +2152,8 @@ class SpliceTapPopup {
             if (response && response.success) {
                 rule.enabled = newEnabled;
                 rule.lastModified = new Date().toISOString();
+                // P6-9: a switch by hand leaves no scenario active ("Custom").
+                this.noteActiveScenario(response);
 
                 e.target.classList.toggle('checked', rule.enabled);
                 e.target.setAttribute('aria-checked', rule.enabled);
@@ -3168,10 +3472,12 @@ class SpliceTapPopup {
         // counts ("40 hits" on a rule that has never run here).
         // B3-GROUPS: { version: 2, rules, groups } once any group exists,
         // otherwise the format this has always written.
+        // P6-9: with the saved scenarios, when there are any (an additive key).
         const payload = this.helpers.exportPayload(
             rules.map((rule) => this.stripRuntimeFields(rule)),
             this.groups,
-            new Date().toISOString()
+            new Date().toISOString(),
+            this.scenarios
         );
         const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
         const a = document.createElement('a');
@@ -3205,9 +3511,12 @@ class SpliceTapPopup {
             // The HAR converter is loaded on the options page only: it needs
             // the DevTools helpers, which every popup open would otherwise parse.
             messages: { harElsewhere: 'This is a HAR file: import it with "Import from a file" below, on the options page — nothing was imported.' },
-            onImported: ({ rules, groups }) => {
+            onImported: ({ rules, groups, scenarios, activeScenario }) => {
                 this.rules = rules || [];
                 if (Array.isArray(groups)) this.groups = groups;
+                // P6-9: an import can add scenarios, or switch a rule a scenario named.
+                if (Array.isArray(scenarios)) this.scenarios = scenarios;
+                if (activeScenario !== undefined) this.activeScenario = typeof activeScenario === 'string' ? activeScenario : null;
             },
             afterImport: () => {
                 this.togglePanel('importPanel', 'importToggleBtn', false);
@@ -3392,6 +3701,8 @@ class SpliceTapPopup {
             if (openPanel) {
                 if (openPanel.id === 'groupForm') this.closeGroupForm();
                 else if (openPanel.id === 'groupDeletePanel') this.closeGroupDelete();
+                else if (openPanel.id === 'scenarioForm') this.closeScenarioForm(); // P6-9
+                else if (openPanel.id === 'scenarioDeletePanel') this.closeScenarioDelete();
                 else this.togglePanel(openPanel.id, openPanel.id === 'importPanel' ? 'importToggleBtn' : 'resetAllBtn', false);
                 return;
             }
