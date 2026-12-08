@@ -65,6 +65,20 @@
     // F4: 'code' answers with the result of the rule's own async function.
     const RESPONSE_MODES = ['static', 'patch', 'code'];
 
+    // P6-1: what a code response's function receives — the request (the
+    // default, also when the field is absent), or the request and the real
+    // response, which the interceptor fetches first.
+    const CODE_INPUTS = ['request', 'response'];
+
+    /** A stored value as a message names it: a string quoted (and shortened), anything else by its kind. */
+    function describeValue(value) {
+        if (typeof value === 'string') return `"${value.length > 40 ? value.slice(0, 40) + '…' : value}"`;
+        if (value === null) return 'null';
+        if (Array.isArray(value)) return 'a list';
+        if (typeof value === 'object') return 'an object';
+        return String(value);
+    }
+
     // F3: how a requestBody rule changes the body. Unlike a mock response,
     // there is no default mode — the rule has to say what it does.
     const REQUEST_BODY_MODES = ['static', 'patch'];
@@ -893,6 +907,16 @@
                         errors.push(`Code response is too long (max ${LIMITS.CODE_MAX} characters).`);
                     }
                 }
+                // P6-1: opens "Code input" so the editor puts it on its own
+                // control. Refused rather than ignored, so a rule that looks
+                // like it reads the real response never quietly does not.
+                if (r.codeInput !== undefined && RESPONSE_MODES.includes(mode)) {
+                    if (!CODE_INPUTS.includes(r.codeInput)) {
+                        errors.push(`Code input must be "request" (the code receives the request) or "response" (the request and the real response), not ${describeValue(r.codeInput)}`);
+                    } else if (mode !== 'code') {
+                        errors.push(`Code input only applies to a response in code mode, not ${mode} mode. Remove it, or switch the response to "code".`);
+                    }
+                }
                 if (r.body !== undefined && exceedsDepth(r.body, JSON_DEPTH_MAX)) {
                     errors.push(`The response body is nested more than ${JSON_DEPTH_MAX} levels deep, which cannot be stored reliably. Flatten it.`);
                 }
@@ -947,6 +971,10 @@
         // patch-mode response.
         if (type !== 'mock' && isPlainObject(rule.response) && rule.response.patchStatus !== undefined) {
             errors.push(`Patch status is only available on mock rules in patch mode, not ${type} rules`);
+        }
+        // P6-1: and what code receives, which belongs to a code response.
+        if (type !== 'mock' && isPlainObject(rule.response) && rule.response.codeInput !== undefined) {
+            errors.push(`Code input is only available on mock rules with a code response, not ${type} rules`);
         }
 
         // headers/queryparams are applied by declarativeNetRequest, which
@@ -1049,6 +1077,7 @@
         isRegexPattern,
         patternNamesHost,
         RULE_TYPES,
+        CODE_INPUTS,
         APPLIES_TO,
         RESOURCE_TYPES,
         PAYLOAD_OPERATORS,

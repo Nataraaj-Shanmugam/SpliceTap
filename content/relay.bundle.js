@@ -1740,12 +1740,23 @@
     }
 
     /**
+     * P6-1: the key a page asks for a rule's code by — codeKey(code), with a
+     * suffix for code that also receives the real response. Must match
+     * src/code-bridge.js and service_worker/code-responses.js.
+     */
+    const RESPONSE_KEY_SUFFIX = '+response';
+    function runKey(code, input) {
+        return codeKey(code) + (input === 'response' ? RESPONSE_KEY_SUFFIX : '');
+    }
+
+    /**
      * SWS-4: a code response's code runs in the user-script bridge, never in
      * the page, so the page side gets a key that names it instead of the code.
      */
     function forPage(rule) {
         if (!rule || !rule.response || rule.response.mode !== 'code') return rule;
-        const response = Object.assign({}, rule.response, { code: '', codeKey: codeKey(rule.response.code || '') });
+        const key = runKey(rule.response.code || '', rule.response.codeInput);
+        const response = Object.assign({}, rule.response, { code: '', codeKey: key });
         return Object.assign({}, rule, { response });
     }
 
@@ -1940,7 +1951,7 @@
         return { setRules, summary, answer, rules: () => rules };
     }
 
-    const api = { createRuleOracle, frameHost, codeKey, INTERCEPTOR_RULE_TYPES, isInterceptorRule };
+    const api = { createRuleOracle, frameHost, codeKey, runKey, INTERCEPTOR_RULE_TYPES, isInterceptorRule };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

@@ -119,6 +119,13 @@ The first enabled matching request-body rule applies; then the usual first match
 ### Code responses (mock `response.mode: 'code'`)
 `response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs in strict mode as a **user script** (Chrome's User Scripts API, in Chrome's isolated user-script world on the page you are testing — never compiled inside the page, so a page's Content-Security-Policy does not stop it), and it is **off until you switch on "Allow code responses" in Settings**. Chrome also requires **Allow User Scripts** to be on for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138); the popup says so while it is off. Pages already open get it at once from Chrome 135; on older versions, reload them. While either is off, when the code throws or does not parse, or when it changed after the page loaded (reload the page), the request goes to the real network and the log says why. The code's return value reaches the page as a structured clone, so return data (strings, numbers, plain objects and arrays, or a `Headers` object as `headers`) rather than functions. A run that has not answered within 30 seconds passes through.
 
+**Code on the real response** (`response.codeInput: 'response'`; in the editor, *Code receives: the request and the real response*). The request goes to the network first, as patch mode sends it: fetch with the page's own arguments, XHR re-issued through `fetch` with what `send()` would have sent, EventSource through `fetch` with `Accept: text/event-stream`. The code is then the body of an async function of `request` and `response` — `{ url, status, statusText, headers, body, json }`: lower-case header names, the body as text, decoded as the page's API decodes it (UTF-8 for fetch and EventSource; for XHR, the byte order mark, `overrideMimeType()`, the response's charset and an XML declaration), and `json` the body parsed, or `undefined` when it is not JSON. What it returns:
+- a bare value (a string, object, array, number or `null`) is the new body, served with the real status and the real headers, less `Content-Length`, `Content-Encoding`, `Content-MD5` and `Digest`, which described the real bytes;
+- an object whose only keys are `status`, `headers` and `body` changes just those: `return { status: 503 }` serves the real body and headers with a 503; `headers`, when given, replaces the whole header set; to serve such an object as the body itself, return `{ body: theObject }`;
+- `undefined` leaves the real response as it is.
+
+The real response passes through unchanged, and the log says why, when its body is not text (judged by `Content-Type`: JSON, `text/*`, XML, JavaScript, form-urlencoded or GraphQL; a response with no body, such as a 204, counts as text, and one with no `Content-Type` does not), when it is larger than 1 MiB (decoded bytes), when it is opaque (a `no-cors` request), when it cannot be read, and whenever a request-only code response would pass through (code responses or user scripts off, code that throws, does not parse, changed after the page loaded, or does not answer within 30 seconds). Either way the request is sent once. The `x-splicetap` markers and the rule's delay apply as in the other modes, and the log entry says "Code (real response)". A streamed response is read to its end before the code runs (see Known Limitations). The default, `codeInput` absent or `'request'`, is the code response described above: nothing is sent. *Try a URL* checks matching only; it sends nothing, so it has no real response.
+
 ### Validation
 - Status codes must be 200–599, because 1xx are interim responses.
 - Header names and values must not contain characters above U+00FF.
@@ -129,7 +136,7 @@ The first enabled matching request-body rule applies; then the usual first match
 - `Access-Control-Allow-Credentials: true` needs a URL pattern that names a host.
 - `appliesTo` is only for block and redirect rules. A rule that applies to all requests cannot use header or GraphQL conditions (only fetch/XHR can be checked against them), and its wildcard pattern must be plain ASCII.
 - A request-body rule cannot use method GET or HEAD.
-- A code response is 1–20,000 characters, and only on mock rules.
+- A code response is 1–20,000 characters, and only on mock rules. `response.codeInput` is `'request'` or `'response'`, and only on a code response.
 - `pageDomains`: 1–20 lowercase hostnames, without scheme, path, port or wildcard. `resourceTypes`: no duplicates, and only on all-request block/redirect and header/query rules. `payload` and `callFilter`: only on rules handled in the page, not on all-request, header or query rules. `patchStatus`: 200–599, patch mode only. Header `append`: response side only.
 
 ## Matching & Precedence
@@ -369,6 +376,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - **Wrappers read as native code.** `Function.prototype.toString` prints `function fetch() { [native code] }` for every function SpliceTap installs, in every frame it runs in, including when one frame's `toString` is asked about another frame's `fetch`. A same-origin document SpliceTap never runs in (one whose URL no content-script pattern matches) has the browser's own `toString`, which prints the wrappers' source.
 - A **delayed XHR** fires `loadstart` when the request actually leaves, after the delay, rather than immediately. `fetch` is unaffected.
 - Rules created from the *CORS Unblock* or *Custom User-Agent* templates before 10 October 2026 used a pattern that missed local ports; recreate them from the template.
+- **Code on the real response reads the whole body first.** A streamed response (an event stream, NDJSON, a slow download) is read to its end before the code runs, so the page receives nothing until the server finishes; a stream that never ends never reaches the code (it passes through only once it passes 1 MiB). An EventSource whose code passes through then connects natively, so its server sees the request a second time, as it would on a reconnect. A synchronous XHR is not handled (as for every code response), and the XHR re-issue has the differences listed for patch mode below.
 - XHR **patch mode** re-issues the request through `fetch`, with what the native `send()` would have sent: the same body (a Document is serialised, with an XML or HTML `Content-Type` when the page set none), every header (one set twice is sent as `first, second`), the method as written (only DELETE, GET, HEAD, OPTIONS, POST and PUT are upper-cased) and `credentials: 'include'` only when `xhr.withCredentials` is set. The response is decoded as XHR decodes it (byte order mark, `overrideMimeType()` charset, the response's charset, an XML declaration, `x-user-defined`), and `progress` and `readystatechange` fire as Chrome fires them (at most one `progress` per 50 ms, `loaded` in bytes). What remains different:
   - a response document (`responseXML`, `responseType: 'document'`) reports the response's URL in `URL`, `documentURI` and every node's `baseURI`, but URLs an element resolves itself (`a.href`, `img.src`, `form.action`) still resolve against the page's;
   - HTML returned as a document is not decoded by its `<meta charset>`;
@@ -417,7 +425,9 @@ SpliceTap's single purpose is local API request mocking and modification for dev
         "bodyText": "{ \"id\": 123, \"name\": \"John Doe\" }",  // optional; the JSON body as typed, served instead of body
         "delay": 0,
         "mode": "static",             // static | patch | code
-        "patch": {}                   // JSON Merge Patch, used when mode === 'patch'
+        "patch": {},                  // JSON Merge Patch, used when mode === 'patch'
+        "code": "return { ...response.json, beta: true };",  // mode 'code': the body of an async function
+        "codeInput": "response"       // optional, mode 'code' only: 'request' (default) or 'response' (the code also gets the real response)
       }
     },
     {

@@ -39,21 +39,44 @@ export function codeKey(text) {
     return ('0000000' + hash.toString(16)).slice(-8);
 }
 
+/** P6-1: what the rule's code receives: 'response' (the request and the real response) or 'request' (the default). */
+export function codeInputOf(rule) {
+    return rule && rule.response && rule.response.codeInput === 'response' ? 'response' : 'request';
+}
+
+const RESPONSE_KEY_SUFFIX = '+response';
+
+/**
+ * P6-1: the key a page asks for a rule's code by: codeKey(code), plus a
+ * suffix for code that receives the real response (its function takes a
+ * second argument, so switching the input must re-register). Must match
+ * src/code-bridge.js and src/rule-oracle.js.
+ */
+export function runKey(code, input) {
+    return codeKey(code) + (input === 'response' ? RESPONSE_KEY_SUFFIX : '');
+}
+
 /** The list of rules the registration carries, so a parse failure is told apart from stale code. */
 export function expectEntry(rules) {
-    const pairs = rules.map((rule) => [rule.id, codeKey(rule.response.code)]);
+    const pairs = rules.map((rule) => [rule.id, runKey(rule.response.code, codeInputOf(rule))]);
     return `globalThis.__spliceTapCodeBridge && globalThis.__spliceTapCodeBridge.expect(${JSON.stringify(pairs)});`;
 }
 
 /**
  * The rule's code as a function in the bridge, keyed by rule id and code.
  * The code is the body of an async function of `request`, as the editor
- * describes it. Each entry is its own script, so one that does not parse
- * leaves the others defined.
+ * describes it — P6-1: of `request` and `response` when the rule's code
+ * receives the real response. (Only then: a parameter named `response`
+ * would refuse request code that declares its own `const response`.)
+ * Each entry is its own script, so one that does not parse leaves the
+ * others defined.
  */
 export function codeEntry(rule) {
     const code = rule.response.code;
-    return `globalThis.__spliceTapCodeBridge && globalThis.__spliceTapCodeBridge.define(${JSON.stringify(rule.id)}, ${JSON.stringify(code)}, async function (request) {"use strict";\n${code}\n});`;
+    const real = codeInputOf(rule) === 'response';
+    const params = real ? 'request, response' : 'request';
+    const input = real ? ', "response"' : '';
+    return `globalThis.__spliceTapCodeBridge && globalThis.__spliceTapCodeBridge.define(${JSON.stringify(rule.id)}, ${JSON.stringify(code)}, async function (${params}) {"use strict";\n${code}\n}${input});`;
 }
 
 export function codeRules(rules, isEffective) {
@@ -73,7 +96,7 @@ export function wantedCodeRules({ rules, active, settings, isEffective }) {
 
 /** What a registration carries, as one string: unchanged means nothing to do. */
 export function codeSignature(wanted) {
-    return wanted.map((rule) => `${rule.id}:${codeKey(rule.response.code)}`).join('|');
+    return wanted.map((rule) => `${rule.id}:${runKey(rule.response.code, codeInputOf(rule))}`).join('|');
 }
 
 /**

@@ -6,6 +6,21 @@ All notable changes to SpliceTap are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Code on the real response (P6-1): a code response can set
+  `response.codeInput: 'response'` ("Code receives: the request and the real
+  response" in the editor). The request is sent first — fetch, XHR (re-issued
+  as patch mode does) and EventSource — and the code also gets `response`
+  (url, status, statusText, lower-case headers, the body as text decoded as
+  the page would, and json). A bare return value is the new body with the real
+  status and headers (less Content-Length and Content-Encoding);
+  `{status, headers, body}` changes only the fields given; undefined keeps the
+  real response. A body that is not text or is over 1 MiB, code that throws,
+  times out or is unavailable, and an opaque response pass through unchanged,
+  with a log note; the log says "Code (real response)". Absent or `'request'`
+  works as before; any other value, or the field outside a code response, is
+  refused by validation.
+
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never
   settled; such calls now go straight to the browser (RA-1).
