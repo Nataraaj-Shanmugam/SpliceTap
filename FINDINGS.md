@@ -1192,3 +1192,46 @@ Requestly's side comes from its public documentation, as quoted in search result
 | 6. Parity features | P6-1 to P6-12, in rank order | as in the table |
 
 Every fix adds a regression test that fails on `4d8bf00`: a unit or headless e2e test where the behaviour can be reproduced locally, and a `tests/real/` test where it needs a live site.
+
+### Status after the fix pass (7 December 2026)
+
+Lanes 1 to 5 were fixed on `claude/loving-wozniak-y6fj82`; lane 6 (parity features) follows in a separate pull request. Every fix has a regression test that fails without it (each lane reverted its source change and watched the new tests fail). Tests: lane 1 `tests/rt-fetch-wrapper.test.js` and `tests/e2e/rt-fetch-wrapper.e2e.test.js`; lane 2 `tests/rt-json-patch.test.js`, `tests/rt-xhr-patch.test.js` and `tests/e2e/rt-xhr-patch.e2e.test.js`; lane 3 `tests/rt-matching.test.js` and `tests/e2e/rt-matching.e2e.test.js`; lane 4 `tests/rt-ui.test.js` and `tests/e2e/rt-ui.e2e.test.js`; lane 5 `tests/e2e/rt-harness.e2e.test.js` and `tests/e2e/parity-limits.e2e.test.js`.
+
+"Live" is the original reproduction from this pass, run again against the fixed build on the live site (Chrome 158): ✔ now matches the baseline browser; ◑ fixed with the residual shown; — not re-run live (the headless test covers it).
+
+| ID | Status | Commit | Live | What remains |
+|---|---|---|---|---|
+| RA-1 | Fixed | 65a64a8 | ✔ fetch 200, XHR "Document is already detached", as the baseline | — |
+| RA-2 | Fixed | f089cbf | ✔ `bodyUsed` true after fetch; a stream upload leaves while open | A redirect or request-body rule that matches a streamed body still reads the whole stream before sending it on. |
+| RC-2 | Fixed | f089cbf | ✔ the same RequestInit members read; invalid `targetAddressSpace` and `privateToken` reject as in the baseline | A held request uses dictionary members (e.g. `privateToken`) by reference, so a change the page makes before it leaves still applies. |
+| RC-3 | Fixed | ab2eb9a | ✔ httpbin sees `<root><a>1</a></root>` as `application/xml;charset=UTF-8` | — |
+| RC-4 | Fixed | ab2eb9a | ✔ `X-Dup: first, second` | — |
+| RC-6 | Partly | d89ff7a | ✔ x-user-defined bytes and latin-1 text match | HTML returned as a document is not decoded by its `<meta charset>`. |
+| RC-7 | Partly | 91d93f7 | ✔ event sequences match for JSON, UTF-8 text, drip, 204, HEAD and a FormData upload | On a cross-origin response that does not expose `Content-Encoding`, a gzip body's `total` is the compressed length until `loaded` passes it. |
+| RC-10 | Fixed | 418a3d1 | ✔ fetch and XHR patched on `text/json` | — |
+| RC-11 | Fixed | 418a3d1 | ✔ `12345678901234567890`, `1e400` and `-0` unchanged | — |
+| RB-2 | Fixed | 7feeafc | ✔ all four cases mocked; Try a URL agrees | — |
+| RD-1 | Fixed | 818bd97, 7218bd4 | ✔ on reqres.in: the switch is ticked, the saved rule is on, the mock is served after reload | — |
+| RD-3 | Fixed | ac2d0e3 | — | — |
+| RC-1 | Fixed | f089cbf | ✔ a throwing getter and a throwing Proxy reject, never throw | When the constructor refuses an init, its object members (headers, a body with its own `toString`) are read a second time by the native call. |
+| RA-3 | Partly | 83f1810 | ◑ XHR `loadstart` now inside `send()`; EventSource has no own properties | An early EventSource stand-in's events have `isTrusted: false`; a held XHR's `upload.loadstart` fires after `send()` returns. Per-instance XHR methods remain (SWS-6 residual). |
+| RA-5 | Fixed | 45a76e8 | ✔ `String(EventSource)` reads native | — |
+| RA-6 | Fixed | 45a76e8 | ✔ cross-frame `toString` reads native for fetch, XHR and toString | A same-origin realm SpliceTap never runs in (a URL no content-script pattern matches) keeps the browser's `toString`. |
+| RA-7 | Fixed | 7cbca4a | ✔ first fetch with 50 regex rules: 3.8–6.1 ms top frame, 1.0–1.2 ms iframe (was 20–43 ms) | — |
+| RB-1 | Fixed | 7feeafc | ✔ the path-anchored regex header rule is refused at save, with the fix; the wildcard control still applies | — |
+| RB-3 | Documented | a1c34bd | — | Chrome's behaviour; README reach table and a Known Limitations note. |
+| RC-5 | Fixed | ab2eb9a | ✔ `open('patch')` gets 405, as the baseline | — |
+| RC-8 | Partly | fd98e49 | ✔ `URL`, `documentURI`, `baseURI` are the response URL (patched and mocked) | URLs an element resolves itself (`a.href`, `img.src`, `form.action`) still resolve against the page. |
+| RC-9 | Fixed | ab2eb9a | ✔ `statusText` "" over HTTP/2, as native | — |
+| RC-12 | Partly | 78a1eea | ✔ `Object.keys(xhr)` `[]`, `JSON.stringify(xhr)` `{}`; a mocked Response has no own properties | XHR state is still own (non-enumerable) properties. |
+| RC-13 | Fixed | 1aca585 | ✔ 204, 304 and HEAD mocks have a body stream | — |
+| RD-2 | Fixed | e5fd159 | — | A JSON body is stored twice (`body` and `bodyText`). |
+| RD-4 | Fixed | ac2d0e3 | — | — |
+| RD-5 | Fixed | ac2d0e3 | — | — |
+| RD-6 | Fixed | 818bd97 | — | — |
+| RD-7 | Fixed | 818bd97 | — | — |
+| RD-8 | Fixed | 818bd97 | — | — |
+| RD-9 | Fixed | 818bd97 | — | — |
+| RD-10 | Fixed | 818bd97 | — | — |
+| TT-1 | Fixed | 72b8015 | — | — |
+| DOC-10–15 | Fixed | a1c34bd, fd47ef8 | — | DOC-13: `tests/e2e/parity-limits.e2e.test.js` now pins 8 remaining limits. |
