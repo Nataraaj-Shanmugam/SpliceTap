@@ -1,4 +1,4 @@
-/* global ReadableStream, structuredClone */
+/* global ReadableStream, structuredClone, MessageEvent */
 /**
  * P6-1: code that transforms the REAL response (mock rules,
  * response.mode 'code', response.codeInput 'response').
@@ -440,6 +440,123 @@ describe('P6-1: when the code does not apply, the real response passes through a
         }
     });
 
+    /** A body that sends `first` and then never ends; `state.cancelled` says whether its source was cancelled. */
+    function neverEnding(type, first = 'data: one\n\n') {
+        const state = { cancelled: false };
+        const respond = () => new Response(new ReadableStream({
+            start(c) { c.enqueue(new TextEncoder().encode(first)); },
+            cancel() { state.cancelled = true; }
+        }), { headers: { 'Content-Type': type } });
+        return { respond, state };
+    }
+
+    async function firstChunk(res) {
+        const reader = res.body.getReader();
+        const { value } = await reader.read();
+        reader.releaseLock();
+        return new TextDecoder().decode(value);
+    }
+
+    test.each(['text/event-stream', 'Text/Event-Stream; charset=utf-8'])('a server-sent event stream (%s) passes through unread, at once', async (type) => {
+        const { respond } = neverEnding(type);
+        const { res, made, runs, logs } = await passed('return "changed";', respond);
+        expect(res).toBe(made[0]);
+        expect(res.bodyUsed).toBe(false);
+        expect(await firstChunk(res)).toBe('data: one\n\n');
+        expect(runs).toHaveLength(0);
+        expect(logs).toEqual([expect.objectContaining({ status: 200, note: 'Code (real response) skipped — a server-sent event stream does not end' })]);
+    });
+
+    test('XHR: a server-sent event stream is delivered as it arrives, unread by the code', async () => {
+        const { respond } = neverEnding('text/event-stream');
+        const { h, made, runs, logs } = withReal(respond, [realRule('return "changed";')]);
+        const xhr = h.newXHR();
+        xhr.open('GET', 'https://example.test/api/sse');
+        xhr.send();
+        await settle(40);
+        expect(made).toHaveLength(1);
+        expect(xhr.readyState).toBe(3);
+        expect(xhr.responseText).toBe('data: one\n\n');
+        expect(xhr.getResponseHeader('x-splicetap')).toBeNull();
+        expect(runs).toHaveLength(0);
+        expect(logs[0].note).toBe('Code (real response) skipped — a server-sent event stream does not end');
+        xhr.abort();
+    });
+
+    describe('a body that has not ended 30 s after its headers', () => {
+        beforeEach(() => jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] }));
+        afterEach(() => jest.useRealTimers());
+
+        test('fetch: the reader is cancelled and the real response passes through as it is', async () => {
+            const { respond, state } = neverEnding('application/json', '{"partial":');
+            const env = withReal(respond, [realRule('return "changed";')]);
+            const pending = env.h.fetch('https://example.test/api/slow');
+            let done = false;
+            pending.then(() => { done = true; });
+            await jest.advanceTimersByTimeAsync(29900);
+            expect(done).toBe(false);
+            await jest.advanceTimersByTimeAsync(200);
+            const res = await pending;
+            expect(res).toBe(env.made[0]);
+            expect(res.bodyUsed).toBe(false);
+            expect(await firstChunk(res)).toBe('{"partial":');
+            // Only the clone was cancelled: the page's branch still flows, so
+            // the source itself is not cancelled.
+            expect(state.cancelled).toBe(false);
+            expect(env.runs).toHaveLength(0);
+            expect(env.logs).toEqual([expect.objectContaining({ status: 200, note: 'Code (real response) skipped — the response did not finish within 30 s' })]);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test('XHR: the real response is delivered, what had arrived first', async () => {
+            const { respond } = neverEnding('application/json', '{"partial":');
+            const env = withReal(respond, [realRule('return "changed";')]);
+            const xhr = env.h.newXHR();
+            xhr.open('GET', 'https://example.test/api/slow');
+            xhr.send();
+            await jest.advanceTimersByTimeAsync(29900);
+            expect(xhr.readyState).toBe(1);
+            await jest.advanceTimersByTimeAsync(200);
+            expect(xhr.readyState).toBe(3);
+            expect(xhr.responseText).toBe('{"partial":');
+            expect(xhr.getResponseHeader('x-splicetap')).toBeNull();
+            expect(env.runs).toHaveLength(0);
+            expect(env.logs[0].note).toBe('Code (real response) skipped — the response did not finish within 30 s');
+            xhr.abort();
+        });
+
+        test('a body that ends in time reaches the code, and leaves no timer behind', async () => {
+            let close;
+            const respond = () => new Response(new ReadableStream({
+                start(c) {
+                    c.enqueue(new TextEncoder().encode('{"slow":'));
+                    close = () => { c.enqueue(new TextEncoder().encode('true}')); c.close(); };
+                }
+            }), { headers: { 'Content-Type': 'application/json' } });
+            const env = withReal(respond, [realRule('return { got: response.json };')]);
+            const pending = env.h.fetch('https://example.test/api/slow-ok');
+            await jest.advanceTimersByTimeAsync(29000);
+            close();
+            await jest.advanceTimersByTimeAsync(0);
+            const res = await pending;
+            expect(await res.json()).toEqual({ got: { slow: true } });
+            expect(env.logs[0].note).toBe('Code (real response)');
+            expect(jest.getTimerCount()).toBe(0);
+        });
+
+        test.each([
+            ['over the cap', () => new Response('x'.repeat(MIB + 1), { headers: { 'Content-Type': 'text/plain' } }), /larger than 1 MiB/],
+            ['unreadable', () => new Response(new ReadableStream({ start(c) { c.error(new Error('reset')); } }), { headers: { 'Content-Type': 'application/json' } }), /could not be read/],
+            ['an event stream (never read)', () => neverEnding('text/event-stream').respond(), /event stream does not end/]
+        ])('%s: no timer is left behind', async (label, respond, note) => {
+            const env = withReal(respond, [realRule('return "changed";')]);
+            const res = await env.h.fetch('https://example.test/api/x');
+            expect(res).toBe(env.made[0]);
+            expect(env.logs[0].note).toMatch(note);
+            expect(jest.getTimerCount()).toBe(0);
+        });
+    });
+
     test('XHR: a body that is not text is delivered as it arrives, unchanged', async () => {
         const { h, logs } = withReal(() => new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'application/octet-stream' } }),
             [realRule('return "changed";')]);
@@ -549,50 +666,59 @@ describe('P6-1: the key names the input, everywhere', () => {
     });
 });
 
-describe('P6-1: EventSource', () => {
-    function esWithReal(respond, rules) {
+describe('P6-1: EventSource connects natively at once', () => {
+    function esWithReal(rules, settings = CODE_ON) {
         const built = [];
         class NativeES extends EventTarget {
-            constructor(url, init) { super(); this._url = url; this._init = init; built.push(this); }
+            constructor(url, init) { super(); this._url = url; this._init = init; this._state = 0; built.push(this); }
             get url() { return this._url; }
-            get readyState() { return 0; }
-            close() {}
+            get readyState() { return this._state; }
+            get withCredentials() { return !!(this._init && this._init.withCredentials); }
+            close() { this._state = 2; }
+            serverOpen() { this._state = 1; this.dispatchEvent(new Event('open')); }
+            serverEvent(data) { this.dispatchEvent(new MessageEvent('message', { data, origin: new URL(this._url).origin })); }
         }
         for (const [name, value] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSED', 2]]) {
             Object.defineProperty(NativeES, name, { value, enumerable: true });
             Object.defineProperty(NativeES.prototype, name, { value, enumerable: true });
         }
         const calls = [];
-        const h = createInterceptor({ EventSource: NativeES, originalFetch: async (...args) => { calls.push(args); return respond(...args); } });
+        const h = createInterceptor({ EventSource: NativeES, originalFetch: async (...args) => { calls.push(args); return new Response(''); } });
         const logs = h.collect(h.channels.log);
-        h.syncState({ rules, settings: CODE_ON });
-        return { h, built, calls, logs };
+        const runs = h.collect('__splicetap_code_run__');
+        h.syncState({ rules, settings });
+        return { h, built, calls, logs, runs };
     }
 
-    test('the stream is fetched as EventSource asks for it, read to its end, and the code\'s answer served as events', async () => {
-        const { h, built, calls, logs } = esWithReal(() => new Response('data: one\n\ndata: two\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
-            [realRule('return response.body.replace(/one/, "uno");')]);
+    test('no fetch and no run: the native stream opens and its events reach the page, and the log says why', async () => {
+        const { h, built, calls, logs, runs } = esWithReal([realRule('return "changed";')]);
         const es = new h.window.EventSource('https://example.test/api/stream', { withCredentials: true });
         const seen = [];
+        es.addEventListener('open', () => seen.push('open'));
         es.addEventListener('message', (e) => seen.push(e.data));
         await settle(30);
-        expect(seen).toEqual(['uno', 'two']);
-        expect(built).toHaveLength(0);
-        expect(calls).toHaveLength(1);
-        expect(calls[0][1].headers.get('accept')).toBe('text/event-stream');
-        expect(calls[0][1].cache).toBe('no-store');
-        expect(calls[0][1].credentials).toBe('include');
-        expect(logs).toEqual([expect.objectContaining({ ruleId: 'real1', status: 200, note: 'EventSource — Code (real response)' })]);
+        expect(built).toHaveLength(1);
+        expect(built[0].url).toBe('https://example.test/api/stream');
+        expect(built[0].withCredentials).toBe(true);
+        built[0].serverOpen();
+        built[0].serverEvent('one');
+        built[0].serverEvent('two');
+        expect(seen).toEqual(['open', 'one', 'two']);
+        expect(calls).toHaveLength(0);
+        expect(runs).toHaveLength(0);
+        expect(logs).toEqual([expect.objectContaining({
+            ruleId: 'real1', note: 'EventSource — Code (real response) skipped — an EventSource stream does not end'
+        })]);
         es.close();
     });
 
-    test('when the code does not apply, the stand-in connects natively', async () => {
-        const { h, built, logs } = esWithReal(() => new Response('data: x\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
-            [realRule('throw new Error("no");')]);
+    test('code responses off still says so, and connects natively as before', async () => {
+        const { h, built, calls, logs } = esWithReal([realRule('return 1;')], { allowCodeResponses: false });
         const es = new h.window.EventSource('https://example.test/api/stream');
         await settle(30);
         expect(built).toHaveLength(1);
-        expect(logs[0].note).toBe('EventSource — Code response threw: no');
+        expect(calls).toHaveLength(0);
+        expect(logs[0].note).toBe('EventSource — Code responses are turned off in Settings');
         es.close();
     });
 });

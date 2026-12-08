@@ -3,8 +3,9 @@
  * P6-1, in a real browser: a code response that receives the REAL response
  * (response.codeInput 'response'). The request reaches the harness's local
  * server first; the code sees its status, headers and JSON and returns what
- * changes. A body that is not text or is over 1 MiB, and code that throws,
- * pass the real response through unchanged. Without codeInput a code rule
+ * changes. A body that is not text, an event stream or over 1 MiB, and
+ * code that throws, pass the real response through unchanged; an
+ * EventSource connects natively at once. Without codeInput a code rule
  * behaves as before: no request leaves. Then the editor's "Code receives"
  * control, in both hosts, and axe on the options host.
  *
@@ -233,22 +234,66 @@ describe('P6-1: code on the real response, fetch and XHR', () => {
         expect(entries.every((e) => e.note === undefined)).toBe(true);
     });
 
-    test('EventSource: the stream is read, transformed and served as events', async () => {
-        await setRules([realRule('es', '*/rt/es/*', 'return response.body.replace("one", "uno");')]);
-        const body = encodeURIComponent('data: one\n\ndata: two\n\n');
+    test('EventSource: connects natively at once and gets the server\'s events, with one request at the server', async () => {
+        await setRules([realRule('es', '*/rt/es/*', 'return "changed";')]);
         const seen = await page.evaluate((u) => new Promise((resolve) => {
             const es = new EventSource(u);
-            const data = [];
+            const events = [];
+            const done = () => { es.close(); resolve(events); };
+            es.onopen = () => events.push('open');
             es.onmessage = (e) => {
-                data.push(e.data);
-                if (data.length === 2) { es.close(); resolve(data); }
+                events.push(e.data);
+                if (events.length === 3) done();
             };
-            setTimeout(() => { es.close(); resolve(data); }, 4000);
-        }), `/rt/es/text?type=text/event-stream&body=${body}`);
-        expect(seen).toEqual(['uno', 'two']);
+            es.onerror = () => { events.push('error'); done(); };
+            setTimeout(done, 4000);
+        }), '/rt/es/sse?gap=100');
+        expect(seen).toEqual(['open', 'tick 1', 'tick 2']);
         const [entry] = await logFor('es');
-        expect(entry.note).toBe('EventSource — Code (real response)');
-        expect(reached('/rt/es/text')).toBe(1);
+        expect(entry.note).toBe('EventSource — Code (real response) skipped — an EventSource stream does not end');
+        await sleep(300);
+        expect(reached('/rt/es/sse')).toBe(1);
+        expect(pageErrors()).toEqual([]);
+    });
+
+    test('a fetch or XHR of an event stream that never ends passes through unread, its first chunk at once', async () => {
+        await setRules([realRule('sse', '*/rt/sse-real/*', 'return "changed";')]);
+        const url = '/rt/sse-real/sse?gap=500';
+        const res = await page.evaluate(async (u) => {
+            const started = performance.now();
+            const r = await fetch(u);
+            const reader = r.body.getReader();
+            const { value } = await reader.read();
+            const ms = performance.now() - started;
+            await reader.cancel();
+            return { status: r.status, marker: r.headers.get('x-splicetap'), type: r.headers.get('content-type'), first: new TextDecoder().decode(value), ms };
+        }, url);
+        expect(res).toEqual(expect.objectContaining({ status: 200, marker: null, type: 'text/event-stream' }));
+        expect(res.first).toMatch(/^data: tick 1\n\n/);
+        expect(res.ms).toBeLessThan(2000);
+        const xhr = await page.evaluate((u) => new Promise((resolve) => {
+            const x = new XMLHttpRequest();
+            const started = performance.now();
+            x.onprogress = () => {
+                if (!x.responseText.includes('tick 1')) return;
+                const out = { readyState: x.readyState, status: x.status, marker: x.getResponseHeader('x-splicetap'), text: x.responseText, ms: performance.now() - started };
+                x.abort();
+                resolve(out);
+            };
+            x.open('GET', u);
+            x.send();
+            setTimeout(() => resolve(null), 5000);
+        }), url);
+        expect(xhr).toEqual(expect.objectContaining({ readyState: 3, status: 200, marker: null }));
+        expect(xhr.text).toMatch(/^data: tick 1\n\n/);
+        expect(xhr.ms).toBeLessThan(2000);
+        const entries = await logFor('sse', 2);
+        expect(entries.map((e) => e.note)).toEqual([
+            'Code (real response) skipped — a server-sent event stream does not end',
+            'Code (real response) skipped — a server-sent event stream does not end'
+        ]);
+        expect(reached('/rt/sse-real/sse')).toBe(2); // once each, never re-sent
+        expect(pageErrors()).toEqual([]);
     });
 
     test('ran without extension errors', () => {

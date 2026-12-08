@@ -1317,7 +1317,7 @@
                   <option value="request">the request</option>
                   <option value="response">the request and the real response</option>
                 </select>
-                <span class="tm-hint" id="tmCodeInputHint">With the real response, the request is sent first and your code runs on the response, read to its end. A response that is not text, or is larger than 1 MiB, is passed through unchanged. Try a URL checks matching only; it sends nothing, so it has no real response.</span>
+                <span class="tm-hint" id="tmCodeInputHint">With the real response, the request is sent first and your code runs on the response, read to its end. A response that is not text, is larger than 1 MiB, or has not ended within 30 s (an event stream never ends) is passed through unchanged. Try a URL checks matching only; it sends nothing, so it has no real response.</span>
               </div>
 
               <div class="tm-field" data-types="mock" id="tmCodeField">

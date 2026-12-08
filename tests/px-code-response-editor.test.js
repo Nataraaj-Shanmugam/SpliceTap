@@ -73,7 +73,7 @@ describe('P6-1: the "Code receives" control', () => {
         ]);
         expect(select.value).toBe('request');
         expect(select.getAttribute('aria-describedby').split(' ')).toContain('tmCodeInputHint');
-        expect(h.$('tmCodeInputHint').textContent).toMatch(/not text, or is larger than 1 MiB, is passed through unchanged/);
+        expect(h.$('tmCodeInputHint').textContent).toMatch(/not text, is larger than 1 MiB, or has not ended within 30 s \(an event stream never ends\) is passed through unchanged/);
         expect(h.$('tmCodeInputHint').textContent).toMatch(/Try a URL .* has no real response/);
     });
 

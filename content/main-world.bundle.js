@@ -3033,9 +3033,11 @@
     // first (as patch mode sends it), and the code receives the request and
     // the real response, read to its end. What it returns replaces only
     // what it names (codeOverReal). The real response passes through
-    // unchanged, with a note, when it is not text, is over
-    // CODE_RESPONSE_MAX_BYTES, cannot be read, or the code does not answer
-    // with a value.
+    // unchanged, with a note, when it is not text, is an event stream, is
+    // over CODE_RESPONSE_MAX_BYTES, has not ended within
+    // CODE_READ_TIMEOUT_MS, cannot be read, or the code does not answer
+    // with a value. An EventSource connects natively at once: its stream
+    // does not end, so there is never a whole response to hand over.
 
     const CODE_OFF_NOTE = 'Code responses are turned off in Settings';
     // Chrome 120-137 has no per-extension switch: Developer mode allows user
@@ -3061,6 +3063,13 @@
     const CODE_REAL_NOTE = 'Code (real response)';
     const CODE_REAL_SKIP = 'Code (real response) skipped — ';
     const CODE_REAL_UNDEFINED_NOTE = CODE_REAL_SKIP + 'the code returned undefined';
+    const CODE_REAL_ES_NOTE = CODE_REAL_SKIP + 'an EventSource stream does not end';
+    // P6-1: how long the real body may take to end, counted from its
+    // headers. A body still arriving then (a long poll, a slow download, a
+    // stream with no event-stream type) passes through as it is, so the
+    // page is not held up for longer than a run of the code may take.
+    const CODE_READ_TIMEOUT_MS = CODE_RUN_TIMEOUT_MS;
+    const CODE_READ_TIMEOUT_NOTE = CODE_REAL_SKIP + `the response did not finish within ${CODE_READ_TIMEOUT_MS / 1000} s`;
 
     function noteRecord(note) {
         const record = objectCreate(null);
@@ -3332,7 +3341,9 @@
     /**
      * P6-1: why a real response cannot be handed to code, judged from its
      * type, status and headers before any of the body is read — or null. A
-     * response with no body (204, 304, HEAD) can be: its body is ''.
+     * response with no body (204, 304, HEAD) can be: its body is ''. A
+     * server-sent event stream is text but does not end, so waiting for its
+     * end would hold the page's events back; it passes through unread.
      */
     function realSkipBeforeReading(real, method) {
         const type = real.type;
@@ -3341,6 +3352,7 @@
         }
         if (hasNoBody(real.status, method)) return null;
         const essence = mimeEssence(real.headers.get('content-type'));
+        if (essence === 'text/event-stream') return CODE_REAL_SKIP + 'a server-sent event stream does not end';
         if (!isTextualMimeEssence(essence)) {
             return CODE_REAL_SKIP + `the response is not text (${slice(essence || 'no content type', 0, 80)})`;
         }
@@ -3354,7 +3366,8 @@
      * statusText, headers, contentType, bytes, text, input}: `input` is what
      * the code receives as `response`. `decode(buffer, contentType)` turns
      * the bytes into text, as the caller's API would (fetch: UTF-8; XHR: its
-     * charset rules). A streamed body is read to its end first.
+     * charset rules). A streamed body is read to its end first, for at most
+     * CODE_READ_TIMEOUT_MS from the headers (when this is called).
      */
     async function readRealForCode(real, method, decode) {
         const skip = realSkipBeforeReading(real, method);
@@ -3369,20 +3382,10 @@
             } catch (error) {
                 return noteRecord(CODE_REAL_SKIP + 'the response could not be read');
             }
-            while (reader) {
-                let step;
-                try {
-                    step = await reader.read();
-                } catch (error) {
-                    return noteRecord(CODE_REAL_SKIP + 'the response could not be read');
-                }
-                if (step.done) break;
-                total += step.value.byteLength;
-                if (total > CODE_RESPONSE_MAX_BYTES) {
-                    reader.cancel().catch(() => {});
-                    return noteRecord(CODE_REAL_SKIP + `the response is larger than ${CODE_RESPONSE_MAX_BYTES / 1048576} MiB`);
-                }
-                chunks[chunks.length] = step.value;
+            if (reader) {
+                const outcome = await readToEnd(reader, chunks);
+                if (outcome !== null) return noteRecord(outcome);
+                for (let i = 0; i < chunks.length; i++) total += chunks[i].byteLength;
             }
         }
         const bytes = new NativeUint8Array(total);
@@ -3402,6 +3405,43 @@
         read.text = text;
         read.input = codeResponseInput(real, text);
         return read;
+    }
+
+    /**
+     * P6-1: read a clone's body into `chunks` until it ends — null — or a
+     * skip note: over CODE_RESPONSE_MAX_BYTES, an error, or still arriving
+     * CODE_READ_TIMEOUT_MS after the start. Over the cap or the deadline the
+     * clone's reader is cancelled; cancelling resolves a pending read as
+     * done, and the original response, a separate branch, is untouched. The
+     * deadline's timer is cleared however the read ends.
+     */
+    async function readToEnd(reader, chunks) {
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            reader.cancel().catch(() => {});
+        }, CODE_READ_TIMEOUT_MS);
+        try {
+            let total = 0;
+            for (;;) {
+                let step;
+                try {
+                    step = await reader.read();
+                } catch (error) {
+                    return timedOut ? CODE_READ_TIMEOUT_NOTE : CODE_REAL_SKIP + 'the response could not be read';
+                }
+                if (timedOut) return CODE_READ_TIMEOUT_NOTE;
+                if (step.done) return null;
+                total += step.value.byteLength;
+                if (total > CODE_RESPONSE_MAX_BYTES) {
+                    reader.cancel().catch(() => {});
+                    return CODE_REAL_SKIP + `the response is larger than ${CODE_RESPONSE_MAX_BYTES / 1048576} MiB`;
+                }
+                chunks[chunks.length] = step.value;
+            }
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /**
@@ -5774,7 +5814,6 @@
         state.closed = false;
         state.timers = [];
         state.lastEventId = '';
-        state.onClose = null;
         const wanted = objectCreate(null); // event types to re-dispatch from the native object
         const forwarded = objectCreate(null);
         let origin = '';
@@ -5844,7 +5883,6 @@
             state.readyState = ES_CLOSED;
             for (let i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
             state.timers = [];
-            if (typeof state.onClose === 'function') state.onClose(); // P6-1: a real request still being read
             if (state.native) {
                 if (nativeEventSourceClose) reflectApply(nativeEventSourceClose, state.native, []);
                 else state.native.close();
@@ -6113,7 +6151,11 @@
                 return;
             }
             if (cfg.codeInput === 'response') {
-                eventSourceCodeOverReal(facade, rule, absUrl, fn, cfg, outcome);
+                // P6-1: an event stream does not end, so there is never a
+                // whole real response to hand the code; waiting for one would
+                // leave the page with no open and no error. Connect as it is.
+                logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${CODE_REAL_ES_NOTE}` }));
+                facade.connect(absUrl);
                 return;
             }
             (async () => {
@@ -6130,52 +6172,6 @@
         }
         serveEventSourceMock(facade, rule, absUrl, cfg.statusCode, renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
             cfg.delay, outcome());
-    }
-
-    /**
-     * P6-1: code that receives the real response, for an EventSource. The
-     * stream is fetched as the native object requests it (GET, Accept:
-     * text/event-stream, no cache, credentials as withCredentials says) and
-     * read to its end — a stream that never ends never reaches the code, and
-     * one over CODE_RESPONSE_MAX_BYTES passes through. The code's answer is
-     * served as a mock's events are. When it does not apply, the stand-in
-     * connects natively, so the server sees the request a second time, as
-     * it would on a reconnect.
-     */
-    function eventSourceCodeOverReal(facade, rule, absUrl, fn, cfg, outcome) {
-        const controller = new AbortController();
-        facade.state.onClose = () => controller.abort();
-        (async () => {
-            const request = codeRequest(absUrl, 'GET', EMPTY_RECORD, null);
-            let real = null;
-            try {
-                const headers = new NativeHeaders();
-                headers.set('Accept', 'text/event-stream');
-                real = await originalFetch(absUrl, {
-                    __proto__: null,
-                    headers,
-                    cache: 'no-store',
-                    credentials: facade.withCredentials ? 'include' : 'same-origin',
-                    signal: controller.signal
-                });
-            } catch (error) {
-                real = null;
-            }
-            if (facade.state.closed) return;
-            let produced = real ? await readRealForCode(real, 'GET', utf8Text) : noteRecord(CODE_REAL_SKIP + 'the request failed');
-            if (facade.state.closed) return;
-            if (produced.note === undefined) produced = await runCode(fn, request, rule, produced);
-            if (facade.state.closed) return;
-            facade.state.onClose = null;
-            if (produced.note !== undefined) {
-                log(`Code response not applied to the real response of EventSource ${absUrl} (Rule: ${rule.name}): ${produced.note}`);
-                logInterception(rule, absUrl, 'GET', real ? real.status : null, outcome({ note: `${ES_NOTE} — ${produced.note}` }));
-                facade.connect(absUrl);
-                return;
-            }
-            serveEventSourceMock(facade, rule, absUrl, produced.status, produced.text, cfg.delay,
-                outcome({ note: `${ES_NOTE} — ${CODE_REAL_NOTE}` }));
-        })();
     }
 
     /** The connection fails: `error`, and CLOSED with no reconnect. */
