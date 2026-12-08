@@ -264,7 +264,8 @@ Both live in the popup's **Data** tab.
 - A blank response body is served empty.
 - Unsaved work in the editor is kept as a draft (per tab, in session storage) and offered back the next time the editor opens — "Restore your unsaved rule?" — so a dev-server reload no longer loses it.
 - The editor's **Try a URL** box, and a **Captured response** panel when the rule was made from a capture.
-- Under the header: **This tab: N intercepted · last 5 s ago** (or "Nothing intercepted on this tab yet").
+- Under the header: **This tab: N intercepted · last 5 s ago** (or "Nothing intercepted on this tab yet"). Once anything was intercepted there, the line is a button that opens **Rules that fired on this tab**: each rule's name, hit count and last URL (redacted, as the log is), most hits first, announced to screen readers when it opens.
+- **The toolbar badge, per tab.** On a tab where rules fired since it last loaded, the badge shows how many distinct rules fired there (teal), and its tooltip says so: "SpliceTap: 3 rules fired on this tab (12 requests); 5 rules on". Every other tab shows how many rules are on (blue). **CHAOS**, **REC** and **OFF** still replace the number on every tab. Both mocks answered in the page and, with the network observer on, header, query-parameter and all-request rules count. The count starts again when the tab loads a new page or its URL changes (a `#fragment` change alone keeps it), and is dropped when the tab closes. It is kept in session storage, so it survives the service worker restarting but not the browser.
 - Rule rows show **Shadowed by …** when an earlier rule takes precedence for the same requests.
 - The context-menu entry is "New SpliceTap rule for this site…".
 - The popup footer counter is labelled "today".
@@ -476,6 +477,8 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 }
 ```
 `match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`.
+
+`chrome.storage.session` (memory only, gone when the browser closes) holds the interception log and, under `spliceTapTabHits`, each open tab's per-tab badge count: `{ "[tabId]": { "url": "https://app.example.com/orders", "since": 1767225600000, "requests": 12, "rules": { "rule_123456789": { "name": "User Profile API", "hits": 9, "lastUrl": "https://api.example.com/users/[redacted]" } } } }`.
 
 ## Contributing
 

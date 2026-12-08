@@ -40,6 +40,36 @@
         return 'This tab: ' + count + ' · last ' + formatAgo(Number(now) - last);
     }
 
+    // ---- P6-4: the rules that fired on this tab ---------------------------
+
+    /** "1 hit", "12 hits". */
+    function hitsLabel(n) {
+        const count = Math.max(0, Math.floor(Number(n) || 0));
+        return count + ' hit' + (count === 1 ? '' : 's');
+    }
+
+    /**
+     * The line above the list. `hits` is getTabHits' answer: { rules, requests }.
+     * "3 rules fired since this tab last loaded (12 requests)."
+     */
+    function tabFiredSummary(hits) {
+        const rules = hits && Array.isArray(hits.rules) ? hits.rules.length : 0;
+        if (rules === 0) return 'No rule has fired on this tab since it last loaded.';
+        const requests = Math.max(0, Math.floor(Number(hits.requests) || 0));
+        return rules + ' rule' + (rules === 1 ? '' : 's') + ' fired since this tab last loaded ('
+            + requests + ' request' + (requests === 1 ? '' : 's') + ').';
+    }
+
+    /** What is announced when the list opens: the summary, then the first few rules by name. */
+    function tabFiredAnnouncement(hits) {
+        const list = hits && Array.isArray(hits.rules) ? hits.rules : [];
+        const summary = tabFiredSummary(hits);
+        if (list.length === 0) return summary;
+        const named = list.slice(0, 3).map((r) => String((r && r.name) || '(unnamed rule)') + ', ' + hitsLabel(r && r.hits));
+        const more = list.length > 3 ? '; and ' + (list.length - 3) + ' more' : '';
+        return summary + ' ' + named.join('; ') + more + '.';
+    }
+
     // ---- PER-59: the shadowing chip --------------------------------------
 
     /**
@@ -502,6 +532,7 @@
     const api = {
         browserMajor, buildLabel, versionText, buildDiagnostics, bugReportUrl, ISSUES_URL,
         formatAgo, tabStatusText,
+        hitsLabel, tabFiredSummary, tabFiredAnnouncement, // P6-4
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,
         normalizeConversion, importSummary,

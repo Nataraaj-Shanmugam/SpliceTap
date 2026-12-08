@@ -49,6 +49,18 @@ All notable changes to SpliceTap are recorded here. The format follows
   extension pages only, with inputs bounded as `explainMatch`'s are (a URL up
   to 4096 characters, 100 headers, a body up to 1 MiB). The panel sends a
   request body only when it is at most 64 KiB.
+- Per-tab badge (P6-4): on a tab where rules fired since it last loaded, the
+  toolbar badge shows how many distinct rules fired there (teal), with a
+  tooltip such as "SpliceTap: 3 rules fired on this tab (12 requests); 5 rules
+  on"; other tabs keep the global count. CHAOS, REC and OFF still win on every
+  tab. In-page interceptions and the network observer's matches both count.
+  The count resets when the tab loads a page or its URL changes (not on a
+  `#fragment` change alone), lives in `chrome.storage.session` under
+  `spliceTapTabHits`, and is dropped when the tab closes. No new permission.
+  The popup's "This tab" line is now a disclosure button for **Rules that
+  fired on this tab** (name, hit count, last URL redacted), announced when it
+  opens, served by a new background message, `getTabHits` (extension pages
+  only).
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

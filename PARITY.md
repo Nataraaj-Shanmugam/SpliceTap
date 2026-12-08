@@ -111,6 +111,7 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 | Requestly | SpliceTap | Notes |
 |---|---|---|
 | Enable/disable rules, master switch | ✅ | Plus toggle-all; badge shows count / OFF / REC. |
+| Per-tab badge, "rules fired on this tab" | ✅ | The badge on each tab counts the distinct rules that fired there since its last navigation, with a tooltip giving rules and requests; CHAOS, REC and OFF still win on every tab. The popup's "This tab" line opens the list of those rules with hit counts and the last (redacted) URL. No extra permission. |
 | Rule order / precedence | ✅ | First match wins; reordering changes the winner. |
 | Rule groups | ✅ | Named groups switched on and off as a unit, with a filter and "Move to group"; imported from Requestly. Precedence still follows the full list order. |
 | "Test" a rule | ✅ | The editor's **Try a URL** box checks a URL (and optionally method, page and body) against the rule, condition by condition, says whether Chrome's network layer would handle it, and warns when an earlier rule takes precedence. Rows show "Shadowed by …" chips and live hit counts. From a real request, the DevTools panel's **Why not matched?** names the rule that handled it, or the three closest rules that are switched on, each with the condition it fails (URL, method, header, GraphQL, payload, page domain, resource type, call filter, or "applied by Chrome" for network-layer rules). Requestly instead opens a page and reports whether the rule applied. |

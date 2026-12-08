@@ -106,6 +106,19 @@ const CAPTURE_MAX_BODY = 100 * 1024;
 const CAPTURE_MAX_HEADERS = 100;
 const CAPTURE_HEADER_VALUE_MAX = 8192;
 
+// P6-4: which rules fired on each tab since its last top-level navigation, in
+// session storage (so a worker restart keeps them; the browser closing clears
+// them). Per tab, at most TAB_HITS_RULES_MAX rules are kept, the least
+// recently fired going first.
+const TAB_HITS_KEY = 'spliceTapTabHits';
+const TAB_HITS_RULES_MAX = 200;
+// Tabs' badges are redrawn this long after their counts change, so a burst of
+// requests costs one redraw per tab instead of one per request.
+const TAB_BADGE_DEBOUNCE_MS = 150;
+// Badge colours. A tab's "rules fired" count is teal, so it is not read as
+// the blue "rules on" count every other tab shows.
+const BADGE_COLORS = { rulesOn: '#1e63f5', fired: '#0e7490', chaos: '#b91c1c', rec: '#b45309', off: '#6b7280' };
+
 class SpliceTapBackground {
     constructor() {
         this.storage = new SpliceTapStorage();
@@ -134,6 +147,15 @@ class SpliceTapBackground {
         // closes. Capture is off unless the user explicitly arms it.
         this.captures = [];
         this.MAX_CAPTURES = 25;
+
+        // P6-4: { [tabId]: { url, since, requests, rules: { [ruleId]: { name,
+        // type, hits, lastUrl, lastTs } } } } — the rules that fired on each
+        // tab since its last top-level navigation. A tab listed here has its
+        // own badge and tooltip; every other tab shows the global ones.
+        this.tabHits = {};
+        this._tabBadgeDirty = new Set();
+        this._tabBadgeTimer = null;
+        this._tabBadgeChain = Promise.resolve();
 
         // Throttle for persisting stats + the interception log, to avoid a
         // storage write on every single intercepted request.
@@ -318,6 +340,12 @@ class SpliceTapBackground {
         }
         this._applyStatsIncrement(1);
 
+        // P6-4: the tab's own count, for its badge and the popup's list. A
+        // chaos failure is no rule's, so it is not counted.
+        if (!isChaos && sender && sender.tab && Number.isInteger(sender.tab.id) && sender.tab.id >= 0) {
+            this._countTabHit(sender.tab.id, entry, sender.tab.url);
+        }
+
         // Q-26/G-6: hitCount was defined in the schema and rendered in the UI
         // but nothing ever incremented it. Bumped in-memory immediately (so a
         // getRules() call right after reflects it); the write to storage rides
@@ -440,37 +468,227 @@ class SpliceTapBackground {
      * fail. It therefore outranks the other states and is shown in red.
      */
     async updateBadge() {
+        // P6-4: a tab with its own badge holds explicit values, which Chrome
+        // shows over the global ones, so every such tab is redrawn too: a
+        // CHAOS, REC or OFF that just started must show there as well. Queued
+        // before the global calls, from the state as it is now.
+        for (const [key, tab] of Object.entries(this.tabHits || {})) {
+            if (tab && tab.drawn) this._markTabBadge(Number(key));
+        }
+        const tabs = this._flushTabBadges();
         try {
-            const chaosOn = !!(this.settings
-                && this.settings.chaosMode
-                && this.settings.chaosMode.enabled);
-            const capturing = !!(this.settings && this.settings.captureArmed);
-            // B3-GROUPS: rules in force, not merely switched on.
-            const enabledCount = (this.rules || []).filter((r) => this._isEffective(r)).length;
-
-            let text = '';
-            let color = '#1e63f5';
-
-            if (chaosOn && this.isActive) {
-                text = 'CHAOS';
-                color = '#b91c1c';
-            } else if (capturing && this.isActive) {
-                // Capture records real response bodies, so it gets the same
-                // treatment as chaos mode: impossible to leave running unnoticed.
-                text = 'REC';
-                color = '#b45309';
-            } else if (!this.isActive) {
-                text = 'OFF';
-                color = '#6b7280';
-            } else if (enabledCount > 0) {
-                text = String(enabledCount > 99 ? '99+' : enabledCount);
-            }
-
+            const { text, color, title } = this._badgeFor(null);
             await chrome.action.setBadgeText({ text });
             if (text) await chrome.action.setBadgeBackgroundColor({ color });
+            if (typeof chrome.action.setTitle === 'function') await chrome.action.setTitle({ title });
         } catch (error) {
             // Badge is a hint, never a feature — never let it break a state change.
         }
+        await tabs;
+    }
+
+    /**
+     * PROD-5 / PROD-6 / P6-4: the badge text, colour and tooltip, globally
+     * (`tabId` null) or for one tab.
+     *
+     * CHAOS, REC and OFF outrank everything, on every tab: they are the
+     * states that must never be left on unnoticed, so a tab's own count can
+     * never hide them. Otherwise a tab where rules fired since its last
+     * navigation shows how many distinct rules fired there (teal), and every
+     * other tab shows how many rules are in force (blue). The tooltip carries
+     * both numbers.
+     */
+    _badgeFor(tabId) {
+        const chaosOn = !!(this.settings && this.settings.chaosMode && this.settings.chaosMode.enabled);
+        const capturing = !!(this.settings && this.settings.captureArmed);
+        // B3-GROUPS: rules in force, not merely switched on.
+        const enabledCount = (this.rules || []).filter((r) => this._isEffective(r)).length;
+        const tab = tabId === null || tabId === undefined ? null : (this.tabHits || {})[tabId];
+        const fired = tab ? Object.keys(tab.rules || {}).length : 0;
+        const requests = tab ? tab.requests || 0 : 0;
+        const count = (n) => String(n > 99 ? '99+' : n);
+        const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+        const rulesOn = `${plural(enabledCount, 'rule')} on`;
+        const firedPart = fired > 0 ? `${plural(fired, 'rule')} fired on this tab (${plural(requests, 'request')})` : '';
+        let text = '';
+        let color = BADGE_COLORS.rulesOn;
+        let state = '';
+        if (chaosOn && this.isActive) {
+            text = 'CHAOS';
+            color = BADGE_COLORS.chaos;
+            const rate = Number(this.settings.chaosMode.failureRate);
+            state = `chaos mode is on${rate > 0 && rate <= 1 ? ` (${Math.round(rate * 100)}% of requests fail)` : ''}`;
+        } else if (capturing && this.isActive) {
+            // Capture records real response bodies, so it gets the same
+            // treatment as chaos mode: impossible to leave running unnoticed.
+            text = 'REC';
+            color = BADGE_COLORS.rec;
+            state = 'recording responses (Capture is on)';
+        } else if (!this.isActive) {
+            text = 'OFF';
+            color = BADGE_COLORS.off;
+            state = 'off';
+        } else if (fired > 0) {
+            text = count(fired);
+            color = BADGE_COLORS.fired;
+        } else if (enabledCount > 0) {
+            text = count(enabledCount);
+        }
+        const parts = [state, firedPart, rulesOn].filter(Boolean);
+        return { text, color, title: `SpliceTap: ${parts.join('; ')}` };
+    }
+
+    /**
+     * P6-4: count one interception-log entry against the tab it came from.
+     * An entry stamped before the tab's last navigation (a batch the previous
+     * page sent as it unloaded) belongs to that page, and is not counted.
+     */
+    _countTabHit(tabId, entry, tabUrl) {
+        let tab = this.tabHits[tabId];
+        if (tab && typeof entry.ts === 'number' && typeof tab.since === 'number' && entry.ts < tab.since) return;
+        if (!tab) {
+            tab = { url: null, since: null, requests: 0, rules: {} };
+            this.tabHits[tabId] = tab;
+        }
+        // The page's URL, when the tab was not seen loading (it loaded before
+        // this worker started): what tells a later #hash change from a new page.
+        if (!tab.url && typeof tabUrl === 'string') tab.url = tabUrl;
+        const ruleId = entry.ruleId;
+        const ts = typeof entry.ts === 'number' ? entry.ts : Date.now();
+        const rule = this._ruleById(ruleId);
+        const hit = tab.rules[ruleId] || { name: '', type: '', hits: 0, lastUrl: '', lastTs: 0 };
+        hit.hits += 1;
+        // Already redacted, as the log is: the interceptor redacts what it
+        // logs, and the network observer redacts the URL Chrome reports.
+        hit.lastUrl = entry.url;
+        hit.lastTs = ts;
+        hit.name = String((rule && rule.name) || entry.ruleName || '').slice(0, LOG_TEXT_MAX);
+        hit.type = String((rule && rule.type) || entry.ruleType || 'mock').slice(0, 32);
+        // Re-inserted, so key order is least recently fired first.
+        delete tab.rules[ruleId];
+        tab.rules[ruleId] = hit;
+        const ids = Object.keys(tab.rules);
+        for (const old of ids.slice(0, Math.max(0, ids.length - TAB_HITS_RULES_MAX))) delete tab.rules[old];
+        tab.requests += 1;
+        this._markTabBadge(tabId);
+        this._scheduleTabBadges();
+    }
+
+    /**
+     * P6-4: the tab navigated (a new document, or a new URL other than a
+     * fragment change), so its count starts again. Anything stamped before
+     * now belongs to the page it left. The tab keeps an entry, so its badge
+     * is still redrawn — now with the global count — on the next change.
+     */
+    _resetTabHits(tabId, url) {
+        if (!Number.isInteger(tabId) || tabId < 0) return;
+        const before = this.tabHits[tabId];
+        const drawn = !!(before && before.drawn);
+        this.tabHits[tabId] = {
+            url: typeof url === 'string' ? url : (before && before.url) || null,
+            since: Date.now(),
+            requests: 0,
+            rules: {},
+            ...(drawn ? { drawn } : {})
+        };
+        if (drawn) {
+            this._markTabBadge(tabId);
+            this._flushTabBadges();
+        }
+        if (before && (before.requests > 0 || drawn)) this._persistTabHits();
+    }
+
+    _markTabBadge(tabId) {
+        if (Number.isInteger(tabId) && tabId >= 0) this._tabBadgeDirty.add(tabId);
+    }
+
+    _scheduleTabBadges() {
+        if (this._tabBadgeTimer) return;
+        this._tabBadgeTimer = setTimeout(() => {
+            this._tabBadgeTimer = null;
+            this._flushTabBadges();
+        }, TAB_BADGE_DEBOUNCE_MS);
+    }
+
+    /**
+     * P6-4: draw the badge and tooltip of every tab whose numbers changed.
+     *
+     * Flushes run one after another: two overlapping ones could otherwise
+     * interleave their three calls for the same tab and leave, say, an older
+     * tooltip under a newer count. Each computes its values when it runs, so
+     * the last one always draws the current state. The returned promise
+     * settles once this flush (and every earlier one) has drawn.
+     */
+    _flushTabBadges() {
+        if (this._tabBadgeTimer) {
+            clearTimeout(this._tabBadgeTimer);
+            this._tabBadgeTimer = null;
+        }
+        const dirty = Array.from(this._tabBadgeDirty);
+        this._tabBadgeDirty.clear();
+        const draw = async () => {
+            const action = chrome.action;
+            if (!action) return;
+            for (const tabId of dirty) {
+                const tab = this.tabHits[tabId];
+                if (!tab) continue;
+                const { text, color, title } = this._badgeFor(tabId);
+                // From now on this tab holds its own values, so it is redrawn
+                // on every global change (updateBadge) until it closes.
+                tab.drawn = true;
+                try {
+                    await action.setBadgeText({ tabId, text });
+                    if (text) await action.setBadgeBackgroundColor({ tabId, color });
+                    if (typeof action.setTitle === 'function') await action.setTitle({ tabId, title });
+                } catch (error) {
+                    // The tab has closed, or never could show one: nothing to draw.
+                }
+            }
+        };
+        this._tabBadgeChain = this._tabBadgeChain.then(draw, draw);
+        return this._tabBadgeChain;
+    }
+
+    /** P6-4: the tab counts, in session storage (see _persistVolatile). */
+    async _persistTabHits() {
+        try {
+            await chrome.storage.session.set({ [TAB_HITS_KEY]: this.tabHits });
+        } catch (error) {
+            // session storage unavailable — the counts stay in memory
+        }
+    }
+
+    /**
+     * P6-4: getTabHits {tabId} -> { success, tabId, since, requests, rules }.
+     * rules: [{ ruleId, name, type, hits, lastUrl, lastTs }], most hits
+     * first, then most recent. The name is the rule's current one when it
+     * still exists.
+     */
+    _getTabHits(request) {
+        const tabId = request.tabId;
+        if (!Number.isInteger(tabId) || tabId < 0) return { success: false, error: 'tabId must be a tab id' };
+        const tab = this.tabHits[tabId];
+        const rules = tab ? Object.entries(tab.rules || {}).map(([ruleId, hit]) => {
+            const current = this._ruleById(ruleId);
+            return {
+                ruleId,
+                name: (current && current.name) || hit.name || '',
+                type: (current && current.type) || hit.type || 'mock',
+                hits: hit.hits,
+                lastUrl: hit.lastUrl,
+                lastTs: hit.lastTs,
+                exists: !!current
+            };
+        }) : [];
+        rules.sort((a, b) => (b.hits - a.hits) || (b.lastTs - a.lastTs));
+        return {
+            success: true,
+            tabId,
+            since: tab ? tab.since : null,
+            requests: tab ? tab.requests || 0 : 0,
+            rules
+        };
     }
 
     /**
@@ -513,7 +731,8 @@ class SpliceTapBackground {
             try {
                 const sess = await chrome.storage.session.get([
                     'spliceTapInterceptionLog',
-                    'spliceTapCaptures'
+                    'spliceTapCaptures',
+                    TAB_HITS_KEY
                 ]);
                 if (Array.isArray(sess.spliceTapInterceptionLog)) {
                     this.interceptionLog = sess.spliceTapInterceptionLog;
@@ -521,6 +740,8 @@ class SpliceTapBackground {
                 if (Array.isArray(sess.spliceTapCaptures)) {
                     this.captures = sess.spliceTapCaptures;
                 }
+                // P6-4: merged under what arrived while this was loading.
+                this.tabHits = { ...normalizeTabHits(sess[TAB_HITS_KEY]), ...this.tabHits };
             } catch (e) {
                 // session storage unavailable — non-fatal
             }
@@ -777,6 +998,14 @@ class SpliceTapBackground {
                     this.dnrRejected = new Map();
                     this._logClearedAt = Date.now();
                     this._draftsFallback = null; // PER-63: drafts are in session storage, cleared below
+                    // P6-4: the tab counts are in session storage too. Tabs
+                    // with their own badge keep an (empty) entry, so the
+                    // broadcast below redraws them with the global badge.
+                    for (const key of Object.keys(this.tabHits)) {
+                        const tab = this.tabHits[key];
+                        if (tab && tab.drawn) this.tabHits[key] = { url: tab.url, since: Date.now(), requests: 0, rules: {}, drawn: true };
+                        else delete this.tabHits[key];
+                    }
 
                     const cleared = await this.storage.clearAll();
                     try {
@@ -961,6 +1190,11 @@ class SpliceTapBackground {
                     return { success: true, entries };
                 }
 
+                // P6-4: the rules that fired on one tab since it last
+                // navigated (the popup's "This tab" list); extension pages only.
+                case 'getTabHits':
+                    return this._getTabHits(request);
+
                 case 'clearInterceptionLog':
                     this.interceptionLog = [];
                     // Requests made just before the clear may still be in a
@@ -1047,7 +1281,8 @@ class SpliceTapBackground {
         this._lastPersist = now;
 
         try {
-            await chrome.storage.session.set({ spliceTapInterceptionLog: this.interceptionLog });
+            // P6-4: the tab counts ride the same write.
+            await chrome.storage.session.set({ spliceTapInterceptionLog: this.interceptionLog, [TAB_HITS_KEY]: this.tabHits });
         } catch (e) {
             // session storage unavailable — non-fatal
         }
@@ -2284,6 +2519,25 @@ class SpliceTapBackground {
             // wakes before this event arrives.
         });
 
+        // P6-4: a tab's "rules fired" count is since its last top-level
+        // navigation: a document starting to load, or a new URL (a
+        // same-document navigation such as history.pushState). Chrome reports
+        // each of those as status 'loading' — a #hash change too, with the
+        // new URL — so a URL that differs from the known one only in its
+        // fragment is the same page, and keeps its count. 'loading' with no
+        // URL is a reload (or the same URL again): a new document. Host
+        // permissions give us the URLs; nothing here needs webNavigation.
+        chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+            if (!changeInfo || (changeInfo.status !== 'loading' && typeof changeInfo.url !== 'string')) return;
+            const known = this.tabHits[tabId];
+            const next = changeInfo.url;
+            if (typeof next === 'string' && known && known.url && withoutFragment(known.url) === withoutFragment(next)) {
+                known.url = next;
+                return;
+            }
+            this._resetTabHits(tabId, next || (tab && tab.url));
+        });
+
         // Handle tab updates - broadcast state to newly loaded pages
         chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
             if (changeInfo.status === 'complete' && tab.url && !tab.url.startsWith('chrome://')) {
@@ -2308,6 +2562,12 @@ class SpliceTapBackground {
             this.broadcastRetryCount.delete(tabId);
             // PER-63: a closed tab's draft can never be restored.
             this._updateDrafts((drafts) => { delete drafts[String(tabId)]; }).catch(() => undefined);
+            // P6-4: Chrome drops a closed tab's badge itself.
+            this._tabBadgeDirty.delete(tabId);
+            if (this.tabHits[tabId]) {
+                delete this.tabHits[tabId];
+                this._persistTabHits();
+            }
         });
     }
 
@@ -2529,9 +2789,53 @@ class SpliceTapBackground {
         if (phase === 'headersReceived' && Number.isInteger(details.statusCode)) {
             entry.finalStatus = details.statusCode;
         }
-        const sender = (typeof details.tabId === 'number' && details.tabId >= 0) ? { tab: { id: details.tabId } } : null;
+        // P6-4: documentUrl is the tab's own URL only for its main frame.
+        const tabUrl = details.frameId === 0 && typeof details.documentUrl === 'string' ? details.documentUrl : undefined;
+        const sender = (typeof details.tabId === 'number' && details.tabId >= 0) ? { tab: { id: details.tabId, url: tabUrl } } : null;
         return this._recordLogEntry(entry, sender);
     }
+}
+
+/**
+ * P6-4: the tab counts as session storage holds them, with anything not
+ * shaped like one dropped (session storage is the extension's own, but a
+ * count that cannot be read must not break the badge).
+ */
+function normalizeTabHits(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [key, tab] of Object.entries(raw)) {
+        const tabId = Number(key);
+        if (!Number.isInteger(tabId) || tabId < 0 || !tab || typeof tab !== 'object') continue;
+        const rules = {};
+        if (tab.rules && typeof tab.rules === 'object' && !Array.isArray(tab.rules)) {
+            for (const [ruleId, hit] of Object.entries(tab.rules)) {
+                if (!hit || typeof hit !== 'object' || !Number.isInteger(hit.hits) || hit.hits < 1) continue;
+                rules[ruleId] = {
+                    name: typeof hit.name === 'string' ? hit.name : '',
+                    type: typeof hit.type === 'string' ? hit.type : 'mock',
+                    hits: hit.hits,
+                    lastUrl: typeof hit.lastUrl === 'string' ? hit.lastUrl : '',
+                    lastTs: typeof hit.lastTs === 'number' ? hit.lastTs : 0
+                };
+            }
+        }
+        out[tabId] = {
+            url: typeof tab.url === 'string' ? tab.url : null,
+            since: typeof tab.since === 'number' ? tab.since : null,
+            requests: Number.isInteger(tab.requests) && tab.requests >= 0 ? tab.requests : 0,
+            rules,
+            ...(tab.drawn === true ? { drawn: true } : {})
+        };
+    }
+    return out;
+}
+
+/** P6-4: the URL without its fragment, to tell a navigation from a #hash change. */
+function withoutFragment(url) {
+    if (typeof url !== 'string') return '';
+    const at = url.indexOf('#');
+    return at === -1 ? url : url.slice(0, at);
 }
 
 /**

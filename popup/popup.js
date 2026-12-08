@@ -245,10 +245,71 @@ class SpliceTapPopup {
         this._tabStatusTimer = setInterval(() => this.renderTabStatus(), 5000);
     }
 
+    /**
+     * P6-4: once anything was intercepted on the tab (or a rule fired there
+     * since it navigated), the line is a disclosure button for the list of
+     * rules that fired; before that it is plain text. The button is made
+     * once and only its text changes, so the 5-second re-wording never takes
+     * focus off it.
+     */
     renderTabStatus() {
         const el = document.getElementById('tabStatus');
         if (!el || el.hidden || !this.tabLogEntries) return;
-        el.textContent = window.SpliceTapPopupHelpers.tabStatusText(this.tabLogEntries, Date.now());
+        const text = window.SpliceTapPopupHelpers.tabStatusText(this.tabLogEntries, Date.now());
+        const fired = this.tabHits && Array.isArray(this.tabHits.rules) ? this.tabHits.rules.length : 0;
+        let button = document.getElementById('tabFiredToggle');
+        if (this.tabLogEntries.length === 0 && fired === 0) {
+            if (button || el.textContent !== text) el.textContent = text;
+            this.setTabFiredOpen(false, { quiet: true });
+            return;
+        }
+        if (!button) {
+            el.textContent = '';
+            button = document.createElement('button');
+            button.type = 'button';
+            button.id = 'tabFiredToggle';
+            button.className = 'tab-status-toggle';
+            button.setAttribute('aria-expanded', 'false');
+            button.setAttribute('aria-controls', 'tabFiredPanel');
+            button.innerHTML = '<svg class="tab-status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg><span class="tab-status-text"></span>';
+            button.addEventListener('click', () => this.setTabFiredOpen(button.getAttribute('aria-expanded') !== 'true'));
+            el.appendChild(button);
+        }
+        button.querySelector('.tab-status-text').textContent = text;
+    }
+
+    /** P6-4: open or close the "rules that fired on this tab" list. */
+    setTabFiredOpen(open, { quiet = false } = {}) {
+        const panel = document.getElementById('tabFiredPanel');
+        const button = document.getElementById('tabFiredToggle');
+        if (!panel) return;
+        panel.hidden = !open;
+        if (button) button.setAttribute('aria-expanded', String(open));
+        if (!open) return;
+        this.renderTabFired();
+        // The list is announced when it opens: how many rules, and which.
+        if (!quiet) this.announce(window.SpliceTapPopupHelpers.tabFiredAnnouncement(this.tabHits));
+    }
+
+    /** P6-4: the list itself: each rule's name, hit count and last URL (redacted, as the log is). */
+    renderTabFired() {
+        const H = window.SpliceTapPopupHelpers;
+        const summary = document.getElementById('tabFiredSummary');
+        const list = document.getElementById('tabFiredList');
+        if (!summary || !list) return;
+        const hits = this.tabHits || { rules: [], requests: 0 };
+        summary.textContent = H.tabFiredSummary(hits);
+        const rules = Array.isArray(hits.rules) ? hits.rules : [];
+        list.hidden = rules.length === 0;
+        list.innerHTML = rules.map((rule) => {
+            const name = this.escapeHtml(rule.name || '(unnamed rule)');
+            const url = this.escapeHtml(rule.lastUrl || '');
+            return `<li class="tab-fired-item">
+                <span class="tf-name">${name}</span>
+                <span class="tf-hits">${this.escapeHtml(H.hitsLabel(rule.hits))}</span>
+                <span class="tf-url" title="${url}"><span class="visually-hidden">last URL </span>${url}</span>
+            </li>`;
+        }).join('');
     }
 
     async refreshTabStatus() {
@@ -264,11 +325,18 @@ class SpliceTapPopup {
             el.hidden = true;
             return;
         }
-        const response = await this.sendMessage({ type: 'getInterceptionLog', tabId: tab.id });
+        const [response, hits] = await Promise.all([
+            this.sendMessage({ type: 'getInterceptionLog', tabId: tab.id }),
+            this.sendMessage({ type: 'getTabHits', tabId: tab.id })
+        ]);
         if (!response || !response.success) return; // keep what is showing
         this.tabLogEntries = Array.isArray(response.entries) ? response.entries : [];
+        // P6-4: an older background (or a refused tab id) has no counts: no list.
+        this.tabHits = hits && hits.success ? hits : null;
         el.hidden = false;
         this.renderTabStatus();
+        const panel = document.getElementById('tabFiredPanel');
+        if (panel && !panel.hidden) this.renderTabFired();
     }
 
     /**

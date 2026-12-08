@@ -50,8 +50,16 @@
     </header>
 
     <!-- PER-58: what has been intercepted on the active tab (not the global
-         counter in the footer). Filled by popup.js from getInterceptionLog. -->
+         counter in the footer). Filled by popup.js from getInterceptionLog.
+         P6-4: once anything has, the line is a disclosure button for the
+         list below it: the rules that fired on this tab since it last
+         navigated (getTabHits), which the toolbar badge counts. -->
     <p class="tab-status" id="tabStatus" hidden></p>
+    <section class="tab-fired" id="tabFiredPanel" aria-labelledby="tabFiredTitle" hidden>
+      <h2 class="tab-fired-title" id="tabFiredTitle">Rules that fired on this tab</h2>
+      <p class="tab-fired-summary" id="tabFiredSummary"></p>
+      <ul class="tab-fired-list" id="tabFiredList" aria-labelledby="tabFiredTitle"></ul>
+    </section>
 
     <!-- Tab strip: Rules / Data / Settings. All three moved here from the
          options page so everyday work never requires opening a new tab. -->
