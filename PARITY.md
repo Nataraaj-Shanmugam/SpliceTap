@@ -9,7 +9,7 @@ see [REQUESTLY-ANALYSIS.md](REQUESTLY-ANALYSIS.md).
 **How SpliceTap was tested:** headlessly, in Chrome for Testing 148, with the
 real unpacked extension, driving real pages and reading what actually reached
 the network from the test server's side. Every ✅ below is backed by a test in
-`tests/e2e/` — 796 headless tests in total — not by reading the code. The
+`tests/e2e/` — 870 headless tests in total — not by reading the code. The
 limits that will remain are pinned in `tests/e2e/parity-limits.e2e.test.js`, so
 it fails, and forces this page to be updated, if one ever stops being true:
 mock and patch change only fetch, XHR and EventSource bodies (never a script,
@@ -49,10 +49,11 @@ It is **not** a full Requestly replacement. The largest gaps:
    rule (static or JSON merge patch) and opt-in **code responses** (your
    JavaScript, run as a user script through `chrome.userScripts`, outside the
    page; off until enabled in Settings, and they need Chrome's "Allow User
-   Scripts" switch for SpliceTap — Developer mode before Chrome 138). Requestly's
-   code transforms can also read the *real* response; SpliceTap's code
-   responses answer from the request alone, and patch mode still covers
-   "change a few fields of the real response".
+   Scripts" switch for SpliceTap — Developer mode before Chrome 138). As with
+   Requestly's code transforms, code can also read the *real* response
+   (`codeInput: 'response'`): the request is sent first and the code
+   transforms what came back; patch mode still covers "change a few fields of
+   the real response" without code.
 5. **The surrounding platform** — team sync, session recording, an API client,
    hosted mocks — is out of scope by design: SpliceTap is local-only.
 
@@ -61,8 +62,6 @@ It is **not** a full Requestly replacement. The largest gaps:
 These gaps are not pinned by a test, because the planned parity work will lift
 them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 
-- **Code that reads the real response.** Code responses see the request only
-  (P6-1).
 - **Full User-Agent.** A User-Agent rule changes the header only, through a
   headers rule; `navigator.userAgent` and `Sec-CH-UA*` are untouched (P6-8).
 - **Import from a file.** Import is paste-only, with no file picker, drag and
@@ -78,7 +77,7 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 | Requestly | SpliceTap | Notes |
 |---|---|---|
 | Modify API Response — static | ✅ | `mock` rule. Status, headers, body, delay; served without the network. Verified for 10 status codes, Unicode, 1 MB bodies, every fetch/XHR body reader. |
-| Modify API Response — dynamic (JavaScript) | ◑ | `mock` with `response.mode: 'code'`: the body of an async function gets `request` (url, method, headers, body, json) and returns a body or `{status, headers, body}`. Opt-in in Settings. Runs as a user script (`chrome.userScripts`, the USER_SCRIPT world), outside the page and not subject to the page's CSP, and the page never holds the code. Needs "Allow User Scripts" for SpliceTap in Chrome (Developer mode before Chrome 138); until then the request passes through, logged, with a note saying what to turn on. Not covered: code that reads the *real* response — use `patch` mode for that. |
+| Modify API Response — dynamic (JavaScript) | ✅ | `mock` with `response.mode: 'code'`: the body of an async function gets `request` (url, method, headers, body, json) and returns a body or `{status, headers, body}`. Opt-in in Settings. Runs as a user script (`chrome.userScripts`, the USER_SCRIPT world), outside the page and not subject to the page's CSP, and the page never holds the code. Needs "Allow User Scripts" for SpliceTap in Chrome (Developer mode before Chrome 138); until then the request passes through, logged, with a note saying what to turn on. With `response.codeInput: 'response'` ("Code receives: the request and the real response") the request is sent first and the code also gets `response` (url, status, statusText, lower-case headers, body as text, json); a bare return value is the new body with the real status and headers, `{status, headers, body}` changes only the fields given, and undefined keeps the real response. A body that is not text, is over 1 MiB, or has not ended 30 s after its headers passes through unchanged with a log note. Fetch and XHR; a server-sent event stream (and so any EventSource) never ends, so it passes through at once, unread. |
 | Modify API Response — status override, keep real body | ✅ | `patch` mode with `response.patchStatus`: the real body (patched) with the status you choose, over fetch and XHR. |
 | Modify API Response — GraphQL operation | ✅ | `match.graphql.operationName`, over fetch, XHR and `Request` bodies. |
 | Modify Request Body | ✅ | `requestBody` rule: replace the body (text, JSON, placeholders) or JSON-merge-patch it, over fetch and XHR. The modified request is what later rules match and what a redirect sends. |
@@ -176,7 +175,7 @@ in Chrome). `fetch` is unaffected.
 | 7 | Query param *Remove All*, header *Append* | Small | **Done** (16 Oct 2026); append is response-side only. |
 | 8 | Modify request body (static, merge patch) | Medium | **Done** (15 Oct 2026). |
 | 9 | Rule groups | Medium | **Done** (18 Oct 2026). |
-| 10 | JavaScript response transforms | — | **Done, opt-in** (15 Oct 2026): off by default; runs as a user script outside the page, so page CSP does not apply; until "Allow User Scripts" is on (Developer mode before Chrome 138) the request passes through and the log says so. |
+| 10 | JavaScript response transforms | — | **Done, opt-in** (15 Oct 2026): off by default; runs as a user script outside the page, so page CSP does not apply; until "Allow User Scripts" is on (Developer mode before Chrome 138) the request passes through and the log says so. Code can also transform the real response (`codeInput: 'response'`, P6-1). |
 | 11 | Insert Script | — | Not recommended: Web Store review risk. |
 | 12 | Sync, sharing, recording, API client, hosted mocks | — | Not recommended: contradicts local-only, and each is a product of its own. |
 

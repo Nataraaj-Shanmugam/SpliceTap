@@ -17,12 +17,16 @@
  *
  *   __splicetap_code_ping__    cancelable; cancelled here = the bridge is up
  *   __splicetap_code_run__     { seq, ruleId, key, request }
+ *                              { seq, ruleId, key, request, response }   P6-1
  *   __splicetap_code_result__  { seq, ok: true, value }
  *                              { seq, ok: false, error }
  *                              { seq, invalid: true }   registered, but did not parse
  *                              { seq, missing: true }   no such code here
  *
- * `key` is codeKey(code): a rule edited since this page loaded has a new key
+ * `key` is runKey(code, input): codeKey(code), and for code that receives
+ * the real response (P6-1, response.codeInput 'response') a suffix saying
+ * so — its function takes a second argument, so switching the input is a
+ * new key too. A rule edited since this page loaded has a new key
  * and is reported missing until the page has the new entry. The registration
  * lists every rule it carries (expect) before the rules' own entries, each a
  * separate script: an entry with a syntax error never calls define(), and the
@@ -30,8 +34,9 @@
  *
  * Nothing in these events is beyond what the page could learn by making the
  * request itself: the request is the page's own, and the value is the response
- * the page is about to be served. A page that replays a run event gets the
- * same output a request of its own would.
+ * the page is about to be served. P6-1: so is `response`, the real response to
+ * a request the page made with its own fetch, credentials and CORS. A page
+ * that replays a run event gets the same output a request of its own would.
  */
 (function (global) {
     'use strict';
@@ -45,6 +50,17 @@
             hash = Math.imul(hash, 0x01000193) >>> 0;
         }
         return ('0000000' + hash.toString(16)).slice(-8);
+    }
+
+    /**
+     * P6-1: the key a run asks for. Code that receives the real response
+     * gets a suffix, so it never shares a key with the same text written for
+     * the request alone. Must match service_worker/code-responses.js and
+     * src/rule-oracle.js.
+     */
+    const RESPONSE_KEY_SUFFIX = '+response';
+    function runKey(code, input) {
+        return codeKey(code) + (input === 'response' ? RESPONSE_KEY_SUFFIX : '');
     }
 
     function messageOf(error) {
@@ -72,12 +88,13 @@
     function install(doc, clone) {
         const fns = new Map();
         const expected = new Set();
-        const define = (ruleId, code, fn) => {
+        /** `input` (P6-1): 'response' for code that also receives the real response. */
+        const define = (ruleId, code, fn, input) => {
             if (typeof ruleId === 'string' && typeof code === 'string' && typeof fn === 'function') {
-                fns.set(ruleId + ':' + codeKey(code), fn);
+                fns.set(ruleId + ':' + runKey(code, input), fn);
             }
         };
-        /** pairs: [[ruleId, codeKey(code)], ...] — what this registration carries. */
+        /** pairs: [[ruleId, runKey(code, input)], ...] — what this registration carries. */
         const expect = (pairs) => {
             if (!Array.isArray(pairs)) return;
             for (const pair of pairs) {
@@ -99,8 +116,11 @@
                 reply(expected.has(id) ? { seq, invalid: true } : { seq, missing: true });
                 return;
             }
+            // P6-1: the real response is a second argument, only for code
+            // that receives it; request code is called exactly as before.
+            const args = 'response' in ask ? [ask.request, ask.response] : [ask.request];
             Promise.resolve()
-                .then(() => fn.call(undefined, ask.request))
+                .then(() => fn.apply(undefined, args))
                 .then((value) => {
                     let out;
                     try {
@@ -115,7 +135,7 @@
         return { define, expect };
     }
 
-    const api = { codeKey, cloneable, install };
+    const api = { codeKey, runKey, cloneable, install };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

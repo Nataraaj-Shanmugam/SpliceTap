@@ -1619,7 +1619,10 @@ class SpliceTapPopup {
                 const delaySuffix = rule.response.delay ? ` (+${rule.response.delay}ms)` : '';
                 // F4: a code response has no status of its own to show; the
                 // function picks it at run time.
-                if (rule.response.mode === 'code') return `Code response${delaySuffix}`;
+                // P6-1: code that rewrites the real response says so.
+                if (rule.response.mode === 'code') {
+                    return `${rule.response.codeInput === 'response' ? 'Code on the real response' : 'Code response'}${delaySuffix}`;
+                }
                 return `${rule.response.statusCode || 200} ${rule.response.statusText || 'OK'}${delaySuffix}`;
             }
         }

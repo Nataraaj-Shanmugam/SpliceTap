@@ -361,7 +361,37 @@
         return subtype.length > 5 && stringSlice(subtype, -5) === '+json';
     }
 
-    const api = { jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase };
+    // P6-1: the application/* types whose bodies are text. Anything under
+    // text/, and JSON or XML by their +json / +xml suffix, are text too.
+    const TEXTUAL_APPLICATION_TYPES = [
+        'application/json', 'application/xml',
+        'application/javascript', 'application/x-javascript', 'application/ecmascript', 'application/x-ecmascript',
+        'application/x-www-form-urlencoded',
+        'application/graphql'
+    ];
+
+    /**
+     * P6-1: is a body of this MIME type essence text that code can be handed
+     * as a string — JSON, text/*, XML, JavaScript, form-urlencoded or
+     * GraphQL? Images, audio, video, fonts, octet streams, PDFs and
+     * multipart bodies are not; neither is an absent or malformed type.
+     */
+    function isTextualMimeEssence(essence) {
+        if (typeof essence !== 'string') return false;
+        const slash = stringIndexOf(essence, '/');
+        if (slash <= 0) return false;
+        const type = stringSlice(essence, 0, slash);
+        const subtype = stringSlice(essence, slash + 1);
+        if (regexpExec(MIME_TOKEN, type) === null || regexpExec(MIME_TOKEN, subtype) === null) return false;
+        if (type === 'text' || isJsonMimeEssence(essence)) return true;
+        if (subtype.length > 4 && stringSlice(subtype, -4) === '+xml') return true;
+        for (let i = 0; i < TEXTUAL_APPLICATION_TYPES.length; i++) {
+            if (TEXTUAL_APPLICATION_TYPES[i] === essence) return true;
+        }
+        return false;
+    }
+
+    const api = { jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, isTextualMimeEssence, reasonPhrase };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

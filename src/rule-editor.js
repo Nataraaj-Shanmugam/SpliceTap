@@ -227,7 +227,10 @@
         ['status code', (r) => at(r, 'response', 'statusCode')], ['response mode', (r) => at(r, 'response', 'mode')],
         ['response headers', (r) => at(r, 'response', 'headers')], ['response body', (r) => at(r, 'response', 'body')],
         ['response patch', (r) => at(r, 'response', 'patch')], ['status override', (r) => at(r, 'response', 'patchStatus')],
-        ['response code', (r) => at(r, 'response', 'code')], ['response delay', (r) => at(r, 'response', 'delay')],
+        ['response code', (r) => at(r, 'response', 'code')],
+        // P6-1: absent and 'request' are the same input.
+        ['code input', (r) => (at(r, 'response', 'codeInput') === 'response' ? 'response' : undefined)],
+        ['response delay', (r) => at(r, 'response', 'delay')],
         ['delay', (r) => r.delayMs], ['redirect destination', (r) => at(r, 'redirect', 'destination')],
         ['header changes', (r) => r.headersMod], ['query parameters', (r) => r.queryParams],
         ['request body', (r) => r.requestBody]
@@ -377,6 +380,8 @@
         if (/^Request body \(patch\)/i.test(m)) return 'tmReqPatch';
         if (/^Request body \(static\)/i.test(m)) return 'tmReqBody';
         if (/^Request body/i.test(m)) return 'tmReqMode';
+        // P6-1: what the code receives (before "Code response", which it is not).
+        if (/^Code input/i.test(m)) return 'tmCodeInput';
         // F4: the code of a code response (missing, or over the limit).
         if (/^Code response/i.test(m)) return 'tmCode';
         if (/^Response mode/i.test(m)) return 'tmMode';
@@ -997,6 +1002,23 @@
         return _stylesCache;
     }
 
+    // P6-1: the code field's hint and placeholder for each "Code receives"
+    // choice. A hint is text with its argument names as <code>: markup here,
+    // DOM nodes when the controller swaps it (fillCodeHint).
+    const CODE_HINT = {
+        request: ['Body of an async function. ', ['request'], ' has url, method, headers, body, json. Return a body or {status, headers, body}.'],
+        response: ['Body of an async function. ', ['request'], ' has url, method, headers, body, json; ', ['response'],
+            ', the real response, has url, status, statusText, headers, body, json. Return a new body, or {status, headers, body} to change only those; undefined leaves the real response as it is.']
+    };
+    const CODE_PLACEHOLDER = {
+        request: 'return { status: 200, body: { id: 1 } };',
+        response: 'return { ...response.json, patched: true };'
+    };
+
+    function codeHintMarkup(parts) {
+        return parts.map((part) => (Array.isArray(part) ? `<code>${part[0]}</code>` : part)).join('');
+    }
+
     /**
      * PER-64: one row-editor field. The rows are built by the controller; the
      * JSON view is the textarea the field always had (same id), hidden until
@@ -1285,11 +1307,24 @@
                    settings have been read and say code responses are off; the
                    rule can be saved either way. dir="ltr" and wrap="off" keep
                    the code a code listing on an RTL page too. -->
+              <!-- P6-1: what the code receives. With the real response, the
+                   request goes to the network first and the code works on
+                   what came back; the hint under the code says which
+                   arguments it has. -->
+              <div class="tm-field" data-types="mock" id="tmCodeInputField">
+                <label for="tmCodeInput">Code receives</label>
+                <select id="tmCodeInput" aria-describedby="tmCodeInputHint">
+                  <option value="request">the request</option>
+                  <option value="response">the request and the real response</option>
+                </select>
+                <span class="tm-hint" id="tmCodeInputHint">With the real response, the request is sent first and your code runs on the response, read to its end. A response that is not text, is larger than 1 MiB, or has not ended within 30 s (an event stream never ends) is passed through unchanged. Try a URL checks matching only; it sends nothing, so it has no real response.</span>
+              </div>
+
               <div class="tm-field" data-types="mock" id="tmCodeField">
                 <label for="tmCode">Response Code (JavaScript)${REQ}</label>
                 <div class="tm-note" id="tmCodeOffNote" hidden>Code responses are off &mdash; turn them on in SpliceTap Settings.</div>
-                <textarea id="tmCode" class="tm-code" rows="9" aria-required="true" dir="ltr" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="return { status: 200, body: { id: 1 } };" aria-describedby="tmCodeHint tmCodeSecurity"></textarea>
-                <span class="tm-hint" id="tmCodeHint">Body of an async function. <code>request</code> has url, method, headers, body, json. Return a body or {status, headers, body}.</span>
+                <textarea id="tmCode" class="tm-code" rows="9" aria-required="true" dir="ltr" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="${CODE_PLACEHOLDER.request}" aria-describedby="tmCodeHint tmCodeSecurity"></textarea>
+                <span class="tm-hint" id="tmCodeHint">${codeHintMarkup(CODE_HINT.request)}</span>
                 <span class="tm-hint" id="tmCodeSecurity">Runs inside the page you are testing.</span>
               </div>
 
@@ -1461,6 +1496,7 @@
             tmReqBody: 'tmReqBodyHint',
             tmReqPatch: 'tmReqPatchHint',
             tmCode: 'tmCodeHint tmCodeSecurity',
+            tmCodeInput: 'tmCodeInputHint', // P6-1
             // B2-F7 / F8 / F9 / PER-66
             tmPageDomains: 'tmPageDomainsHint',
             tmResourceTypes: 'tmResourceTypesHint',
@@ -1594,6 +1630,7 @@
             });
             $('tmType').addEventListener('change', () => applyTypeVisibility());
             $('tmMode').addEventListener('change', () => applyTypeVisibility());
+            $('tmCodeInput').addEventListener('change', refreshCodeInput); // P6-1
             $('tmReqMode').addEventListener('change', () => applyTypeVisibility());
             // B2-F7 / PER-66: ticking "all requests" decides which of the
             // resource-type, payload and call-filter fields can apply; the
@@ -1780,6 +1817,8 @@
                 $('tmBodyField').classList.toggle('tm-visible', !patch && !code);
                 $('tmPatchField').classList.toggle('tm-visible', patch);
                 $('tmCodeField').classList.toggle('tm-visible', code);
+                $('tmCodeInputField').classList.toggle('tm-visible', code); // P6-1
+                refreshCodeInput();
                 // Patch mode keeps the real response's status, so a Status Code
                 // field there was a control with no effect: set 503 and the
                 // page still got the real 200. Hidden while it cannot apply.
@@ -1824,6 +1863,28 @@
             // Hints that exist only in some states are linked only then.
             linkDescriptions(method);
             refreshCodeNote();
+        }
+
+        /**
+         * P6-1: the code field describes the arguments the chosen input
+         * gives the code — its hint, and its placeholder.
+         */
+        function refreshCodeInput() {
+            const input = $('tmCodeInput').value === 'response' ? 'response' : 'request';
+            const hint = $('tmCodeHint');
+            if (hint.dataset.input === input) return;
+            hint.dataset.input = input;
+            hint.textContent = '';
+            for (const part of CODE_HINT[input]) {
+                if (Array.isArray(part)) {
+                    const name = document.createElement('code');
+                    name.textContent = part[0];
+                    hint.appendChild(name);
+                } else {
+                    hint.appendChild(document.createTextNode(part));
+                }
+            }
+            $('tmCode').placeholder = CODE_PLACEHOLDER[input];
         }
 
         /**
@@ -2562,6 +2623,7 @@
             $('tmPatch').value = res.patch ? JSON.stringify(res.patch, null, 2) : '';
             $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
             $('tmCode').value = typeof res.code === 'string' ? res.code : '';
+            $('tmCodeInput').value = res.codeInput === 'response' ? 'response' : 'request'; // P6-1
 
             // F3
             const rb = r.requestBody || {};
@@ -2712,6 +2774,9 @@
                 // B2-F8: only patch mode has a status override, and only a
                 // filled field sets one (empty keeps the real response's).
                 delete response.patchStatus;
+                // P6-1: only code mode has an input, and only the real
+                // response is stored (absent means the request, as before).
+                delete response.codeInput;
                 if (mode === 'patch') {
                     response.patch = parseJson('tmPatch', 'Response Patch', {}, problems);
                     delete response.body;
@@ -2723,6 +2788,7 @@
                     // the author); a blank one is left '' for the schema to refuse.
                     const code = $('tmCode').value;
                     response.code = code.trim() ? code : '';
+                    if ($('tmCodeInput').value === 'response') response.codeInput = 'response';
                     delete response.body;
                     delete response.patch;
                 } else {

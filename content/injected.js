@@ -41,6 +41,7 @@
     // touch keeps its source text (big integers, 1e400, -0, formatting).
     const jsonMergePatchText = sharedPatch && sharedPatch.jsonMergePatchText;
     const isJsonMimeEssence = sharedPatch && sharedPatch.isJsonMimeEssence; // RC-10
+    const isTextualMimeEssence = (sharedPatch && sharedPatch.isTextualMimeEssence) || (() => false); // P6-1
     const isPatchApplicable = sharedPatch && sharedPatch.isPatchApplicable;
     const reasonPhrase = (sharedPatch && sharedPatch.reasonPhrase) || (() => ''); // B2-F8
 
@@ -978,6 +979,9 @@
             headers: r.headers,
             // F4 / SWS-4: the relay sends the code's key, never the code.
             codeKey: typeof r.codeKey === 'string' ? r.codeKey : '',
+            // P6-1: what the code receives — the request (the default), or
+            // the request and the real response.
+            codeInput: r.codeInput === 'response' ? 'response' : 'request',
             // B2-F8: patch mode's status override (200-599), or null to keep
             // the real response's status.
             patchStatus: Number.isInteger(r.patchStatus) && r.patchStatus >= 200 && r.patchStatus <= 599 ? r.patchStatus : null
@@ -2365,6 +2369,16 @@
     // USER_SCRIPT world (src/code-bridge.js, registered by the background
     // through Chrome's User Scripts API), and this frame asks it for a run
     // over the document. Nothing is compiled in the page.
+    //
+    // P6-1: with response.codeInput 'response', the real request goes out
+    // first (as patch mode sends it), and the code receives the request and
+    // the real response, read to its end. What it returns replaces only
+    // what it names (codeOverReal). The real response passes through
+    // unchanged, with a note, when it is not text, is an event stream, is
+    // over CODE_RESPONSE_MAX_BYTES, has not ended within
+    // CODE_READ_TIMEOUT_MS, cannot be read, or the code does not answer
+    // with a value. An EventSource connects natively at once: its stream
+    // does not end, so there is never a whole response to hand over.
 
     const CODE_OFF_NOTE = 'Code responses are turned off in Settings';
     // Chrome 120-137 has no per-extension switch: Developer mode allows user
@@ -2381,6 +2395,22 @@
     const CODE_RUN_EVENT = '__splicetap_code_run__';
     const CODE_RESULT_EVENT = '__splicetap_code_result__';
     const CODE_RUN_TIMEOUT_MS = 30000;
+
+    // P6-1: the largest real response body (decoded bytes, as the page would
+    // read them) handed to code. A larger one passes through unchanged: the
+    // body crosses to the user-script world as a structured clone, and is
+    // held in memory twice while the code runs.
+    const CODE_RESPONSE_MAX_BYTES = 1024 * 1024;
+    const CODE_REAL_NOTE = 'Code (real response)';
+    const CODE_REAL_SKIP = 'Code (real response) skipped — ';
+    const CODE_REAL_UNDEFINED_NOTE = CODE_REAL_SKIP + 'the code returned undefined';
+    const CODE_REAL_ES_NOTE = CODE_REAL_SKIP + 'an EventSource stream does not end';
+    // P6-1: how long the real body may take to end, counted from its
+    // headers. A body still arriving then (a long poll, a slow download, a
+    // stream with no event-stream type) passes through as it is, so the
+    // page is not held up for longer than a run of the code may take.
+    const CODE_READ_TIMEOUT_MS = CODE_RUN_TIMEOUT_MS;
+    const CODE_READ_TIMEOUT_NOTE = CODE_REAL_SKIP + `the response did not finish within ${CODE_READ_TIMEOUT_MS / 1000} s`;
 
     function noteRecord(note) {
         const record = objectCreate(null);
@@ -2416,8 +2446,11 @@
         resolve(toNullProto(detail));
     }, true);
 
-    /** One run of the rule's code in the bridge: resolves the bridge's answer record. */
-    function bridgeRun(rule, key, request) {
+    /**
+     * One run of the rule's code in the bridge: resolves the bridge's answer
+     * record. `response` (P6-1) is sent only for code that receives it.
+     */
+    function bridgeRun(rule, key, request, response) {
         return new Promise((resolve) => {
             const seq = ++codeSeq;
             const timer = setTimeout(() => {
@@ -2430,19 +2463,21 @@
             ask.ruleId = rule && typeof rule.id === 'string' ? rule.id : '';
             ask.key = key;
             ask.request = request;
+            if (response !== undefined) ask.response = response;
             emit(CODE_RUN_EVENT, ask);
         });
     }
 
     /**
-     * The rule's code as an async function of `request` that runs it in the
-     * bridge — or a {note} record: code responses are off, or the bridge is
-     * not in this page (the user has not allowed user scripts).
+     * The rule's code as an async function of `request` (and, P6-1, the real
+     * `response`) that runs it in the bridge — or a {note} record: code
+     * responses are off, or the bridge is not in this page (the user has not
+     * allowed user scripts).
      */
     function codeFunction(rule, key) {
         if (!tmState.settings || tmState.settings.allowCodeResponses !== true) return noteRecord(CODE_OFF_NOTE);
         if (!bridgePresent()) return noteRecord(CODE_UNAVAILABLE_NOTE);
-        return (request) => bridgeRun(rule, key, request);
+        return (request, response) => bridgeRun(rule, key, request, response);
     }
 
     /** A request body as text for code: text, bytes (UTF-8), URLSearchParams or a Blob; else null. */
@@ -2525,44 +2560,264 @@
         let body = value;
         if (isEnvelope(value)) {
             const given = value.status;
-            if (typeof given === 'number' && given % 1 === 0 && given >= 100 && given <= 999) status = given;
+            if (isCodeStatus(given)) status = given;
             headers = codeHeaders(value.headers);
             body = value.body;
         }
-        let text;
-        let json = false;
-        if (typeof body === 'string') {
-            text = body;
-        } else if (body === undefined || body === null) {
-            text = '';
-        } else if (typeof body === 'object') {
-            text = jsonStringify(body);
-            json = true;
-        } else {
-            text = `${body}`;
-        }
+        const serialized = codeBodyText(body);
         const out = objectCreate(null);
         out.status = status;
         out.statusText = status === 200 ? 'OK' : '';
-        out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
+        out.headers = withDefaultContentType(headers, serialized.json ? 'application/json' : 'text/plain');
         out.headers['x-splicetap'] = 'true';
         out.headers['x-splicetap-rule'] = ruleMarker(rule);
-        out.text = typeof text === 'string' ? text : '';
+        out.text = serialized.text;
+        return out;
+    }
+
+    /** A status code returns may set: an integer 100–999. */
+    function isCodeStatus(value) {
+        return typeof value === 'number' && value % 1 === 0 && value >= 100 && value <= 999;
+    }
+
+    /**
+     * A body code returned, as text: a string as it is, nothing (undefined
+     * or null) as empty, an object or array as JSON (json: true), anything
+     * else as its string form.
+     */
+    function codeBodyText(body) {
+        const out = objectCreate(null);
+        out.json = false;
+        if (typeof body === 'string') {
+            out.text = body;
+        } else if (body === undefined || body === null) {
+            out.text = '';
+        } else if (typeof body === 'object') {
+            out.text = jsonStringify(body);
+            out.json = true;
+        } else {
+            out.text = `${body}`;
+        }
+        if (typeof out.text !== 'string') out.text = '';
         return out;
     }
 
     /**
-     * Run compiled code: a response record, or a {note} record when it threw
-     * (or returned something that cannot be a response).
+     * P6-1: {status?, headers?, body?} — an object whose own keys are some
+     * (at least one) of those, with a numeric status if it has one. Unlike
+     * request code's envelope, `body` may be left out: the real body stays.
+     * To serve such an object as the body itself, return {body: object}.
      */
-    async function runCode(fn, request, rule) {
+    function isRealEnvelope(value) {
+        if (value === null || typeof value !== 'object' || isArray(value)) return false;
+        const keys = objectKeys(value);
+        if (keys.length === 0) return false;
+        for (let i = 0; i < keys.length; i++) if (!contains(ENVELOPE_KEYS, keys[i])) return false;
+        return !hasOwn(value, 'status') || typeof value.status === 'number';
+    }
+
+    /**
+     * P6-1: what code that received the real response returned, as the
+     * response record to serve {status, statusText, headers, text, raw} — or
+     * a {note} record (undefined: the real response passes through).
+     *   - a bare value is the new body, with the real status and headers;
+     *   - {status, headers, body} replaces only what it gives: a status
+     *     (100–999) with its reason phrase, the whole header set, the body.
+     * A new body drops the real Content-Length, Content-Encoding and digests
+     * (they described the real bytes), as a patched body does; a missing
+     * Content-Type is filled as request code's is. The real body, kept, is
+     * served as its own bytes (`raw`), not re-encoded text.
+     * `read`: what readRealForCode() read.
+     */
+    function codeOverReal(value, read, rule) {
+        if (value === undefined) return noteRecord(CODE_REAL_UNDEFINED_NOTE);
+        let status = read.status;
+        let statusText = read.statusText;
+        let given = null;
+        let bodyGiven = true;
+        let body = value;
+        if (isRealEnvelope(value)) {
+            if (isCodeStatus(value.status) && value.status !== read.status) {
+                status = value.status;
+                statusText = reasonPhrase(status);
+            }
+            if (hasOwn(value, 'headers')) given = codeHeaders(value.headers);
+            bodyGiven = hasOwn(value, 'body');
+            body = value.body;
+        }
+        const out = objectCreate(null);
+        out.status = status;
+        out.statusText = statusText;
+        if (bodyGiven) {
+            const serialized = codeBodyText(body);
+            out.text = serialized.text;
+            out.raw = undefined;
+            out.headers = withDefaultContentType(given || patchedHeaders(read.headers),
+                serialized.json ? 'application/json' : 'text/plain');
+        } else {
+            out.text = read.text;
+            out.raw = read.bytes.buffer;
+            out.headers = given
+                ? withDefaultContentType(given, read.contentType || 'text/plain')
+                : headersRecord(read.headers);
+        }
+        out.headers['x-splicetap'] = 'true';
+        out.headers['x-splicetap-rule'] = ruleMarker(rule);
+        return out;
+    }
+
+    /** A Headers object as a null-prototype record, names as it gives them (lower-case). */
+    function headersRecord(headers) {
+        const out = objectCreate(null);
+        headers.forEach((value, key) => { out[lower(`${key}`)] = value; });
+        return out;
+    }
+
+    /** UTF-8 text from bytes, as Body.text() decodes it (a byte order mark dropped). */
+    function utf8Text(buffer) {
+        if (!NativeTextDecoder) return '';
+        return reflectApply(textDecoderDecode, new NativeTextDecoder('utf-8'), [new NativeUint8Array(buffer)]);
+    }
+
+    /**
+     * P6-1: why a real response cannot be handed to code, judged from its
+     * type, status and headers before any of the body is read — or null. A
+     * response with no body (204, 304, HEAD) can be: its body is ''. A
+     * server-sent event stream is text but does not end, so waiting for its
+     * end would hold the page's events back; it passes through unread.
+     */
+    function realSkipBeforeReading(real, method) {
+        const type = real.type;
+        if (type === 'opaque' || type === 'opaqueredirect') {
+            return CODE_REAL_SKIP + 'the response is opaque (a no-cors or manual-redirect request), so it cannot be read';
+        }
+        if (hasNoBody(real.status, method)) return null;
+        const essence = mimeEssence(real.headers.get('content-type'));
+        if (essence === 'text/event-stream') return CODE_REAL_SKIP + 'a server-sent event stream does not end';
+        if (!isTextualMimeEssence(essence)) {
+            return CODE_REAL_SKIP + `the response is not text (${slice(essence || 'no content type', 0, 80)})`;
+        }
+        return null;
+    }
+
+    /**
+     * P6-1: read a real response for code, from a clone, so a response that
+     * then passes through reaches the page untouched. Resolves a {note}
+     * record (not text, opaque, over the cap, unreadable), or {status,
+     * statusText, headers, contentType, bytes, text, input}: `input` is what
+     * the code receives as `response`. `decode(buffer, contentType)` turns
+     * the bytes into text, as the caller's API would (fetch: UTF-8; XHR: its
+     * charset rules). A streamed body is read to its end first, for at most
+     * CODE_READ_TIMEOUT_MS from the headers (when this is called).
+     */
+    async function readRealForCode(real, method, decode) {
+        const skip = realSkipBeforeReading(real, method);
+        if (skip !== null) return noteRecord(skip);
+        const chunks = [];
+        let total = 0;
+        if (!hasNoBody(real.status, method)) {
+            let reader;
+            try {
+                const copy = reflectApply(nativeResponseClone, real, []);
+                reader = copy.body ? copy.body.getReader() : null;
+            } catch (error) {
+                return noteRecord(CODE_REAL_SKIP + 'the response could not be read');
+            }
+            if (reader) {
+                const outcome = await readToEnd(reader, chunks);
+                if (outcome !== null) return noteRecord(outcome);
+                for (let i = 0; i < chunks.length; i++) total += chunks[i].byteLength;
+            }
+        }
+        const bytes = new NativeUint8Array(total);
+        let offset = 0;
+        for (let i = 0; i < chunks.length; i++) {
+            bytes.set(chunks[i], offset);
+            offset += chunks[i].byteLength;
+        }
+        const contentType = real.headers.get('content-type');
+        const text = total === 0 ? '' : decode(bytes.buffer, contentType);
+        const read = objectCreate(null);
+        read.status = real.status;
+        read.statusText = real.statusText;
+        read.headers = real.headers;
+        read.contentType = contentType;
+        read.bytes = bytes;
+        read.text = text;
+        read.input = codeResponseInput(real, text);
+        return read;
+    }
+
+    /**
+     * P6-1: read a clone's body into `chunks` until it ends — null — or a
+     * skip note: over CODE_RESPONSE_MAX_BYTES, an error, or still arriving
+     * CODE_READ_TIMEOUT_MS after the start. Over the cap or the deadline the
+     * clone's reader is cancelled; cancelling resolves a pending read as
+     * done, and the original response, a separate branch, is untouched. The
+     * deadline's timer is cleared however the read ends.
+     */
+    async function readToEnd(reader, chunks) {
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            reader.cancel().catch(() => {});
+        }, CODE_READ_TIMEOUT_MS);
         try {
-            const answer = await fn(request);
+            let total = 0;
+            for (;;) {
+                let step;
+                try {
+                    step = await reader.read();
+                } catch (error) {
+                    return timedOut ? CODE_READ_TIMEOUT_NOTE : CODE_REAL_SKIP + 'the response could not be read';
+                }
+                if (timedOut) return CODE_READ_TIMEOUT_NOTE;
+                if (step.done) return null;
+                total += step.value.byteLength;
+                if (total > CODE_RESPONSE_MAX_BYTES) {
+                    reader.cancel().catch(() => {});
+                    return CODE_REAL_SKIP + `the response is larger than ${CODE_RESPONSE_MAX_BYTES / 1048576} MiB`;
+                }
+                chunks[chunks.length] = step.value;
+            }
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /**
+     * P6-1: the `response` code receives — {url, status, statusText,
+     * headers, body, json}, built fresh for every call: `headers` a plain
+     * object with lower-case names, `body` the text, `json` the body parsed
+     * (undefined when it is not JSON). Ordinary objects, as `request` is:
+     * they reach the code as a structured clone.
+     */
+    function codeResponseInput(real, text) {
+        const headers = {};
+        real.headers.forEach((value, key) => { headers[lower(`${key}`)] = value; });
+        let json;
+        try {
+            json = text === '' ? undefined : jsonParse(text);
+        } catch (e) {
+            json = undefined;
+        }
+        return { url: real.url, status: real.status, statusText: real.statusText, headers, body: text, json };
+    }
+
+    /**
+     * Run compiled code: a response record, or a {note} record when it threw
+     * (or returned something that cannot be a response). P6-1: with `read`
+     * (readRealForCode()), the code also receives the real response, and
+     * what it returns is laid over it.
+     */
+    async function runCode(fn, request, rule, read) {
+        try {
+            const answer = await (read ? fn(request, read.input) : fn(request));
             if (ownValue(answer, 'note') !== undefined) return answer;
             if (ownValue(answer, 'missing') === true) return noteRecord(CODE_STALE_NOTE);
             if (ownValue(answer, 'invalid') === true) return noteRecord(CODE_INVALID_NOTE);
             if (ownValue(answer, 'ok') !== true) return noteRecord(CODE_THREW_NOTE + slice(`${ownValue(answer, 'error')}`, 0, CODE_MESSAGE_MAX));
-            return codeResponse(ownValue(answer, 'value'), rule);
+            return read ? codeOverReal(ownValue(answer, 'value'), read, rule) : codeResponse(ownValue(answer, 'value'), rule);
         } catch (error) {
             return noteRecord(codeThrewNote(error));
         }
@@ -2998,12 +3253,36 @@
             let statusText = cfg.statusText;
             let headerObj;
             let codeText = null;
+            // P6-1: the real response's url, redirected and type, for a
+            // response code transformed; and the log's note for it.
+            let realOverrides = null;
+            let servedNote = null;
             if (cfg.mode === 'code') {
                 const fn = codeFunction(rule, cfg.codeKey);
-                const produced = typeof fn === 'function'
-                    ? await runCode(fn, codeRequest(url, method, collectRequestHeaders(resource, config, isRequestObj),
-                        await fetchBodyTextForCode(resource, config, isRequestObj, method)), rule)
-                    : fn;
+                let produced = fn;
+                if (typeof fn === 'function') {
+                    const request = codeRequest(url, method, collectRequestHeaders(resource, config, isRequestObj),
+                        await fetchBodyTextForCode(resource, config, isRequestObj, method));
+                    if (cfg.codeInput === 'response') {
+                        // P6-1: the real request, as patch mode sends it; the
+                        // code then sees what came back. Whenever it does not
+                        // apply, the page gets the real response untouched.
+                        const real = await reflectApply(originalFetch, this, args);
+                        const read = await readRealForCode(real, method, utf8Text);
+                        if (signal && signal.aborted) return Promise.reject(abortError(signal));
+                        produced = read.note === undefined ? await runCode(fn, request, rule, read) : read;
+                        if (signal && signal.aborted) return Promise.reject(abortError(signal));
+                        if (produced.note !== undefined) {
+                            log(`Code response not applied to the real response of ${method} ${url} (Rule: ${rule.name}): ${produced.note}`);
+                            logInterception(rule, url, method, real.status, timing({ note: produced.note }));
+                            return real;
+                        }
+                        realOverrides = { __proto__: null, url: real.url, redirected: real.redirected, type: real.type };
+                        servedNote = CODE_REAL_NOTE;
+                    } else {
+                        produced = await runCode(fn, request, rule);
+                    }
+                }
                 if (produced.note !== undefined) {
                     log(`Code response not served for ${method} ${url} (Rule: ${rule.name}): ${produced.note}`);
                     return logWhenSettled(reflectApply(originalFetch, this, args), rule, url, method, { startedAt, note: produced.note });
@@ -3011,7 +3290,7 @@
                 status = produced.status;
                 statusText = produced.statusText;
                 headerObj = produced.headers;
-                codeText = produced.text;
+                codeText = produced.raw !== undefined ? produced.raw : produced.text;
             } else {
                 headerObj = withDefaultContentType(cfg.headers);
             }
@@ -3052,14 +3331,15 @@
             headerObj['x-splicetap'] = 'true';
             headerObj['x-splicetap-rule'] = ruleMarker(rule);
 
-            logInterception(rule, url, method, status, timing());
+            logInterception(rule, url, method, status, timing(servedNote === null ? null : { note: servedNote }));
 
             // A constructed Response has an empty `url` and type 'default'.
             // Real ones report the URL that was fetched and 'basic' (same
             // origin) or 'cors'; code that logs the URL or resolves relative
-            // links against it saw "" from a mock.
+            // links against it saw "" from a mock. P6-1: a transformed real
+            // response reports the real one's, as patch mode's does (Q-28).
             return buildMockResponse(responseBody, status, statusText, headerObj,
-                { url: absoluteHref(url), type: responseTypeFor(url) });
+                realOverrides || { url: absoluteHref(url), type: responseTypeFor(url) });
         }
     }
 
@@ -3685,7 +3965,9 @@
         }
 
         // The timers that deliver a built response (static mocks, F4 code).
-        function scheduleMockDelivery(responseText, status, statusText, headers, delay) {
+        // P6-1: `rawBody` (optional) is a real body served unchanged, as its
+        // own bytes; `responseUrl` (optional) the real response's URL.
+        function scheduleMockDelivery(responseText, status, statusText, headers, delay, rawBody, responseUrl) {
             // PER-42: a 3xx with a Location is followed, as a real one is —
             // invisibly: readyState stays OPENED until the final response.
             const location = redirectLocation(status, headers);
@@ -3702,8 +3984,10 @@
             }
 
             const wait = delay > 10 ? delay : 10;
-            const encoded = utf8Bytes(responseText);
-            const bytes = encoded ? encoded.byteLength : responseText.length;
+            // A real body kept as it is arrives in one part: its text is not
+            // UTF-8 bytes to be shown a prefix at a time.
+            const encoded = rawBody ? null : utf8Bytes(responseText);
+            const bytes = rawBody ? rawBody.byteLength : (encoded ? encoded.byteLength : responseText.length);
             expectedBytes = mockExpectedLength(headers, bytes);
 
             // The upload finishes, then HEADERS_RECEIVED, on a later task —
@@ -3744,7 +4028,7 @@
 
             mockTimeout = later(() => {
                 mockTimeout = null;
-                finishMock(responseText, status, statusText, headers);
+                finishMock(responseText, status, statusText, headers, rawBody, responseUrl);
             }, wait);
         }
 
@@ -4098,6 +4382,10 @@
             (async () => {
                 const request = codeRequest(requestAbsUrl, requestMethod, requestHeaders,
                     await bodyTextForCode(requestBody ? requestBody.body : null));
+                if (cfg.codeInput === 'response') {
+                    await runCodeOverReal(rule, fn, cfg, request, stale);
+                    return;
+                }
                 const produced = await runCode(fn, request, rule);
                 if (stale()) return;
 
@@ -4115,6 +4403,35 @@
                 const text = hasNoBody(produced.status, requestMethod) ? '' : produced.text;
                 scheduleMockDelivery(text, produced.status, produced.statusText, produced.headers, cfg.delay);
             })();
+        }
+
+        /**
+         * P6-1: code that receives the real response. The request goes out
+         * once, through fetch, as patch mode sends it (fetchForXHR); the body
+         * is read to its end and decoded as XHR decodes it (RC-6), and the
+         * code's answer is delivered as a code response's is. When it does
+         * not apply, the real response is delivered unchanged, as it
+         * arrives, and the log says why.
+         */
+        async function runCodeOverReal(rule, fn, cfg, request, stale) {
+            const real = await fetchForXHR(stale);
+            if (!real || stale()) return;
+            const read = await readRealForCode(real, requestMethod, decodeResponse);
+            if (stale()) return;
+            const produced = read.note === undefined ? await runCode(fn, request, rule, read) : read;
+            if (stale()) return;
+            if (produced.note !== undefined) {
+                log(`Code response not applied to the real response of XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name}): ${produced.note}`);
+                logInterception(rule, requestAbsUrl, requestMethod, real.status, xhrTiming({ note: produced.note }));
+                await deliverStreaming(real, responseHeaderRecord(real), stale);
+                return;
+            }
+            patchAbort = null;
+            log(`Intercepted XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
+            logInterception(rule, requestAbsUrl, requestMethod, produced.status, xhrTiming({ note: CODE_REAL_NOTE }));
+            const empty = hasNoBody(produced.status, requestMethod);
+            scheduleMockDelivery(empty ? '' : produced.text, produced.status, produced.statusText, produced.headers, cfg.delay,
+                empty ? undefined : produced.raw, real.url);
         }
 
         /**
@@ -5171,6 +5488,14 @@
             const fn = codeFunction(rule, cfg.codeKey);
             if (typeof fn !== 'function') {
                 logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${fn.note}` }));
+                facade.connect(absUrl);
+                return;
+            }
+            if (cfg.codeInput === 'response') {
+                // P6-1: an event stream does not end, so there is never a
+                // whole real response to hand the code; waiting for one would
+                // leave the page with no open and no error. Connect as it is.
+                logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${CODE_REAL_ES_NOTE}` }));
                 facade.connect(absUrl);
                 return;
             }

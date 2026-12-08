@@ -41,6 +41,9 @@ const EXTENSION_PATH = path.resolve(__dirname, '..', '..');
  *   gzip      ?size=  a gzip-encoded text body with its (encoded) Content-Length
  *   status    ?code=  an empty or one-byte body with that status
  *   redirect  ?to=    a 302 to `to`
+ *   sse       ?gap=   a server-sent event stream that never ends: "data: tick N"
+ *             at once and every `gap` ms (default 200) until the client goes
+ *             away (P6-1)
  */
 function rtEndpoint(req, res, url) {
     const name = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
@@ -108,6 +111,18 @@ function rtEndpoint(req, res, url) {
     if (name === 'redirect') {
         res.writeHead(302, { ...base, Location: q.get('to') || '/rt/native/text' });
         res.end();
+        return;
+    }
+    if (name === 'sse') {
+        const gap = Number(q.get('gap') || 200);
+        res.writeHead(200, { ...base, 'Content-Type': 'text/event-stream' });
+        let n = 0;
+        const tick = () => { n += 1; res.write(`data: tick ${n}\n\n`); };
+        tick();
+        const timer = setInterval(tick, gap);
+        // The response's close (the client went away), not the request's,
+        // which a body-less GET reaches as soon as it has been read.
+        res.on('close', () => clearInterval(timer));
         return;
     }
     res.writeHead(404, base);
