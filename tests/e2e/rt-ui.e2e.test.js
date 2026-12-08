@@ -244,13 +244,16 @@ describe('rt: UI defects', () => {
             overflowY: document.documentElement.style.overflowY,
             overflow: document.documentElement.style.overflow,
             paddingRight: document.documentElement.style.paddingRight,
-            width: document.documentElement.clientWidth
+            // The page content's laid-out width. (documentElement.clientWidth
+            // is the viewport minus its scrollbar, so it grows to the full
+            // viewport whenever overflow is hidden, padding or not.)
+            width: document.body.getBoundingClientRect().width
         }));
         expect(before.y).toBe(120);
         await h.openOverlay(page, { mode: 'new' });
         await waitFor(() => ed.isOpen(page), { label: 'the editor' });
         await sleep(300);
-        const during = await page.evaluate(() => ({ width: document.documentElement.clientWidth, overflow: window.getComputedStyle(document.documentElement).overflowY }));
+        const during = await page.evaluate(() => ({ width: document.body.getBoundingClientRect().width, overflow: window.getComputedStyle(document.documentElement).overflowY }));
         expect(during.overflow).toBe('hidden');
         // Wheel over the backdrop, then the keyboard, then touch-style scrollBy: the page stays put.
         await page.mouse.move(20, 300);
@@ -259,7 +262,7 @@ describe('rt: UI defects', () => {
         await page.evaluate(() => window.scrollBy(0, 0));
         expect(await page.evaluate(() => window.scrollY)).toBe(120);
         // No layout jump: the content width is what it was with the scrollbar.
-        expect(during.width).toBeLessThanOrEqual(before.width + 1);
+        expect(Math.abs(during.width - before.width)).toBeLessThanOrEqual(1);
         await ed.click(page, 'tmCancel');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
         await sleep(500);

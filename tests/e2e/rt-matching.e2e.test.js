@@ -203,9 +203,14 @@ describe('RB-2 / RB-1: URL patterns as the browser sends the URL', () => {
 
     test('RD-2: a captured response turned into a mock is served as it arrived', async () => {
         await h.bg({ type: 'setCaptureArmed', armed: true });
-        const original = await fetchText(page, '/api/rd2-cap');
+        // Arming reaches the open page asynchronously: fetch until a capture
+        // is recorded (the server's answer is the same every time).
+        let original;
+        await waitFor(async () => {
+            original = await fetchText(page, '/api/rd2-cap');
+            return (await h.bg({ type: 'getCaptures' })).captures.length > 0;
+        }, { label: 'a capture' });
         expect(Object.keys(JSON.parse(original))).toEqual(['real', 'id', 'name', 'keep', 'path']);
-        await waitFor(async () => (await h.bg({ type: 'getCaptures' })).captures.length === 1, { label: 'a capture' });
         await h.bg({ type: 'setCaptureArmed', armed: false });
 
         const before = new Set(await h.browser.pages());
