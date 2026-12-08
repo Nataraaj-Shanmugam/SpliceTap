@@ -469,14 +469,14 @@ describe('rule types', () => {
 
     describe('Replace', () => {
         const replace = (source, from, to) => rec('Replace', pair(source, { from, to }));
-        test('a URL Contains condition that includes the text: one rule per scheme', () => {
+        // P6-7: a Replace rule (redirect.mode 'replace'), one for both schemes.
+        test('a URL Contains condition that includes the text: one Replace rule, the condition around the text', () => {
             const out = run(replace(src('Url', 'Contains', 'example.com'), 'example', 'example1'));
             expect(out.skipped).toEqual([]);
-            expect(out.rules.map((r) => [r.name, r.match.url, r.redirect.destination, r.appliesTo])).toEqual([
-                ['Replace test (http)', '/^http:\\/\\/(.*?)example(\\.com.*)/', 'http://$1example1$2', 'all'],
-                ['Replace test (https)', '/^https:\\/\\/(.*?)example(\\.com.*)/', 'https://$1example1$2', 'all']
+            expect(out.rules.map((r) => [r.name, r.match.url, r.redirect, r.appliesTo])).toEqual([
+                ['Replace test', '*', { mode: 'replace', replace: { from: '^(.*?)example(\\.com.*)$', to: '$1example1$2', regex: true } }, 'all']
             ]);
-            expect(out.warnings).toEqual([{ name: 'Replace test (http)', message: 'Imported as one rule per scheme (http and https), because a SpliceTap redirect destination has to start with a full URL.' }]);
+            expect(out.warnings).toEqual([]);
             for (const rule of out.rules) expect(S.validateRule(rule)).toEqual({ valid: true, errors: [] });
         });
         test('the pattern matches the URLs Requestly would rewrite, and the destination is the rewritten URL', () => {
@@ -484,8 +484,8 @@ describe('rule types', () => {
             expect(rules).toHaveLength(1);
             const [rule] = rules;
             const rewrite = (url) => {
-                const m = new RegExp(rule.match.url.slice(1, -1), 'i').exec(url);
-                return m && rule.redirect.destination.replace(/\$(\d)/g, (_, n) => m[Number(n)]);
+                const m = M.applyReplace(url, rule); // P6-7
+                return m && m.url;
             };
             expect(rewrite('https://api.example.com/v1/users?x=1')).toBe('https://api.example.com/v2/users?x=1');
             expect(rewrite('https://api.example.com/v1/v1/z')).toBe('https://api.example.com/v2/v1/z');
@@ -494,29 +494,30 @@ describe('rule types', () => {
         });
         test('Equals replaces within the whole URL; repeated text is replaced each time', () => {
             const { rule } = one(replace(src('Url', 'Equals', 'https://a.test/x/x'), 'x', 'y'));
-            const m = new RegExp(rule.match.url.slice(1, -1), 'i').exec('https://a.test/x/x');
-            expect(rule.redirect.destination).toBe('https://$1y$2y$3');
-            expect([m[1], m[2], m[3]]).toEqual(['a.test/', '/', '']);
-            expect(new RegExp(rule.match.url.slice(1, -1), 'i').test('https://a.test/x/x/more')).toBe(false);
+            expect(rule.redirect.replace.to).toBe('$1y$2y$3');
+            expect(M.applyReplace('https://a.test/x/x', rule)).toEqual({ url: 'https://a.test/y/y' });
+            expect(M.applyReplace('https://a.test/x/x/more', rule)).toBeNull();
         });
         test('an empty condition replaces the first occurrence in any URL', () => {
             const out = run(replace(src('Url', 'Contains', ''), 'cdn.test', 'localhost'));
-            expect(out.rules.map((r) => r.redirect.destination)).toEqual(['http://$1localhost$2', 'https://$1localhost$2']);
+            expect(out.rules.map((r) => r.redirect)).toEqual([{ mode: 'replace', replace: { from: 'cdn.test', to: 'localhost' } }]);
             expect(out.warnings.map((w) => w.message)).toContain('The URL condition is empty, so this rule applies to every request whose URL contains the replaced text.');
         });
         test('skips what cannot be expressed faithfully', () => {
-            expect(skipOf(replace(src('Url', 'Matches', '/a+/'), 'a', 'b'))).toMatch(/^SpliceTap cannot combine this Replace rule's URL condition/);
-            expect(skipOf(replace(src('Url', 'Contains', 'a.test'), 'zzz', 'b'))).toMatch(/^SpliceTap cannot combine/);
-            expect(skipOf(replace(src('host', 'Equals', 'a.test'), 'a', 'b'))).toMatch(/^SpliceTap cannot combine/);
+            // P6-7: these conditions are now kept as the rule's own, on fetch and XHR.
+            expect(one(replace(src('Url', 'Matches', '/a+/'), 'a', 'b')).rule.appliesTo).toBe('page');
+            expect(one(replace(src('Url', 'Contains', 'a.test'), 'zzz', 'b')).rule.appliesTo).toBe('page');
+            expect(one(replace(src('host', 'Equals', 'a.test'), 'a', 'b')).rule.appliesTo).toBe('page');
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), '/a/', 'b'))).toMatch(/^The text to replace is wrapped in slashes/);
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), 'a', '$1'))).toMatch(/^The replacement text contains \$ followed by a digit/);
-            expect(skipOf(replace(src('Url', 'Contains', 'https://a.test'), 'https://', 'http://'))).toBe('The replacement changes the URL scheme, which SpliceTap cannot express.');
+            // P6-7: a scheme change is a Replace like any other.
+            expect(M.applyReplace('https://a.test/x', one(replace(src('Url', 'Contains', 'https://a.test'), 'https://', 'http://')).rule)).toEqual({ url: 'http://a.test/x' });
             expect(skipOf(replace(src('Url', 'Equals', 'a.test/x'), 'x', 'y'))).toBe('An "equals" condition without a scheme can never match a full URL.');
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), '', 'y'))).toBe('The Replace rule has no text to replace.');
         });
-        test('a replacement the schema cannot take as a URL is skipped with its reason', () => {
-            const reason = skipOf(replace(src('Url', 'Contains', 'https://api.example.com'), 'example.com', 'localhost:3000'));
-            expect(reason).toMatch(/^Redirect destination must be an http\(s\) URL/);
+        test('a replacement that is not a URL by itself is fine: the result is judged per request (P6-7)', () => {
+            const { rule } = one(replace(src('Url', 'Contains', 'https://api.example.com'), 'example.com', 'localhost:3000'));
+            expect(M.applyReplace('https://api.example.com/x', rule)).toEqual({ url: 'https://api.localhost:3000/x' });
         });
     });
 
@@ -999,7 +1000,7 @@ describe('names and ids', () => {
             expect(/[\uD800-\uDBFF]…/.test(r.name)).toBe(false);
         }
         const replaced = run(rec('Replace', pair(src('Url', 'Contains', 'a.test'), { from: 'a', to: 'b' }), { name: 'r'.repeat(120) }));
-        expect(replaced.rules.map((r) => r.name.length)).toEqual([100, 100]);
+        expect(replaced.rules.map((r) => r.name.length)).toEqual([100]); // P6-7: one Replace rule, no scheme suffix
     });
     test('skipped entries and warnings use the same trimmed name', () => {
         const out = run(rec('Script', pair(src('Url', 'Contains', 'a')), { name: 's'.repeat(150) }));

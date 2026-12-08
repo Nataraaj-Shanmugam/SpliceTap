@@ -11,9 +11,9 @@
  *
  * If one of these is ever lifted the test fails, and PARITY.md has to be
  * updated with it rather than drifting. Limits that are planned to be lifted
- * (a header-only User-Agent, Replace String) are listed in PARITY.md as
- * planned and deliberately not pinned here. (Import from a file and Host/Path
- * operators, once planned here too, are done: P6-6 and P6-5.)
+ * (a header-only User-Agent) are listed in PARITY.md as planned and
+ * deliberately not pinned here. (Import from a file, Host/Path operators and
+ * Replace String, once planned here too, are done: P6-6, P6-5 and P6-7.)
  */
 
 const { launch, pageFetch, waitFor, sleep } = require('./harness');

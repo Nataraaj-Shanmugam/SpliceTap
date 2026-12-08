@@ -278,6 +278,9 @@
         ['code input', (r) => (at(r, 'response', 'codeInput') === 'response' ? 'response' : undefined)],
         ['response delay', (r) => at(r, 'response', 'delay')],
         ['delay', (r) => r.delayMs], ['redirect destination', (r) => at(r, 'redirect', 'destination')],
+        // P6-7: absent and 'url' are the same mode.
+        ['redirect mode', (r) => (at(r, 'redirect', 'mode') === 'replace' ? 'replace' : undefined)],
+        ['URL replacement', (r) => at(r, 'redirect', 'replace')],
         ['header changes', (r) => r.headersMod], ['query parameters', (r) => r.queryParams],
         ['request body', (r) => r.requestBody]
     ];
@@ -418,6 +421,12 @@
         if (/^URL key/i.test(m)) return 'tmUrlKey';
         if (/^URL operator/i.test(m)) return 'tmUrlOp';
         if (/^Case sensitive/i.test(m)) return 'tmUrlCase';
+        // P6-7: Replace part of the URL. Each message opens with the part it
+        // is about; one about the mode itself goes to the mode select.
+        if (/^Redirect mode|^Replace:|^Replace settings \(redirect\.replace\)/i.test(m)) return 'tmRedirectMode';
+        if (/^Replace to/i.test(m)) return 'tmReplaceTo';
+        if (/^Replace regex/i.test(m)) return 'tmReplaceRegex';
+        if (/^Replace from|^Replace settings/i.test(m)) return 'tmReplaceFrom';
         if (/URL pattern/i.test(m)) return 'tmUrl';
         if (/GraphQL operation matching requires method|^HTTP method/i.test(m)) return 'tmMethod';
         if (/GraphQL condition/i.test(m)) return 'tmGraphql';
@@ -1439,10 +1448,35 @@
               </div>
 
               <!-- redirect -->
+              <!-- P6-7: send the request somewhere else, or replace part of
+                   its own URL (Replace String). -->
               <div class="tm-field" data-types="redirect">
+                <label for="tmRedirectMode">Redirect</label>
+                <select id="tmRedirectMode" aria-describedby="tmRedirectModeHint">
+                  <option value="url">To a destination URL</option>
+                  <option value="replace">Replace part of the URL</option>
+                </select>
+                <span class="tm-hint" id="tmRedirectModeHint">Replace changes the first place From is found in the request's URL. A request whose URL it would not change goes on as it is.</span>
+              </div>
+              <div class="tm-field" data-types="redirect" id="tmRedirectField">
                 <label for="tmRedirect">Redirect Destination${REQ}</label>
                 <input type="text" id="tmRedirect" placeholder="https://localhost:3000/api" aria-required="true" aria-describedby="tmRedirectHint">
                 <span class="tm-hint" id="tmRedirectHint">If URL Pattern is a /regex/, use $1-$9 for capture groups.</span>
+              </div>
+              <div class="tm-field" data-types="redirect" id="tmReplaceField" role="group" aria-labelledby="tmReplaceLegend">
+                <span class="tm-glabel" id="tmReplaceLegend">Replace part of the URL</span>
+                <div class="tm-row tm-subrow">
+                  <div class="tm-field">
+                    <label for="tmReplaceFrom">From${REQ}</label>
+                    <input type="text" id="tmReplaceFrom" placeholder="staging.example.com" aria-required="true" spellcheck="false" autocapitalize="off" autocomplete="off" dir="ltr" aria-describedby="tmReplaceHint">
+                  </div>
+                  <div class="tm-field">
+                    <label for="tmReplaceTo">To</label>
+                    <input type="text" id="tmReplaceTo" placeholder="localhost:3000" spellcheck="false" autocapitalize="off" autocomplete="off" dir="ltr" aria-describedby="tmReplaceHint">
+                  </div>
+                </div>
+                <label class="tm-check"><input type="checkbox" id="tmReplaceRegex" aria-describedby="tmReplaceHint"> Regex (From is a regular expression; use $1-$9 and $&amp; in To)</label>
+                <span class="tm-hint" id="tmReplaceHint">Case-insensitive unless Case sensitive is ticked. To may be empty, to remove what From finds. The result must be an http(s) URL; otherwise the request goes on unchanged and the log says why.</span>
               </div>
 
               <!-- F1: redirect and block reach fetch/XHR in the page; ticking
@@ -1572,6 +1606,10 @@
             tmPatch: 'tmPatchHint',
             tmDelayMs: 'tmDelayMsHint',
             tmRedirect: 'tmRedirectHint',
+            tmRedirectMode: 'tmRedirectModeHint', // P6-7
+            tmReplaceFrom: 'tmReplaceHint',
+            tmReplaceTo: 'tmReplaceHint',
+            tmReplaceRegex: 'tmReplaceHint',
             tmUrlKey: 'tmUrlHint', // P6-5
             tmUrlOp: 'tmUrlHint',
             tmUrlCase: 'tmUrlHint',
@@ -1720,6 +1758,7 @@
             // resource-type, payload and call-filter fields can apply; the
             // call filter's number only matters once a mode is chosen.
             $('tmAppliesAll').addEventListener('change', () => applyTypeVisibility());
+            $('tmRedirectMode').addEventListener('change', () => applyTypeVisibility()); // P6-7
             $('tmUrlKey').addEventListener('change', () => refreshUrlCondition()); // P6-5
             $('tmUrlOp').addEventListener('change', () => refreshUrlCondition());
             $('tmCallMode').addEventListener('change', () => applyTypeVisibility());
@@ -1921,6 +1960,11 @@
                 const patch = $('tmReqMode').value === 'patch';
                 $('tmReqBodyField').classList.toggle('tm-visible', !patch);
                 $('tmReqPatchField').classList.toggle('tm-visible', patch);
+            }
+            if (type === 'redirect') { // P6-7
+                const replace = $('tmRedirectMode').value === 'replace';
+                $('tmRedirectField').classList.toggle('tm-visible', !replace);
+                $('tmReplaceField').classList.toggle('tm-visible', replace);
             }
             refreshUrlCondition();
 
@@ -2738,6 +2782,13 @@
 
             $('tmDelayMs').value = r.delayMs || 1000;
             $('tmRedirect').value = (r.redirect && r.redirect.destination) || '';
+            // P6-7: Replace part of the URL.
+            const replacing = !!r.redirect && r.redirect.mode === 'replace';
+            const replace = replacing && isPlainObj(r.redirect.replace) ? r.redirect.replace : {};
+            $('tmRedirectMode').value = replacing ? 'replace' : 'url';
+            $('tmReplaceFrom').value = typeof replace.from === 'string' ? replace.from : '';
+            $('tmReplaceTo').value = typeof replace.to === 'string' ? replace.to : '';
+            $('tmReplaceRegex').checked = replace.regex === true;
             // F1: a new rule defaults to "all requests" (Requestly's behaviour);
             // an existing one shows what it stores, absent meaning page-only.
             $('tmAppliesAll').checked = rule ? r.appliesTo === 'all' : true;
@@ -2929,7 +2980,13 @@
             } else if (type === 'delay') {
                 rule.delayMs = readInteger('tmDelayMs', 'Delay (ms)', problems);
             } else if (type === 'redirect') {
-                rule.redirect = { destination: $('tmRedirect').value.trim() };
+                if ($('tmRedirectMode').value === 'replace') { // P6-7
+                    const replace = { from: $('tmReplaceFrom').value.trim(), to: $('tmReplaceTo').value.trim() };
+                    if ($('tmReplaceRegex').checked) replace.regex = true;
+                    rule.redirect = { mode: 'replace', replace };
+                } else {
+                    rule.redirect = { destination: $('tmRedirect').value.trim() };
+                }
             } else if (type === 'headers') {
                 rule.headersMod = {
                     request: kvValue('tmHdrReq', [], problems, 'Request Headers'),
@@ -3108,6 +3165,17 @@
             nodes.push(sum);
 
             if (response.network) nodes.push(tryMessage("Would be handled by Chrome's network layer", 'tm-try-net'));
+
+            // P6-7: what a Replace makes of the URL.
+            const rewritten = response.rewritten;
+            if (rewritten && typeof rewritten.url === 'string') {
+                const line = tryNode('p', 'tm-try-sum tm-try-rewritten');
+                line.append('Rewritten URL: ');
+                line.appendChild(tryQuoted(rewritten.url));
+                nodes.push(line);
+            } else if (rewritten && typeof rewritten.error === 'string') {
+                nodes.push(tryMessage('Not rewritten: ' + rewritten.error + ', so the request would go on unchanged.', 'tm-try-sum tm-try-rewritten'));
+            }
 
             const checks = Array.isArray(result.checks) ? result.checks : [];
             if (checks.length) {

@@ -23,7 +23,7 @@ import { syncCodeResponses } from './code-responses.js'; // SWS-4
 const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
 const { generateId } = globalThis.SpliceTapCommon;
 const RuleSchema = globalThis.SpliceTapRuleSchema;
-const { matchUrlCondition } = globalThis.SpliceTapMatcher;
+const { matchUrlCondition, applyReplace } = globalThis.SpliceTapMatcher;
 const { redactUrl } = globalThis.SpliceTapRedact;
 const Scenarios = globalThis.SpliceTapScenarios; // P6-9
 
@@ -2039,6 +2039,33 @@ class SpliceTapBackground {
                 // isolates a rule Chrome refuses.
             }
         }
+        // P6-7: a Replace that applies to all requests is one regexFilter
+        // built around From (dnr.js buildReplaceRule); Chrome judges that.
+        if (errors.length === 0 && networkRule && canAsk && rule.redirect && rule.redirect.mode === 'replace') {
+            let compiled = null;
+            try {
+                compiled = ruleToDnr({ ...rule, dnrRuleId: rule.dnrRuleId || 1 }, 0);
+            } catch (error) {
+                compiled = null;
+            }
+            const filter = compiled && compiled.condition && compiled.condition.regexFilter;
+            if (typeof filter === 'string') {
+                try {
+                    const support = await chrome.declarativeNetRequest.isRegexSupported({
+                        regex: filter,
+                        isCaseSensitive: match.caseSensitive === true
+                    });
+                    if (support && support.isSupported === false) {
+                        const why = support.reason === 'memoryLimitExceeded'
+                            ? "it is too complex for Chrome's network rules"
+                            : "Chrome's network rules do not support its syntax (no lookarounds or backreferences)";
+                        errors.push(`Replace from: this cannot be used for a rule that applies to all requests — ${why}. Untick "all requests" or simplify it.`);
+                    }
+                } catch (error) {
+                    // As above: availability check only.
+                }
+            }
+        }
 
         if (errors.length > 0) {
             return {
@@ -2207,7 +2234,7 @@ class SpliceTapBackground {
         const group = typeof rule.groupId === 'string'
             ? (this.groups || []).find((g) => g && g.id === rule.groupId) || null
             : null;
-        return {
+        const answer = {
             success: true,
             url: absolute,
             result,
@@ -2216,6 +2243,14 @@ class SpliceTapBackground {
             effective: this._isEffective(rule),
             group: group ? { id: group.id, name: group.name, enabled: group.enabled } : null
         };
+        // P6-7: what a Replace rule makes of the tried URL: { url } or
+        // { error } (the request would pass through), or null when From is
+        // not found or the URL comes out unchanged.
+        if (rule.type === 'redirect' && rule.redirect && rule.redirect.mode === 'replace' && typeof applyReplace === 'function') {
+            const outcome = applyReplace(absolute, rule);
+            answer.rewritten = outcome ? { ...outcome } : null;
+        }
+        return answer;
     }
 
     /**
@@ -2483,9 +2518,9 @@ class SpliceTapBackground {
         const previous = this._regexVerdictCache || new Map();
         const cache = new Map();
         for (const rule of rules || []) {
-            // P6-5: every regex the rule runs, in the /regex/ form the
-            // matcher keys verdicts by: a /regex/ URL pattern, or one under
-            // the Regex operator.
+            // P6-5 / P6-7: every regex the rule runs, in the /regex/ form the
+            // matcher keys verdicts by: a /regex/ URL pattern, one under the
+            // Regex operator, and a Replace's regex From.
             const patterns = typeof matcher.ruleRegexKeys === 'function'
                 ? matcher.ruleRegexKeys(rule)
                 : [rule && rule.match && rule.match.url];
@@ -2952,6 +2987,8 @@ class SpliceTapBackground {
                     rule,
                     // P6-5: the whole URL condition (pattern, key, operator, case).
                     match: rule.match || {},
+                    // P6-7: Chrome redirects only where From is found.
+                    replace: rule.type === 'redirect' && !!rule.redirect && rule.redirect.mode === 'replace',
                     types: new Set(condition.resourceTypes),
                     methods: condition.requestMethods ? new Set(condition.requestMethods) : null,
                     // B2-F7: the DNR rule's initiatorDomains (match.pageDomains).
@@ -3016,6 +3053,7 @@ class SpliceTapBackground {
             if (candidate.methods && !candidate.methods.has(method)) continue;
             if (candidate.domains && !initiatorInDomains(details.initiator, candidate.domains)) continue;
             if (!observedUrlMatches(url, candidate.match)) continue;
+            if (candidate.replace && !replaceRewrites(url, candidate.rule)) continue;
             // Chrome skips a query transform that would not change the URL —
             // including on the request it just redirected.
             if (candidate.transform && !queryTransformChanges(url, candidate.transform)) continue;
@@ -3119,6 +3157,12 @@ function withoutFragment(url) {
  */
 function observedUrlMatches(url, match) {
     return networkUrlForm(url, match) !== null;
+}
+
+/** P6-7: would Chrome redirect `url` for this Replace rule (From is found, and the URL changes)? */
+function replaceRewrites(url, rule) {
+    const outcome = typeof applyReplace === 'function' ? applyReplace(url, rule) : null;
+    return !!outcome && typeof outcome.url === 'string';
 }
 
 /**
@@ -3244,6 +3288,8 @@ function explainRule(rule, req, forms) {
     // RB-1: Chrome matches a network rule against the absolute URL only, so
     // the page's relative spelling must not be tried on its behalf.
     if (family === 'network') full.absoluteOnly = true;
+    // P6-7: a Replace rewrites the absolute URL, whichever form matched.
+    if (rule.type === 'redirect' && rule.redirect && rule.redirect.mode === 'replace') full.absoluteUrl = forms.absolute;
     const matcher = globalThis.SpliceTapMatcher;
     if (matcher && typeof matcher.explainRuleMatch === 'function') {
         return matcher.explainRuleMatch(rule, full);

@@ -84,11 +84,14 @@
         return matcher.matchUrlCondition(query.url, match) || matcher.matchUrlCondition(query.altUrl, match);
     }
 
-    // P6-5: a redirect whose target the page world cannot work out on its
-    // own (REL-7: it has no matcher): one whose URL condition has a key, an
-    // operator or case sensitivity the page's /regex/ reading does not know.
+    // P6-5 / P6-7: a redirect whose target the page world cannot work out
+    // on its own (REL-7: it has no matcher): one that replaces part of the
+    // URL, or one whose URL condition has a key, an operator or case
+    // sensitivity the page's /regex/ reading does not know.
     function needsRedirectTarget(rule) {
         if (!rule || (rule.type || 'mock') !== 'redirect') return false;
+        const redirect = rule.redirect;
+        if (redirect && typeof redirect === 'object' && redirect.mode === 'replace') return true;
         const match = rule.match;
         if (!match || typeof match !== 'object') return false;
         return (match.urlKey !== undefined && match.urlKey !== 'url')
@@ -258,13 +261,16 @@
             return forPage(withRedirectTarget(withRegexVerdict(find(rules, record(query, query.counted === true)) || null), query));
         }
 
-        // P6-5: the target is worked out here, by the matcher, and the page
-        // sends the request to `redirectTo`.
+        // P6-5 / P6-7: the target is worked out here, by the matcher, and
+        // the page sends the request to `redirectTo`. A Replace whose result
+        // is not an http(s) URL carries `redirectError` instead: the page
+        // lets the request through unchanged and logs why.
         function withRedirectTarget(rule, query) {
             if (!needsRedirectTarget(rule) || typeof matcher.resolveRedirect !== 'function') return rule;
             const outcome = matcher.resolveRedirect(rule, query.url, query.altUrl);
             if (outcome && typeof outcome.url === 'string') return Object.assign({}, rule, { redirectTo: outcome.url });
-            return rule;
+            const reason = outcome && typeof outcome.error === 'string' ? outcome.error : 'the URL could not be rewritten';
+            return Object.assign({}, rule, { redirectError: 'Replace skipped — ' + reason });
         }
 
         // REL-7: the page world does not load the matcher. A redirect whose

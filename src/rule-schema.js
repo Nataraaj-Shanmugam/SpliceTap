@@ -107,6 +107,16 @@
     const URL_KEYS = ['url', 'host', 'path'];
     const URL_OPERATORS = ['auto', 'equals', 'contains', 'wildcard', 'regex'];
 
+    // P6-7: what a redirect does. 'url' (also when absent) sends the request
+    // to `redirect.destination`; 'replace' rewrites part of its own URL.
+    const REDIRECT_MODES = ['url', 'replace'];
+    // P6-7: a regex `from` of a Replace rule for all requests: Chrome's
+    // regexSubstitution has \1-\9, and three go around `from`
+    // (service_worker/dnr.js buildReplaceRule).
+    const REPLACE_GROUPS_MAX = 6;
+    // Lookarounds and backreferences: JavaScript has them, Chrome's RE2 does not.
+    const NOT_RE2_RE = /\(\?(?:=|!|<=|<!)|\\[1-9]|\\k</;
+
     // RFC 9110 field-name: a token. Anything else is rejected by `new
     // Headers()` in the page and by declarativeNetRequest in the browser.
     const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -1040,7 +1050,19 @@
             }
         } else if (type === 'delay') {
             validateDelay(rule.delayMs, LIMITS.DELAY_MS_MIN, LIMITS.DELAY_MS_MAX, errors);
+        } else if (type === 'redirect' && isPlainObject(rule.redirect) && rule.redirect.mode !== undefined
+            && rule.redirect.mode !== 'url') {
+            // P6-7: Replace String, or an unknown mode.
+            if (rule.redirect.mode === 'replace') {
+                validateReplace(rule, match, allRequests, errors);
+            } else {
+                errors.push(`Redirect mode must be "url" (send the request to a destination) or "replace" (replace part of its URL), not ${describeValue(rule.redirect.mode)}`);
+            }
         } else if (type === 'redirect') {
+            // P6-7: replace settings belong to a Replace redirect.
+            if (isPlainObject(rule.redirect) && rule.redirect.replace !== undefined) {
+                errors.push('Replace settings (redirect.replace) only apply to a redirect in "replace" mode. Remove them, or set redirect.mode to "replace".');
+            }
             const destination = rule.redirect && rule.redirect.destination;
             const destinationError = validateRedirectDestination(destination);
             if (destinationError) errors.push(destinationError);
@@ -1217,6 +1239,101 @@
         return match.url;
     }
 
+    // P6-7: a URL condition every URL meets — the only one a Replace rule
+    // for all requests can have.
+    function matchesEveryUrl(match) {
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        return key === 'url' && (operator === 'auto' || operator === 'wildcard')
+            && typeof match.url === 'string' && /^\*+$/.test(match.url);
+    }
+
+    function captureGroups(body) {
+        try {
+            return new RegExp(body + '|').exec('').length - 1;
+        } catch (error) {
+            return 0;
+        }
+    }
+
+    /**
+     * P6-7: a Replace redirect, `redirect: { mode: 'replace', replace: {
+     * from, to, regex } }`. Every message opens "Replace from", "Replace to"
+     * or "Replace" so the editor puts it on its field; one about the URL
+     * pattern opens "URL pattern".
+     */
+    function validateReplace(rule, match, allRequests, errors) {
+        const redirect = rule.redirect;
+        if (redirect.destination !== undefined) {
+            errors.push('Replace: a redirect that replaces part of the URL has no destination. Remove "destination", or set the mode to "url".');
+        }
+        const replace = redirect.replace;
+        if (!isPlainObject(replace)) {
+            errors.push('Replace settings are required: {"from": "text to find", "to": "its replacement", "regex": false}');
+            return;
+        }
+        const regex = replace.regex === true;
+        if (replace.regex !== undefined && typeof replace.regex !== 'boolean') {
+            errors.push('Replace regex must be true or false');
+        }
+        const from = replace.from;
+        const caseSensitive = isPlainObject(match) && match.caseSensitive === true;
+        let fromOk = false;
+        if (typeof from !== 'string' || from === '') {
+            errors.push(`Replace from is required: the text (or regular expression) to replace, 1 to ${LIMITS.URL_MAX} characters`);
+        } else if (from.length > LIMITS.URL_MAX) {
+            errors.push(`Replace from is too long (max ${LIMITS.URL_MAX} characters)`);
+        } else if (regex) {
+            const flags = caseSensitive ? '' : 'i';
+            try {
+                new RegExp(from, flags);
+                fromOk = true;
+            } catch (error) {
+                errors.push(`Replace from is not a valid regular expression: ${regexSyntaxReason(error, from, flags)}`);
+            }
+            const matcher = getMatcher();
+            if (fromOk && matcher && matcher.isCatastrophicRegex && matcher.isCatastrophicRegex(from)) {
+                fromOk = false;
+                errors.push('Replace from: this regex can backtrack catastrophically and would freeze the page. Simplify it — nested or ambiguous repetition like (a|a)+ is the usual cause.');
+            }
+        } else {
+            fromOk = true;
+        }
+        if (typeof replace.to !== 'string') {
+            errors.push('Replace to must be text (it may be empty, to remove what From finds)');
+        } else if (replace.to.length > MAX_REDIRECT_LENGTH) {
+            errors.push(`Replace to is too long (max ${MAX_REDIRECT_LENGTH} characters)`);
+        } else if (/[\r\n]/.test(replace.to)) {
+            errors.push('Replace to cannot contain line breaks');
+        }
+
+        if (!allRequests || !fromOk) {
+            // In the page a regex From that spells non-ASCII text is run
+            // against the percent-encoded URL, where it never occurs (RB-2).
+            if (fromOk && regex && /[^\x00-\x7f]/.test(from)) {
+                errors.push(`Replace from: the regular expression spells non-ASCII text, but URLs are matched as the browser sends them, percent-encoded (é is %C3%A9). Write that form, or untick Regex: plain text is encoded for you.`);
+            }
+            return;
+        }
+        // For all requests the replacement is compiled for Chrome's network
+        // layer (service_worker/dnr.js buildReplaceRule).
+        if (isPlainObject(match) && typeof match.url === 'string' && match.url !== '' && !matchesEveryUrl(match)) {
+            errors.push('URL pattern: a Replace rule that applies to all requests must use * as its URL pattern. Chrome\'s network rules take one regular expression, and it is the one that finds the text to replace, so there is no room for a second URL condition. Put what identifies the URL into From (a regex From can name the host, like ^(https://cdn\\.example\\.com/.*?)v1), or untick "all requests" to keep this condition for fetch and XHR.');
+        }
+        if (regex) {
+            if (NOT_RE2_RE.test(from)) {
+                errors.push('Replace from: this regular expression uses a lookahead, lookbehind or backreference, which Chrome\'s network rules cannot run. Simplify it, or untick "all requests".');
+            }
+            const groups = captureGroups(from);
+            if (groups > REPLACE_GROUPS_MAX) {
+                errors.push(`Replace from has ${groups} capture groups; a rule that applies to all requests can have at most ${REPLACE_GROUPS_MAX}, because Chrome's network rules number groups up to 9 and three are used around From. Make the groups you do not refer to non-capturing, (?:…), or untick "all requests".`);
+            }
+            if (/[^\x00-\x7f]/.test(from)) {
+                errors.push('Replace from: the regular expression spells non-ASCII text, which Chrome\'s network rules refuse. URLs are matched percent-encoded (é is %C3%A9): write that form, or untick Regex: plain text is encoded for you.');
+            }
+        }
+    }
+
     const api = {
         validateRule,
         validateGroup,
@@ -1235,6 +1352,8 @@
         CODE_INPUTS,
         URL_KEYS, // P6-5
         URL_OPERATORS,
+        REDIRECT_MODES, // P6-7
+        REPLACE_GROUPS_MAX,
         conditionRegexBody,
         APPLIES_TO,
         RESOURCE_TYPES,

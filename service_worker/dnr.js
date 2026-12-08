@@ -409,6 +409,9 @@
         if (!condition) return null;
         if (rule.type === 'block') return { condition, action: { type: 'block' } };
 
+        // P6-7: Replace String.
+        if (rule.redirect && rule.redirect.mode === 'replace') return buildReplaceRule(rule, condition);
+
         const destination = rule.redirect && rule.redirect.destination;
         // A root-relative destination has no meaning for an arbitrary
         // resource; the schema requires a full URL for these rules.
@@ -429,6 +432,84 @@
             };
         }
         return { condition, action: { type: 'redirect', redirect: { url: destination } } };
+    }
+
+    // P6-7: a URL condition that every URL meets ('*', '**'…), the one a
+    // Replace rule for all requests can have (see buildReplaceRule).
+    function matchesEveryUrl(match) {
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        return key === 'url' && (operator === 'auto' || operator === 'wildcard')
+            && typeof match.url === 'string' && /^\*+$/.test(match.url);
+    }
+
+    // The most capture groups a regex `from` may have: regexSubstitution
+    // has \1-\9, and the rule uses three of them around `from`.
+    const REPLACE_GROUPS_MAX = 6;
+
+    /**
+     * P6-7: a Replace rule `to` as an RE2 rewrite string, between the
+     * captures the rule puts around `from` (see buildReplaceRule): $& is
+     * the whole of `from` (\2), $n is the regex's group n (\n+2), a
+     * reference past its last group and any other $ stay literal, as in the
+     * page; a literal backslash is doubled for RE2.
+     */
+    function replaceSubstitution(to, groups) {
+        let out = '';
+        for (let i = 0; i < to.length; i++) {
+            const c = to[i];
+            const next = to[i + 1];
+            if (c === '\\') {
+                out += '\\\\';
+            } else if (c === '$' && next === '&' && groups >= 0) {
+                out += '\\2';
+                i++;
+            } else if (c === '$' && next >= '1' && next <= '9' && Number(next) <= groups) {
+                out += '\\' + (Number(next) + 2);
+                i++;
+            } else {
+                out += c;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * P6-7: a Replace rule for all requests as a DNR redirect. The
+     * regexFilter matches the whole URL as `^(.*?)(FROM)(.*)$`: the lazy
+     * prefix makes FROM its first occurrence, and the substitution
+     * `\1` + TO + `\N` rebuilds the URL around it. A plain `from` is
+     * escaped (and spelled as the matcher spells URLs); a regex `from` keeps
+     * its own groups, renumbered past the two captures in front of it, so it
+     * may have at most REPLACE_GROUPS_MAX. The rule's URL condition must
+     * meet every URL — one regexFilter cannot also hold another URL
+     * condition — and the schema refuses the rest with the reason. A URL
+     * without FROM does not match, so the rule does not apply (in the page,
+     * likewise). Case follows the rule's caseSensitive.
+     */
+    function buildReplaceRule(rule, condition) {
+        const match = rule.match || {};
+        const replace = rule.redirect.replace;
+        if (!matchesEveryUrl(match) || !replace || typeof replace.from !== 'string' || replace.from === ''
+            || typeof replace.to !== 'string') {
+            return null;
+        }
+        let from;
+        let groups;
+        if (replace.regex === true) {
+            groups = captureGroupCount(replace.from);
+            if (!Number.isFinite(groups) || groups > REPLACE_GROUPS_MAX) return null;
+            from = replace.from;
+        } else {
+            groups = 0;
+            const text = matcher && typeof matcher.canonicalUrlText === 'function' ? matcher.canonicalUrlText(replace.from) : replace.from;
+            from = escapeRegex(text);
+        }
+        delete condition.urlFilter;
+        condition.regexFilter = '^(.*?)(' + from + ')(.*)$';
+        condition.isUrlFilterCaseSensitive = match.caseSensitive === true;
+        const substitution = '\\1' + replaceSubstitution(replace.to, replace.regex === true ? groups : -1) + '\\' + (groups + 3);
+        return { condition, action: { type: 'redirect', redirect: { regexSubstitution: substitution } } };
     }
 
     function mapHeaderOp(op) {
@@ -857,7 +938,7 @@
         ruleToDnr, syncDnrRules, dnrRuleEqual, validateHeadersMod, FORBIDDEN_HEADER_NAMES, deepEqual,
         isDnrRule, isNetworkRule, isRuleEffective, groupStates, ALL_RESOURCE_TYPES, API_RESOURCE_TYPES,
         RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains,
-        urlConditionFields // P6-5
+        urlConditionFields, matchesEveryUrl, REPLACE_GROUPS_MAX // P6-5 / P6-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {

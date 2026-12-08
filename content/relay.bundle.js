@@ -59,6 +59,14 @@
     const urlHostname = hostnameDescriptor && typeof hostnameDescriptor.get === 'function'
         ? uncurryThis(hostnameDescriptor.get)
         : null;
+    // P6-7: and its href and protocol getters, to judge a Replace rule's
+    // result (a valid http(s) URL, as the parser writes it).
+    const urlGetter = (name) => {
+        const descriptor = NativeURL ? Object.getOwnPropertyDescriptor(NativeURL.prototype, name) : null;
+        return descriptor && typeof descriptor.get === 'function' ? uncurryThis(descriptor.get) : null;
+    };
+    const urlHref = urlGetter('href');
+    const urlProtocol = urlGetter('protocol');
     // RegExp.prototype.test and String.prototype.replace/split look exec (and
     // @@replace, @@split) up on the object at call time, so a page that
     // replaced those would still see the text. The builtin exec reads nothing
@@ -1299,9 +1307,9 @@
     }
 
     /**
-     * RA-7 / P6-5: every regex a rule runs, in the /body/ form its
-     * ReDoS verdict is keyed by: its URL condition's (however it was given).
-     * The background judges each once.
+     * RA-7 / P6-5 / P6-7: every regex a rule runs, in the /body/ form its
+     * ReDoS verdict is keyed by: its URL condition's (however it was given)
+     * and a Replace rule's regex `from`. The background judges each once.
      */
     function ruleRegexKeys(rule) {
         // An ordinary array: the background iterates it.
@@ -1309,7 +1317,129 @@
         if (!rule || typeof rule !== 'object') return keys;
         const regex = conditionRegex(own(rule, 'match'));
         if (regex !== null) keys[keys.length] = '/' + regex.body + '/';
+        const replace = replaceSettings(rule);
+        const fromKey = replace !== null && replace.regex && replace.from !== '' ? '/' + replace.from + '/' : null;
+        if (fromKey !== null && !listIncludes(keys, fromKey)) keys[keys.length] = fromKey;
         return keys;
+    }
+
+    // --- P6-7: Replace String ------------------------------------------------
+    //
+    // A redirect rule with `redirect.mode: 'replace'` sends the request to
+    // its own URL with the FIRST occurrence of `replace.from` replaced by
+    // `replace.to`. With `replace.regex`, `from` is a regular expression and
+    // `to` may use $1-$9 and $& (the whole match); either way it is compared
+    // case-insensitively unless the rule's match.caseSensitive is set. The
+    // URL is the absolute one, in RB-2's form, so a plain `from` written
+    // with non-ASCII text is found in the percent-encoded URL.
+
+    // { from, to, regex, cs } for a Replace rule, or null.
+    function replaceSettings(rule) {
+        const redirect = own(rule, 'redirect');
+        if (!redirect || typeof redirect !== 'object' || own(redirect, 'mode') !== 'replace') return null;
+        const replace = own(redirect, 'replace');
+        if (!replace || typeof replace !== 'object') return null;
+        const from = own(replace, 'from');
+        const to = own(replace, 'to');
+        const match = own(rule, 'match');
+        const out = objectCreate(null);
+        out.from = typeof from === 'string' ? from : '';
+        out.to = typeof to === 'string' ? to : '';
+        out.regex = own(replace, 'regex') === true;
+        out.cs = !!match && typeof match === 'object' && own(match, 'caseSensitive') === true;
+        return out;
+    }
+
+    // `to` with $1-$9 and $& filled in from a regex match. A reference past
+    // the last group, $0 and any other $ stay literal, as in String.replace.
+    function expandReplacement(to, found) {
+        let out = '';
+        for (let i = 0; i < to.length; i++) {
+            const next = i + 1 < to.length ? to[i + 1] : undefined;
+            if (to[i] === '$' && next === '&') {
+                out += found[0];
+                i++;
+            } else if (to[i] === '$' && next !== undefined && next >= '1' && next <= '9' && Number(next) < found.length) {
+                const group = found[Number(next)];
+                out += group === undefined ? '' : group;
+                i++;
+            } else {
+                out += to[i];
+            }
+        }
+        return out;
+    }
+
+    /**
+     * P6-7: what a Replace rule does to a URL, as { state } with state
+     * 'none' (not a Replace rule, or nothing to replace), 'absent' (`from`
+     * is not in the URL), 'same' (replacing changes nothing), 'error' (with
+     * `error`: why the result cannot be used) or 'ok' (with `url`, the new
+     * URL as the URL parser writes it).
+     */
+    function replaceOutcome(url, rule) {
+        const settings = replaceSettings(rule);
+        if (settings === null || typeof url !== 'string' || url === '' || settings.from === '') {
+            return nullProtoTable({ state: 'none' });
+        }
+        const subject = canonicalSubject(url);
+        let start = -1;
+        let length = 0;
+        let insert = settings.to;
+        if (settings.regex) {
+            if (!regexSafe('/' + settings.from + '/')) {
+                return nullProtoTable({ state: 'error', error: 'its From regular expression is invalid or too slow to run safely' });
+            }
+            if (subject.length > MAX_REGEX_URL_LENGTH) return nullProtoTable({ state: 'absent' }); // SWS-7
+            let found;
+            try {
+                found = regexExec(new NativeRegExp(settings.from, settings.cs ? '' : 'i'), subject);
+            } catch (error) {
+                return nullProtoTable({ state: 'error', error: 'its From regular expression is invalid' });
+            }
+            if (found === null) return nullProtoTable({ state: 'absent' });
+            start = found.index;
+            length = found[0].length;
+            insert = expandReplacement(settings.to, found);
+        } else {
+            const needle = canonicalUrlText(settings.from);
+            start = settings.cs
+                ? stringIndexOf(subject, needle)
+                : stringIndexOf(stringToLowerCase(subject), stringToLowerCase(needle));
+            if (start === -1) return nullProtoTable({ state: 'absent' });
+            length = needle.length;
+        }
+        const replaced = stringSlice(subject, 0, start) + insert + stringSlice(subject, start + length);
+        if (replaced === subject) return nullProtoTable({ state: 'same' });
+        let href = null;
+        try {
+            const parsed = new NativeURL(replaced);
+            const protocol = urlProtocol ? urlProtocol(parsed) : '';
+            if (protocol === 'http:' || protocol === 'https:') href = urlHref ? urlHref(parsed) : replaced;
+        } catch (error) {
+            href = null;
+        }
+        if (href === null) {
+            const shownResult = replaced.length > 80 ? stringSlice(replaced, 0, 79) + '…' : replaced;
+            return nullProtoTable({ state: 'error', error: 'the result "' + shownResult + '" is not a valid http(s) URL' });
+        }
+        // The parser's spelling can undo the change (a host's case): still the same request.
+        if (href === subject || href === url) return nullProtoTable({ state: 'same' });
+        return nullProtoTable({ state: 'ok', url: href });
+    }
+
+    /**
+     * P6-7: a Replace rule applied to a request URL. Returns null when the
+     * URL stays as it is (`from` is not in it, or replacing changes
+     * nothing): the rule does not apply. Otherwise { url } with the new URL
+     * as the URL parser writes it, or { error } saying why it cannot be
+     * used (the result is not a valid http(s) URL, or the regex cannot run).
+     */
+    function applyReplace(url, rule) {
+        const outcome = replaceOutcome(url, rule);
+        if (outcome.state === 'ok') return nullProtoTable({ url: outcome.url });
+        if (outcome.state === 'error') return nullProtoTable({ error: outcome.error });
+        return null;
     }
 
     // The destination with $1..$9 from a match (computeRedirectUrl's rule in
@@ -1330,14 +1460,17 @@
     }
 
     /**
-     * P6-5: where a redirect rule sends a request: { url } — the
+     * P6-5 / P6-7: where a redirect rule sends a request: { url } — the
      * destination, with $1-$9 from the URL condition's regex (run on the
      * URL, host or path the condition compares; the absolute URL first,
-     * then `altUrl`, as matching tries them). Used where the matcher is
-     * loaded (the relay answers the page with it, and Try a URL shows it).
+     * then `altUrl`, as matching tries them), or a Replace rule's rewritten
+     * URL — { error } when a Replace result cannot be used, or null when a
+     * Replace leaves the URL as it is. Used where the matcher is loaded
+     * (the relay answers the page with it, and Try a URL shows it).
      */
     function resolveRedirect(rule, url, altUrl) {
         const redirect = rule && typeof rule === 'object' ? own(rule, 'redirect') : undefined;
+        if (redirect && typeof redirect === 'object' && own(redirect, 'mode') === 'replace') return applyReplace(url, rule);
         const rawDestination = redirect && typeof redirect === 'object' ? own(redirect, 'destination') : undefined;
         const destination = typeof rawDestination === 'string' && rawDestination !== '' ? rawDestination : url;
         const regex = conditionRegex(own(rule, 'match'));
@@ -1358,6 +1491,11 @@
         };
         const found = tryOne(url) || (altUrl !== url ? tryOne(altUrl) : null);
         return nullProtoTable({ url: found ? fillDestination(destination, found) : destination });
+    }
+
+    /** P6-7: does a redirect rule apply to `url` (anything but a Replace that changes nothing)? */
+    function replaceApplies(rule, url) {
+        return replaceSettings(rule) === null || applyReplace(url, rule) !== null;
     }
 
     /**
@@ -1751,6 +1889,12 @@
             if (!matchHeaders(headers, own(match, 'headers'))) continue;
             if (!matchGraphQL(bodyText, own(match, 'graphql'), url, graphqlMemo)) continue;
             if (!matchPayload(bodyText, own(match, 'payload'), graphqlMemo)) continue;
+            // P6-7: a Replace rule whose From is not in the URL, or whose
+            // replacement changes nothing, does not apply, so a later rule
+            // still can (as in the network layer, where its regexFilter
+            // does not match). One whose result is unusable does apply: the
+            // request passes through and the log says why.
+            if (type === 'redirect' && !replaceApplies(rule, url)) continue;
             // PER-66: counted only here, once every condition holds.
             if (callCounts !== null && !countCall(callCounts, rule, i, own(match, 'callFilter'))) continue;
 
@@ -1943,6 +2087,32 @@
         return check('url', false, sentence(url, 'The', false) + encodedNote);
     }
 
+    /**
+     * P6-7: a Replace rule's own condition: is there something to replace,
+     * and what the URL becomes. A result that is not a usable URL still
+     * counts as the rule applying (the request passes through, logged with
+     * the reason), as the interceptor treats it.
+     */
+    function explainReplace(rule, url) {
+        const settings = replaceSettings(rule);
+        const outcome = replaceOutcome(url, rule);
+        const what = settings.regex ? 'the regular expression ' + shown(settings.from) : quoted(settings.from);
+        const caseNote = settings.cs ? ' (case-sensitive)' : '';
+        if (settings.from === '') return check('replace', false, 'The Replace rule has nothing to replace: From is empty.');
+        if (outcome.state === 'absent') {
+            return check('replace', false, (settings.regex
+                ? `No part of the URL matches ${what}${caseNote}`
+                : `The URL does not contain ${what}${caseNote}`) + ', so there is nothing to replace and the rule does not apply.');
+        }
+        if (outcome.state === 'same') {
+            return check('replace', false, `Replacing ${what} with ${quoted(settings.to)} leaves the URL as it is, so the rule does not apply.`);
+        }
+        if (outcome.state === 'error') {
+            return check('replace', true, `Replacing ${what} gives a URL that cannot be used: ${outcome.error}. The request passes through unchanged, and the log says why.`);
+        }
+        return check('replace', true, `Replacing ${what} with ${quoted(settings.to)} gives ${quoted(outcome.url)}.`);
+    }
+
     function explainMethod(ruleMethod, method) {
         const wanted = stringToUpperCase(NativeString(ruleMethod || '*'));
         const actual = stringToUpperCase(NativeString(method || 'GET'));
@@ -2060,7 +2230,8 @@
      * when the rule lists some or `req` names one. Whether the rule is
      * enabled, its type's pass and a call filter (PER-66) are not judged.
      * P6-5: the url check names the rule's URL key and operator when it
-     * sets them.
+     * sets them. P6-7: a Replace redirect also gets a 'replace' check, on
+     * `absoluteUrl` when the request gives one (else `url`).
      */
     function explainRuleMatch(rule, req) {
         const request = req && typeof req === 'object' ? req : objectCreate(null);
@@ -2074,6 +2245,13 @@
         // P6-5: with its key, operator and case when the rule sets them.
         checks[checks.length] = explainCondition(match, url, own(request, 'rawUrl'), own(request, 'absoluteOnly') === true);
         checks[checks.length] = explainMethod(own(match, 'method'), own(request, 'method'));
+        // P6-7: a Replace rule applies only where it changes the URL, which
+        // is judged on the absolute URL (`absoluteUrl` when `url` is the
+        // page's relative spelling).
+        if ((own(ruleObject, 'type') || 'mock') === 'redirect' && replaceSettings(ruleObject) !== null) {
+            const absoluteUrl = own(request, 'absoluteUrl');
+            checks[checks.length] = explainReplace(ruleObject, typeof absoluteUrl === 'string' && absoluteUrl !== '' ? absoluteUrl : url);
+        }
 
         const headers = own(match, 'headers');
         if (headers && typeof headers === 'object' && objectKeys(headers).length > 0) {
@@ -2112,7 +2290,7 @@
         setRegexVerdicts, regexSafe, // RA-7
         matchUrlCondition, conditionRegex, ruleRegexKeys, canonicalLiteral, // P6-5
         URL_KEYS: ['url', 'host', 'path'], URL_OPERATORS: ['auto', 'equals', 'contains', 'wildcard', 'regex'],
-        resolveRedirect // P6-5
+        applyReplace, resolveRedirect // P6-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {
@@ -2209,11 +2387,14 @@
         return matcher.matchUrlCondition(query.url, match) || matcher.matchUrlCondition(query.altUrl, match);
     }
 
-    // P6-5: a redirect whose target the page world cannot work out on its
-    // own (REL-7: it has no matcher): one whose URL condition has a key, an
-    // operator or case sensitivity the page's /regex/ reading does not know.
+    // P6-5 / P6-7: a redirect whose target the page world cannot work out
+    // on its own (REL-7: it has no matcher): one that replaces part of the
+    // URL, or one whose URL condition has a key, an operator or case
+    // sensitivity the page's /regex/ reading does not know.
     function needsRedirectTarget(rule) {
         if (!rule || (rule.type || 'mock') !== 'redirect') return false;
+        const redirect = rule.redirect;
+        if (redirect && typeof redirect === 'object' && redirect.mode === 'replace') return true;
         const match = rule.match;
         if (!match || typeof match !== 'object') return false;
         return (match.urlKey !== undefined && match.urlKey !== 'url')
@@ -2383,13 +2564,16 @@
             return forPage(withRedirectTarget(withRegexVerdict(find(rules, record(query, query.counted === true)) || null), query));
         }
 
-        // P6-5: the target is worked out here, by the matcher, and the page
-        // sends the request to `redirectTo`.
+        // P6-5 / P6-7: the target is worked out here, by the matcher, and
+        // the page sends the request to `redirectTo`. A Replace whose result
+        // is not an http(s) URL carries `redirectError` instead: the page
+        // lets the request through unchanged and logs why.
         function withRedirectTarget(rule, query) {
             if (!needsRedirectTarget(rule) || typeof matcher.resolveRedirect !== 'function') return rule;
             const outcome = matcher.resolveRedirect(rule, query.url, query.altUrl);
             if (outcome && typeof outcome.url === 'string') return Object.assign({}, rule, { redirectTo: outcome.url });
-            return rule;
+            const reason = outcome && typeof outcome.error === 'string' ? outcome.error : 'the URL could not be rewritten';
+            return Object.assign({}, rule, { redirectError: 'Replace skipped — ' + reason });
         }
 
         // REL-7: the page world does not load the matcher. A redirect whose
