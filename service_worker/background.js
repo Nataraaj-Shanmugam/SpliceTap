@@ -23,7 +23,7 @@ import { syncCodeResponses } from './code-responses.js'; // SWS-4
 const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
 const { generateId } = globalThis.SpliceTapCommon;
 const RuleSchema = globalThis.SpliceTapRuleSchema;
-const { matchUrl } = globalThis.SpliceTapMatcher;
+const { matchUrlCondition } = globalThis.SpliceTapMatcher;
 const { redactUrl } = globalThis.SpliceTapRedact;
 const Scenarios = globalThis.SpliceTapScenarios; // P6-9
 
@@ -2013,16 +2013,18 @@ class SpliceTapBackground {
         // backreferences and oversized patterns are valid JS but rejected by
         // DNR — and a rejected rule takes its whole updateDynamicRules batch
         // down with it. Ask Chrome rather than approximate RE2 here.
-        const pattern = rule && rule.match && rule.match.url;
         // F1: an appliesTo:'all' redirect/block rule's regex runs in RE2 too.
+        // P6-5: so does one under the Regex operator (and with its case).
         const networkRule = isNetworkRule(rule);
         const dnrBacked = isDnrRule(rule);
-        if (errors.length === 0 && dnrBacked && RuleSchema.isRegexPattern(pattern)
-            && chrome.declarativeNetRequest && typeof chrome.declarativeNetRequest.isRegexSupported === 'function') {
+        const match = rule && rule.match && typeof rule.match === 'object' ? rule.match : {};
+        const regexBody = RuleSchema.conditionRegexBody(match);
+        const canAsk = chrome.declarativeNetRequest && typeof chrome.declarativeNetRequest.isRegexSupported === 'function';
+        if (errors.length === 0 && dnrBacked && regexBody !== null && canAsk) {
             try {
                 const support = await chrome.declarativeNetRequest.isRegexSupported({
-                    regex: pattern.slice(1, -1),
-                    isCaseSensitive: false
+                    regex: regexBody,
+                    isCaseSensitive: match.caseSensitive === true
                 });
                 if (support && support.isSupported === false) {
                     const why = support.reason === 'memoryLimitExceeded'
@@ -2102,12 +2104,12 @@ class SpliceTapBackground {
         const synthesized = !given;
         let example = null;
         if (synthesized) {
-            example = synthesizeUrl(match.url, family);
+            example = synthesizeUrl(match, family);
             if (!example) {
                 return {
                     success: false,
                     needsUrl: true,
-                    error: RuleSchema.isRegexPattern(match.url)
+                    error: RuleSchema.conditionRegexBody(match) !== null
                         ? 'Enter a URL to try: an example cannot be made from a regex pattern'
                         : 'Enter a URL to try',
                     url: null,
@@ -2481,18 +2483,25 @@ class SpliceTapBackground {
         const previous = this._regexVerdictCache || new Map();
         const cache = new Map();
         for (const rule of rules || []) {
-            const pattern = rule && rule.match && rule.match.url;
-            if (!RuleSchema.isRegexPattern(pattern) || cache.has(pattern)) continue;
-            let safe = previous.get(pattern);
-            if (safe === undefined) {
-                try {
-                    safe = matcher.regexSafe(pattern) === true;
-                } catch (error) {
-                    safe = false;
+            // P6-5: every regex the rule runs, in the /regex/ form the
+            // matcher keys verdicts by: a /regex/ URL pattern, or one under
+            // the Regex operator.
+            const patterns = typeof matcher.ruleRegexKeys === 'function'
+                ? matcher.ruleRegexKeys(rule)
+                : [rule && rule.match && rule.match.url];
+            for (const pattern of patterns) {
+                if (!RuleSchema.isRegexPattern(pattern) || cache.has(pattern)) continue;
+                let safe = previous.get(pattern);
+                if (safe === undefined) {
+                    try {
+                        safe = matcher.regexSafe(pattern) === true;
+                    } catch (error) {
+                        safe = false;
+                    }
                 }
+                cache.set(pattern, safe);
+                verdicts[pattern] = safe;
             }
-            cache.set(pattern, safe);
-            verdicts[pattern] = safe;
         }
         this._regexVerdictCache = cache;
         return verdicts;
@@ -2941,7 +2950,8 @@ class SpliceTapBackground {
                 const { condition, action } = compiled;
                 const candidate = {
                     rule,
-                    pattern: rule.match && rule.match.url,
+                    // P6-5: the whole URL condition (pattern, key, operator, case).
+                    match: rule.match || {},
                     types: new Set(condition.resourceTypes),
                     methods: condition.requestMethods ? new Set(condition.requestMethods) : null,
                     // B2-F7: the DNR rule's initiatorDomains (match.pageDomains).
@@ -3005,7 +3015,7 @@ class SpliceTapBackground {
             if (!candidate.types.has(details.type)) continue;
             if (candidate.methods && !candidate.methods.has(method)) continue;
             if (candidate.domains && !initiatorInDomains(details.initiator, candidate.domains)) continue;
-            if (!observedUrlMatches(url, candidate.pattern)) continue;
+            if (!observedUrlMatches(url, candidate.match)) continue;
             // Chrome skips a query transform that would not change the URL —
             // including on the request it just redirected.
             if (candidate.transform && !queryTransformChanges(url, candidate.transform)) continue;
@@ -3107,25 +3117,36 @@ function withoutFragment(url) {
  * '/' is matched from the path (and '//' from after the scheme), as the DNR
  * condition anchors it (PER-21) and the interceptor matches a relative URL.
  */
-function observedUrlMatches(url, pattern) {
-    return networkUrlForm(url, pattern) !== null;
+function observedUrlMatches(url, match) {
+    return networkUrlForm(url, match) !== null;
 }
 
 /**
  * The form of `url` a network rule's pattern matches, as the DNR condition
  * judges it — the URL itself, or for a wildcard pattern starting with '/' its
  * path ('//': from after the scheme) — or null when it does not match.
+ *
+ * P6-5: `match` is the rule's match (or, as before, just its pattern). An
+ * Equals or Wildcard on the URL starting with '/' is anchored at the path the
+ * same way (dnr.js urlLiteralCondition); a host or path condition reads its
+ * part of the URL whatever the form.
  */
-function networkUrlForm(url, pattern) {
-    if (typeof url !== 'string' || !pattern) return null;
-    if (url.length > OBSERVER_REGEX_URL_MAX && RuleSchema.isRegexPattern(pattern)) return null;
-    if (matchUrl(url, pattern)) return url;
-    if (pattern[0] !== '/' || RuleSchema.isRegexPattern(pattern) || pattern.indexOf('*') === -1) return null;
+function networkUrlForm(url, match) {
+    const condition = typeof match === 'string' ? { url: match } : (match || {});
+    const pattern = condition.url;
+    if (typeof url !== 'string' || typeof pattern !== 'string' || !pattern) return null;
+    const regex = RuleSchema.conditionRegexBody(condition) !== null;
+    if (url.length > OBSERVER_REGEX_URL_MAX && regex) return null;
+    if (matchUrlCondition(url, condition)) return url;
+    const key = condition.urlKey === undefined ? 'url' : condition.urlKey;
+    const operator = condition.urlOperator === undefined ? 'auto' : condition.urlOperator;
+    if (key !== 'url' || pattern[0] !== '/' || regex) return null;
+    if (operator === 'contains' || (operator === 'auto' && pattern.indexOf('*') === -1)) return null;
     const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(url);
     if (!scheme) return null;
     const afterScheme = url.slice(scheme[0].length);
     const form = pattern.startsWith('//') ? afterScheme : afterScheme.replace(/^\/\/[^/?#]*/, '');
-    return matchUrl(form, pattern) ? form : null;
+    return matchUrlCondition(form, condition) ? form : null;
 }
 
 // ---- B2-F10: explainMatch -----------------------------------------------------
@@ -3205,10 +3226,10 @@ function familyFor(rule, resourceType) {
  * absolute URL when no form matches, so the url check says so.
  */
 function urlFormFor(rule, forms, family) {
-    const pattern = rule.match && rule.match.url;
-    if (family === 'network') return networkUrlForm(forms.absolute, pattern) || forms.absolute;
-    if (matchUrl(forms.absolute, pattern)) return forms.absolute;
-    if (forms.raw && forms.raw !== forms.absolute && matchUrl(forms.raw, pattern)) return forms.raw;
+    const match = rule.match || {}; // P6-5: with its key, operator and case
+    if (family === 'network') return networkUrlForm(forms.absolute, match) || forms.absolute;
+    if (matchUrlCondition(forms.absolute, match)) return forms.absolute;
+    if (forms.raw && forms.raw !== forms.absolute && matchUrlCondition(forms.raw, match)) return forms.raw;
     return forms.absolute;
 }
 
@@ -3228,7 +3249,7 @@ function explainRule(rule, req, forms) {
         return matcher.explainRuleMatch(rule, full);
     }
     const match = rule.match || {};
-    const urlOk = matchUrl(full.url, match.url);
+    const urlOk = matchUrlCondition(full.url, match);
     const ruleMethod = String(match.method || '*').toUpperCase();
     const methodOk = ruleMethod === '*' || ruleMethod === String(full.method || '').toUpperCase();
     const checks = [
@@ -3256,11 +3277,30 @@ function explainRule(rule, req, forms) {
  * and one starting with '//' a scheme-relative call (https:). '*://host/*'
  * is tried as https://host/x, whose scheme the rule matches. null for a
  * regex pattern, which has no example.
+ *
+ * P6-5: `match` is the rule's match (or just its pattern). A host condition
+ * is tried as https://<host>/, a path condition on example.test, and an
+ * Equals or Contains takes '*' as the character it is.
  */
-function synthesizeUrl(pattern, family) {
-    if (typeof pattern !== 'string' || !pattern.trim() || RuleSchema.isRegexPattern(pattern)) return null;
+function synthesizeUrl(match, family) {
+    const condition = typeof match === 'string' ? { url: match } : (match || {});
+    const pattern = condition.url;
+    if (typeof pattern !== 'string' || !pattern.trim() || RuleSchema.conditionRegexBody(condition) !== null) return null;
+    const key = condition.urlKey === undefined ? 'url' : condition.urlKey;
+    const operator = condition.urlOperator === undefined ? 'auto' : condition.urlOperator;
+    const literal = operator === 'equals' || operator === 'contains';
+    if (key !== 'url') {
+        const text = literal ? pattern : pattern.replace(/\*/g, 'x');
+        const candidate = key === 'host' ? 'https://' + text + '/' : EXPLAIN_HOST + (text.startsWith('/') ? '' : '/') + text;
+        try {
+            const absolute = new URL(candidate).href;
+            return matchUrlCondition(absolute, condition) ? { absolute, raw: absolute } : null;
+        } catch (error) {
+            return null;
+        }
+    }
     const trimmed = pattern.trim();
-    const filled = trimmed.replace(/\*/g, 'x');
+    const filled = literal ? trimmed : trimmed.replace(/\*/g, 'x');
     const parse = (u) => {
         try {
             return new URL(u).href;
@@ -3284,8 +3324,8 @@ function synthesizeUrl(pattern, family) {
         const forms = { absolute, raw: candidate };
         if (!first) first = forms;
         const hit = family === 'network'
-            ? networkUrlForm(absolute, trimmed) !== null
-            : matchUrl(absolute, trimmed) || matchUrl(candidate, trimmed);
+            ? networkUrlForm(absolute, condition) !== null
+            : matchUrlCondition(absolute, condition) || matchUrlCondition(candidate, condition);
         if (hit) return forms;
     }
     return first;

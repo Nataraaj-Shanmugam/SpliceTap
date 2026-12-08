@@ -196,13 +196,28 @@
      * with one of these takes over the whole site, which is almost never meant.
      * A bare word between asterisks (`*login*`) is a path fragment, not a host,
      * so a host here has a dot, a port or is localhost.
+     *
+     * P6-5: `match` (optional) says how the pattern is compared. A Host
+     * condition naming a host takes that site over; a Path of only * takes
+     * every site; Equals, Contains and Regex on the URL read * as text.
      * @returns {{host: string|null}|null} null when the pattern is narrower;
      *          host null means every site.
      */
-    function wholeSiteScope(pattern) {
+    function wholeSiteScope(pattern, match) {
         const p = String(pattern === undefined || pattern === null ? '' : pattern).trim();
-        if (p === '*') return { host: null };
+        const key = (match && match.urlKey) || 'url';
+        const operator = (match && match.urlOperator) || 'auto';
         const hostLike = (h) => /^[a-z0-9.-]+(:\d+)?$/i.test(h) && (/\./.test(h) || /^localhost(:\d+)?$/i.test(h) || /:\d+$/.test(h));
+        if (key !== 'url') {
+            if (operator === 'regex' || (operator === 'auto' && /^\/.+\/$/.test(p))) return null;
+            const starOnly = /^\*+$/.test(p) && (operator === 'auto' || operator === 'wildcard');
+            if (key === 'path') return starOnly || (p === '/*' && operator !== 'equals' && operator !== 'contains') ? { host: null } : null;
+            if (starOnly) return { host: null };
+            const named = p.replace(/^\*\./, '');
+            return hostLike(named) && (named === p || operator !== 'equals') ? { host: p } : null;
+        }
+        if (operator === 'equals' || operator === 'contains' || operator === 'regex') return null;
+        if (p === '*') return { host: null };
         let m = /^\*([^*/\s?#]+)\*$/.exec(p) || /^\*([^*/\s?#]+)\/\*$/.exec(p);
         if (m && hostLike(m[1])) return { host: m[1] };
         m = /^(?:[a-z][a-z0-9+.-]*|\*):\/\/((?:\*\.)?[a-z0-9.-]+(?::\d+)?)\/\*$/i.exec(p);
@@ -216,10 +231,41 @@
     // BUG-10: nor are on/off state and group: they are live state, not content,
     // and Restore keeps both as they are now (background.js _restoreRuleVersion),
     // so listing them promised a change Restore never makes.
+    // P6-5: the URL field's placeholder and hint for each Match / Operator
+    // pair. url+auto is the field as it always was.
+    const CASE_NOTE = ' Case-insensitive unless Case sensitive is ticked.';
+    const URL_CONDITION_TEXT = {
+        url: {
+            auto: ['*/api/users*', 'Use * for wildcards, or wrap in /.../ for regex.'],
+            equals: ['https://api.example.com/v1/users', 'The whole URL, exactly, query string included.' + CASE_NOTE],
+            contains: ['/api/users', 'Text anywhere in the URL; * is an ordinary character.' + CASE_NOTE],
+            wildcard: ['https://*.example.com/api/*', 'The whole URL, where * stands for any run of characters.' + CASE_NOTE],
+            regex: ['^https://api\\.example\\.com/v\\d+/', 'A regular expression, without slashes around it. A redirect can use its groups as $1-$9.' + CASE_NOTE]
+        },
+        host: {
+            auto: ['api.example.com', 'The host name, without the port: text in it, * for wildcards, or /.../ for regex.' + CASE_NOTE],
+            equals: ['api.example.com', 'This host exactly (not its subdomains), without the port.' + CASE_NOTE],
+            contains: ['example', 'Text anywhere in the host name (the port is not part of it).' + CASE_NOTE],
+            wildcard: ['*.example.com', 'The whole host name, where * stands for any run of characters.' + CASE_NOTE],
+            regex: ['^api\\d*\\.example\\.com$', 'A regular expression on the host name, without slashes around it. Only for rules handled in the page.' + CASE_NOTE]
+        },
+        path: {
+            auto: ['/api/users', 'The path, from the first / up to the query string: text in it, * for wildcards, or /.../ for regex.' + CASE_NOTE],
+            equals: ['/api/users', 'This path exactly, without the query string.' + CASE_NOTE],
+            contains: ['/users/', 'Text anywhere in the path (the query string is not part of it).' + CASE_NOTE],
+            wildcard: ['/api/*/users', 'The whole path, where * stands for any run of characters.' + CASE_NOTE],
+            regex: ['^/v\\d+/users$', 'A regular expression on the path, without slashes around it. Only for rules handled in the page.' + CASE_NOTE]
+        }
+    };
+
     const at = (r, ...path) => path.reduce((v, k) => (v !== undefined && v !== null ? v[k] : undefined), r);
     const DIFF_AREAS = [
         ['name', (r) => r.name], ['type', (r) => r.type],
         ['method', (r) => at(r, 'match', 'method')], ['URL pattern', (r) => at(r, 'match', 'url')],
+        // P6-5: absent is the default ('url', 'auto', case-insensitive).
+        ['URL key', (r) => (at(r, 'match', 'urlKey') === 'url' ? undefined : at(r, 'match', 'urlKey'))],
+        ['URL operator', (r) => (at(r, 'match', 'urlOperator') === 'auto' ? undefined : at(r, 'match', 'urlOperator'))],
+        ['case sensitivity', (r) => (at(r, 'match', 'caseSensitive') === true ? true : undefined)],
         ['sites', (r) => at(r, 'match', 'pageDomains')], ['header conditions', (r) => at(r, 'match', 'headers')],
         ['GraphQL condition', (r) => at(r, 'match', 'graphql')], ['resource types', (r) => at(r, 'match', 'resourceTypes')],
         ['payload filter', (r) => at(r, 'match', 'payload')], ['call filter', (r) => at(r, 'match', 'callFilter')],
@@ -368,6 +414,10 @@
         // appliesTo, and "all requests" combined with a header/GraphQL
         // condition (which only fetch/XHR can be checked against).
         if (/^"appliesTo"|^Rules that apply to all requests/i.test(m)) return 'tmAppliesAll';
+        // P6-5: the two selects and the checkbox beside the URL pattern.
+        if (/^URL key/i.test(m)) return 'tmUrlKey';
+        if (/^URL operator/i.test(m)) return 'tmUrlOp';
+        if (/^Case sensitive/i.test(m)) return 'tmUrlCase';
         if (/URL pattern/i.test(m)) return 'tmUrl';
         if (/GraphQL operation matching requires method|^HTTP method/i.test(m)) return 'tmMethod';
         if (/GraphQL condition/i.test(m)) return 'tmGraphql';
@@ -748,6 +798,11 @@
         /* Inputs inside a group sit in a row of their own; the group's hint
            follows, so they need less room below than a field of their own. */
         .tm-subrow .tm-field { margin-bottom: 4px; }
+        /* P6-5: Match / Operator / Case sensitive, under the URL pattern. The
+           checkbox sits level with the selects, not with their labels. */
+        .tm-url-cond { flex-wrap: wrap; align-items: flex-end; }
+        .tm-url-cond .tm-field { flex: 1 1 7em; }
+        .tm-url-cond .tm-url-case { justify-content: flex-end; min-height: 30px; }
 
         /* B2-F10: "Try a URL". The result region has no font size of its own
            (its children carry theirs), so the amber .tm-note inside it is not
@@ -1165,6 +1220,32 @@
                 <div class="tm-field" style="flex:3">
                   <label for="tmUrl">URL Pattern${REQ}</label>
                   <input type="text" id="tmUrl" placeholder="*/api/users*" aria-required="true" aria-describedby="tmUrlHint">
+                  <!-- P6-5: what the pattern is compared with, and how. The
+                       defaults read it as before: the whole URL, its kind
+                       taken from its syntax, case-insensitive. -->
+                  <div class="tm-row tm-subrow tm-url-cond">
+                    <div class="tm-field">
+                      <label for="tmUrlKey">Match</label>
+                      <select id="tmUrlKey" aria-describedby="tmUrlHint">
+                        <option value="url">URL</option>
+                        <option value="host">Host</option>
+                        <option value="path">Path</option>
+                      </select>
+                    </div>
+                    <div class="tm-field">
+                      <label for="tmUrlOp">Operator</label>
+                      <select id="tmUrlOp" aria-describedby="tmUrlHint">
+                        <option value="auto">Auto</option>
+                        <option value="equals">Equals</option>
+                        <option value="contains">Contains</option>
+                        <option value="wildcard">Wildcard</option>
+                        <option value="regex">Regex</option>
+                      </select>
+                    </div>
+                    <div class="tm-field tm-url-case">
+                      <label class="tm-check"><input type="checkbox" id="tmUrlCase" aria-describedby="tmUrlHint"> Case sensitive</label>
+                    </div>
+                  </div>
                   <span class="tm-hint" id="tmUrlHint">Use * for wildcards, or wrap in /.../ for regex.</span>
                   <!-- PER-61: shown instead of saving a mock or block rule that answers a whole site. -->
                   <div class="tm-note" id="tmWholeSite" role="alert" hidden></div>
@@ -1491,6 +1572,9 @@
             tmPatch: 'tmPatchHint',
             tmDelayMs: 'tmDelayMsHint',
             tmRedirect: 'tmRedirectHint',
+            tmUrlKey: 'tmUrlHint', // P6-5
+            tmUrlOp: 'tmUrlHint',
+            tmUrlCase: 'tmUrlHint',
             tmAppliesAll: 'tmAppliesAllHint',
             tmReqMode: 'tmReqModeHint',
             tmReqBody: 'tmReqBodyHint',
@@ -1636,6 +1720,8 @@
             // resource-type, payload and call-filter fields can apply; the
             // call filter's number only matters once a mode is chosen.
             $('tmAppliesAll').addEventListener('change', () => applyTypeVisibility());
+            $('tmUrlKey').addEventListener('change', () => refreshUrlCondition()); // P6-5
+            $('tmUrlOp').addEventListener('change', () => refreshUrlCondition());
             $('tmCallMode').addEventListener('change', () => applyTypeVisibility());
             wireKv(); // PER-64
             // PER-65: the history is read when the disclosure is opened.
@@ -1836,6 +1922,7 @@
                 $('tmReqBodyField').classList.toggle('tm-visible', !patch);
                 $('tmReqPatchField').classList.toggle('tm-visible', patch);
             }
+            refreshUrlCondition();
 
             // F3: a request with no body (GET, HEAD) has nothing to change, so
             // those methods are not offered. A rule switched over from one of
@@ -1863,6 +1950,18 @@
             // Hints that exist only in some states are linked only then.
             linkDescriptions(method);
             refreshCodeNote();
+        }
+
+        /**
+         * P6-5: the URL field's placeholder and hint follow the Match and
+         * Operator selects, so the example shows what that pair compares.
+         */
+        function refreshUrlCondition() {
+            const key = URL_CONDITION_TEXT[$('tmUrlKey').value] ? $('tmUrlKey').value : 'url';
+            const text = URL_CONDITION_TEXT[key][$('tmUrlOp').value] || URL_CONDITION_TEXT[key].auto;
+            $('tmUrl').placeholder = text[0];
+            const hint = $('tmUrlHint');
+            if (hint.textContent !== text[1]) hint.textContent = text[1];
         }
 
         /**
@@ -2592,6 +2691,10 @@
             // saved cleanly and then never fired.
             $('tmMethod').value = match.method || '*';
             $('tmUrl').value = match.url || prefillUrl || '';
+            // P6-5: absent fields are the defaults.
+            $('tmUrlKey').value = URL_CONDITION_TEXT[match.urlKey] ? match.urlKey : 'url';
+            $('tmUrlOp').value = URL_CONDITION_TEXT.url[match.urlOperator] ? match.urlOperator : 'auto';
+            $('tmUrlCase').checked = match.caseSensitive === true;
 
             // B2-F7 / PER-66: the match fields added in batch 2.
             $('tmPageDomains').value = Array.isArray(match.pageDomains) ? match.pageDomains.join('\n') : '';
@@ -2692,6 +2795,14 @@
             const match = Object.assign({}, (editingRule && editingRule.match) || {});
             match.method = method;
             match.url = $('tmUrl').value.trim();
+            // P6-5: written only when they differ from the defaults, so a rule
+            // that does not use them is saved as it was.
+            if ($('tmUrlKey').value !== 'url') match.urlKey = $('tmUrlKey').value;
+            else delete match.urlKey;
+            if ($('tmUrlOp').value !== 'auto') match.urlOperator = $('tmUrlOp').value;
+            else delete match.urlOperator;
+            if ($('tmUrlCase').checked) match.caseSensitive = true;
+            else delete match.caseSensitive;
             delete match.headers;
             delete match.graphql;
             delete match.pageDomains;
@@ -2899,7 +3010,7 @@
             // PER-61: a mock or block rule on a pattern that answers a whole site
             // is held back once, with a warning; the same pattern again is kept.
             if (rule.type === 'mock' || rule.type === 'block') {
-                const scope = wholeSiteScope(rule.match && rule.match.url);
+                const scope = wholeSiteScope(rule.match && rule.match.url, rule.match);
                 if (scope && wholeSiteAsked !== rule.match.url) {
                     warnWholeSite(scope, rule.match.url);
                     return;

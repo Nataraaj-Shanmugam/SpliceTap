@@ -64,8 +64,6 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 
 - **Full User-Agent.** A User-Agent rule changes the header only, through a
   headers rule; `navigator.userAgent` and `Sec-CH-UA*` are untouched (P6-8).
-- **Host and Path operators.** A rule has one URL pattern; there are no
-  separate Host, Path or Equals fields, and regex always ignores case (P6-5).
 - **Replace String.** Only through a regex redirect (P6-7).
 
 ---
@@ -93,10 +91,10 @@ them (see FINDINGS.md, sixth pass, P6-1 to P6-8). Until then they hold:
 
 | Requestly | SpliceTap | Notes |
 |---|---|---|
-| Source on URL | ✅ | Full URL, case-insensitive. |
-| Source on Host / Path | ◑ | No separate fields; expressed in the pattern. |
-| Contains / Wildcard / Regex | ✅ | Substring, anchored wildcard, `/regex/` — 21 matching tests. |
-| Equals | ◑ | Via `/^…$/`. |
+| Source on URL | ✅ | Full URL, case-insensitive unless *Case sensitive* is ticked (`match.caseSensitive`), for every operator. |
+| Source on Host / Path | ✅ | `match.urlKey` (P6-5): the host without its port (Requestly's host keeps a non-default port), or the path without the query string. On header, query-parameter and all-request rules a Host or Path condition becomes an anchored `regexFilter` (Host Equals also `requestDomains`); a Host or Path *regex* is refused there, because Chrome runs a regex on the whole URL only. |
+| Contains / Wildcard / Regex | ✅ | `match.urlOperator`, or inferred from the pattern (Auto): substring, anchored wildcard, regex — 21 matching tests, plus the operator table in `tests/px-url-operators.test.js`. |
+| Equals | ✅ | `match.urlOperator: 'equals'`: the whole canonical URL, host or path. |
 | Filter: request method | ✅ | Including `*`. |
 | Filter: page domain | ✅ | `match.pageDomains`: the page or frame that makes the request (a domain also covers its subdomains). For network rules this is Chrome's initiator, so a navigation typed in the address bar has none. |
 | Filter: resource type | ✅ | `match.resourceTypes` on all-request block/redirect and on header/query rules: fetch/XHR, document, subdocument, script, stylesheet, image, font, media, websocket, ping, other. |

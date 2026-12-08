@@ -1052,6 +1052,9 @@
     // then the raw one, mirroring how the rule was matched.
     const REDIRECT_REGEX_URL_MAX = 8192; // src/matcher.js's MAX_REGEX_URL_LENGTH
     function computeRedirectUrl(sourceUrl, rule, rawUrl) {
+        // P6-5: the relay worked the target out (a URL condition with a key,
+        // an operator or case sensitivity).
+        if (typeof rule.redirectTo === 'string') return rule.redirectTo;
         const destination = (rule.redirect && rule.redirect.destination) || sourceUrl; // Q-5: missing rule.redirect
         const pattern = rule.match && rule.match.url;
         if (typeof pattern === 'string' && pattern.length >= 2 && pattern[0] === '/' && pattern[pattern.length - 1] === '/') {

@@ -102,6 +102,30 @@ All notable changes to SpliceTap are recorded here. The format follows
   (new message `getStorageUsage`, extension pages only). The storage layer no
   longer warns at 80% of 10 MB; it logs only past 100 MB
   (`LARGE_STORE_WARNING_BYTES`, a sanity line), and never refuses a save.
+- URL operators (P6-5): optional `match.urlKey` (`url`, `host` or `path`),
+  `match.urlOperator` (`auto`, `equals`, `contains`, `wildcard` or `regex`)
+  and `match.caseSensitive`, edited with the *Match* and operator selects and
+  the *Case sensitive* box beside the URL pattern; the placeholder and hint
+  follow the selection. The host is the host name without the port, the path
+  stops before the query string, and Equals on the URL compares whole
+  canonical URLs; URL and Path conditions also match a relative URL as the
+  page wrote it. Without the fields a rule matches exactly as before (Auto
+  reads the kind from the pattern). Header, query-parameter and all-request
+  rules compile the condition for Chrome (`urlFilter`, an anchored
+  `regexFilter`, `requestDomains` for Host Equals,
+  `isUrlFilterCaseSensitive`); a Host or Path regex, and a Path Equals or
+  Wildcard that does not start with `/`, are refused there with the reason,
+  and a host or path pattern that could never match is refused everywhere.
+  Try a URL and **Why not matched?** name the part and the operator
+  (`The host "a.test" does not equal "b.test".`), and the regex safety check
+  covers operator regexes too. The Requestly importer now maps Url, Host and
+  Path × Equals, Contains, Matches and Wildcard_Matches onto these fields,
+  case-sensitive as Requestly is (a regex with the `i` flag is not), instead
+  of rewriting them into one pattern; a host with a port, and a host or path
+  regex on a rule Chrome applies, keep the whole-URL rewrite. It also warns
+  when a page domain or page URL names a port (SpliceTap page domains match
+  every port) and when a static response has "serve without request" off
+  (SpliceTap answers without sending the request) (GAP-18).
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

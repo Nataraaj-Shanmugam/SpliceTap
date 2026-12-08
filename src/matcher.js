@@ -136,6 +136,10 @@
     const PATTERN_CACHE_MIN = 500;
     let patternCacheMax = PATTERN_CACHE_MIN;
     const patternCache = new Map();
+    // P6-5: conditions with a URL key, an operator or case-sensitive
+    // matching, compiled once each. A Map of their own, so a composite key
+    // can never be mistaken for a plain pattern; capped like patternCache.
+    const conditionCache = new Map();
 
     // ReDoS guard. This used to be a shape test for nested quantifiers
     // (/\([^()]*[+*][^()]*\)[+*]/), which caught (a+)+ but sailed straight past
@@ -990,6 +994,363 @@
         return stringIncludes(lastUrlLower, compiled.lower);
     }
 
+    // --- P6-5: URL key, operator and case ------------------------------------
+    //
+    // A rule's `match.url` used to be one pattern whose kind came from its
+    // syntax (see compilePattern), always compared case-insensitively. Three
+    // optional fields now say how it is compared:
+    //   urlKey        'url' (default) the whole URL; 'host' the host name
+    //                 alone (no port, no user info); 'path' the path alone
+    //                 (no query string, no fragment);
+    //   urlOperator   'auto' (default) today's inference from the syntax;
+    //                 'equals', 'contains', 'wildcard' (* is any text, the
+    //                 whole text must match) or 'regex' (the pattern IS the
+    //                 regular expression: no /.../ around it). With an
+    //                 explicit operator the pattern is taken literally for
+    //                 it: '*' is text for equals and contains;
+    //   caseSensitive true compares letters exactly, for every operator.
+    // A rule with none of them (or their defaults) goes through matchUrl,
+    // unchanged. Both sides are compared in RB-2's form: the host in
+    // punycode and lowercased (the URL parser's own form), the rest
+    // percent-encoded. A host or path pattern is put in that form as a host
+    // or a path; a regex is never rewritten.
+    const URL_KEYS = listOf(['url', 'host', 'path']);
+    const URL_OPERATORS = listOf(['auto', 'equals', 'contains', 'wildcard', 'regex']);
+
+    function isHexDigit(ch) {
+        return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+    }
+
+    // P6-5: with case-sensitive matching a percent escape is still one byte
+    // whatever the case of its hex digits (%c3 is %C3), so both sides spell
+    // escapes in upper case, the form the URL parser writes.
+    function upperEscapes(text) {
+        if (stringIndexOf(text, '%') === -1) return text;
+        let out = '';
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '%' && i + 2 < text.length && isHexDigit(text[i + 1]) && isHexDigit(text[i + 2])) {
+                out += '%' + stringToUpperCase(text[i + 1]) + stringToUpperCase(text[i + 2]);
+                i += 2;
+            } else {
+                out += c;
+            }
+        }
+        return out;
+    }
+
+    // The host of a URL in RB-2's form: no user info, no port, lowercased
+    // (host names are not case-sensitive, and the parser lowercases them).
+    // null when the text names no host (a relative URL).
+    function hostOfText(text) {
+        const span = hostSpan(text);
+        if (span === null) return null;
+        let from = span.start;
+        let to = span.end;
+        for (let i = to - 1; i >= from; i--) {
+            if (text[i] === '@') { from = i + 1; break; }
+        }
+        if (text[from] === '[') {
+            const close = stringIndexOf(text, ']', from);
+            if (close !== -1 && close < to) to = close + 1;
+        } else {
+            const colon = stringIndexOf(text, ':', from);
+            if (colon !== -1 && colon < to) to = colon;
+        }
+        return stringToLowerCase(stringSlice(text, from, to));
+    }
+
+    // The path of a URL: after the host (or from the start of a relative
+    // URL) up to the query or fragment. '/' for an absolute URL with none.
+    function pathOfText(text) {
+        const span = hostSpan(text);
+        const from = span === null ? 0 : span.end;
+        let to = from;
+        while (to < text.length && text[to] !== '?' && text[to] !== '#') to++;
+        const path = stringSlice(text, from, to);
+        return span !== null && path === '' ? '/' : path;
+    }
+
+    // A URL's parts as conditions compare them, for the last two URLs asked
+    // about (one scan asks about the absolute URL and the page's spelling).
+    let partsInA = null;
+    let partsOutA = null;
+    let partsInB = null;
+    let partsOutB = null;
+    function urlParts(url) {
+        if (url === partsInA) return partsOutA;
+        if (url === partsInB) return partsOutB;
+        const canonical = canonicalSubject(url);
+        const parts = objectCreate(null);
+        parts.url = canonical;
+        parts.host = hostOfText(canonical);
+        parts.path = pathOfText(canonical);
+        parts.folded = objectCreate(null); // key + case -> compared text
+        partsInB = partsInA;
+        partsOutB = partsOutA;
+        partsInA = url;
+        partsOutA = parts;
+        return parts;
+    }
+
+    // The text a condition is compared against: the URL, host or path,
+    // lowercased unless the condition is case-sensitive.
+    function subjectOf(parts, key, caseSensitive) {
+        const raw = parts[key];
+        if (typeof raw !== 'string') return null;
+        const slot = key + (caseSensitive ? ':cs' : ':ci');
+        const cached = parts.folded[slot];
+        if (cached !== undefined) return cached;
+        const text = caseSensitive ? upperEscapes(raw) : stringToLowerCase(raw);
+        parts.folded[slot] = text;
+        return text;
+    }
+
+    // A literal (non-regex) pattern in RB-2's form for its key.
+    function canonicalLiteral(pattern, key) {
+        if (!hasEncodable(pattern, 0, pattern.length)) return pattern;
+        if (key === 'host') return canonicalHost(pattern, 0, pattern.length);
+        if (key === 'path') return percentEncode(pattern, 0, pattern.length);
+        return canonicalUrlText(pattern);
+    }
+
+    /**
+     * P6-5: the operator a condition is compared with: an explicit one, or
+     * for 'auto' the one the pattern's syntax implies (compilePattern's
+     * order: /.../ is a regex, then * a wildcard, else contains). `text` is
+     * what that operator compares (a regex body without its slashes).
+     */
+    function resolveOperator(pattern, operator) {
+        const out = objectCreate(null);
+        out.operator = operator;
+        out.text = pattern;
+        if (operator === 'auto') {
+            if (isRegexForm(pattern)) {
+                out.operator = 'regex';
+                out.text = stringSlice(pattern, 1, -1);
+            } else {
+                out.operator = stringIncludes(pattern, '*') ? 'wildcard' : 'contains';
+            }
+        }
+        return out;
+    }
+
+    function isDefaultCondition(key, operator, caseSensitive) {
+        return (key === undefined || key === 'url') && (operator === undefined || operator === 'auto') && caseSensitive !== true;
+    }
+
+    /**
+     * P6-5: compile (and cache) a condition into a descriptor like
+     * compilePattern's, plus `key` and `cs`. Kinds: never, any, exact,
+     * prefix, suffix, substring, regex. Unknown keys or operators (a stored
+     * rule the schema would refuse) compile to never: fail closed.
+     */
+    function compileCondition(pattern, key, operator, caseSensitive) {
+        const cacheKey = key + '\u0000' + operator + '\u0000' + (caseSensitive ? '1' : '0') + '\u0000' + pattern;
+        const cached = mapGet(conditionCache, cacheKey);
+        if (cached) return cached;
+
+        const compiled = objectCreate(null);
+        compiled.key = key;
+        compiled.cs = caseSensitive;
+        compiled.kind = 'never';
+        try {
+            if (typeof pattern === 'string' && pattern !== '' && listIncludes(URL_KEYS, key) && listIncludes(URL_OPERATORS, operator)) {
+                const resolved = resolveOperator(pattern, operator);
+                const op = resolved.operator;
+                if (op === 'regex') {
+                    const body = resolved.text;
+                    // RA-7: the verdict is keyed by the /body/ form, whichever
+                    // way the regex was given.
+                    if (body.length === 0) {
+                        compiled.kind = 'never';
+                    } else if (!regexSafe('/' + body + '/')) {
+                        reportError('SpliceTap: refusing potentially catastrophic regex pattern:', body);
+                    } else {
+                        compiled.kind = 'regex';
+                        compiled.regex = new NativeRegExp(body, caseSensitive ? '' : 'i');
+                    }
+                } else {
+                    let text = canonicalLiteral(resolved.text, key);
+                    text = caseSensitive ? upperEscapes(text) : stringToLowerCase(text);
+                    if (op === 'equals') {
+                        compiled.kind = 'exact';
+                        compiled.text = text;
+                    } else if (op === 'contains') {
+                        compiled.kind = 'substring';
+                        compiled.text = text;
+                    } else if (!stringIncludes(text, '*')) {
+                        compiled.kind = 'exact'; // a wildcard without * is the whole text
+                        compiled.text = text;
+                    } else {
+                        // As compilePattern does: one literal between stars is
+                        // a string test, more need the regex engine.
+                        const segments = splitOn(text, '*');
+                        let literals = 0;
+                        let first = '';
+                        for (let i = 0; i < segments.length; i++) {
+                            if (segments[i].length > 0) {
+                                if (literals === 0) first = segments[i];
+                                literals++;
+                            }
+                        }
+                        const openLeft = segments[0] === '';
+                        const openRight = segments[segments.length - 1] === '';
+                        if (literals === 0) {
+                            compiled.kind = 'any';
+                        } else if (literals === 1) {
+                            compiled.text = first;
+                            compiled.kind = openLeft && openRight ? 'substring' : (openRight ? 'prefix' : 'suffix');
+                        } else {
+                            compiled.kind = 'regex';
+                            compiled.regex = new NativeRegExp('^' + wildcardToRegexSource(text) + '$', caseSensitive ? '' : 'i');
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            reportError('Error compiling URL pattern:', error);
+            compiled.kind = 'never';
+        }
+
+        while (mapSize(conditionCache) >= patternCacheMax) {
+            mapDelete(conditionCache, mapIteratorNext(mapKeys(conditionCache)).value);
+        }
+        mapSet(conditionCache, cacheKey, compiled);
+        return compiled;
+    }
+
+    function matchCompiled(compiled, subject) {
+        if (compiled.kind === 'never' || subject === null) return false;
+        if (compiled.kind === 'any') return true;
+        if (compiled.kind === 'regex') {
+            if (subject.length > MAX_REGEX_URL_LENGTH) return false; // SWS-7
+            return regexExec(compiled.regex, subject) !== null;
+        }
+        if (compiled.kind === 'exact') return subject === compiled.text;
+        if (compiled.kind === 'prefix') return stringStartsWith(subject, compiled.text);
+        if (compiled.kind === 'suffix') return stringEndsWith(subject, compiled.text);
+        return stringIncludes(subject, compiled.text);
+    }
+
+    // The condition fields of a match block, read once: { pattern, key,
+    // operator, cs, plain } (plain: none set, so matchUrl decides).
+    function conditionOf(match) {
+        const m = match && typeof match === 'object' ? match : EMPTY_MATCH;
+        const key = own(m, 'urlKey');
+        const operator = own(m, 'urlOperator');
+        const cs = own(m, 'caseSensitive');
+        const out = objectCreate(null);
+        out.pattern = own(m, 'url');
+        out.plain = isDefaultCondition(key, operator, cs);
+        out.key = key === undefined ? 'url' : key;
+        out.operator = operator === undefined ? 'auto' : operator;
+        out.cs = cs === true;
+        return out;
+    }
+
+    /**
+     * P6-5: does `url` meet a match block's URL condition (`url`, with its
+     * `urlKey`, `urlOperator` and `caseSensitive`)? A block with none of the
+     * three is judged by matchUrl, exactly as before. Also takes a bare
+     * pattern string, which is matchUrl.
+     */
+    function matchUrlCondition(url, match) {
+        if (typeof match === 'string') return matchUrl(url, match);
+        if (!url || typeof url !== 'string') return false;
+        const m = match && typeof match === 'object' ? match : EMPTY_MATCH;
+        const key = own(m, 'urlKey');
+        const operator = own(m, 'urlOperator');
+        const cs = own(m, 'caseSensitive');
+        const pattern = own(m, 'url');
+        if (isDefaultCondition(key, operator, cs)) return matchUrl(url, pattern);
+        if (typeof pattern !== 'string' || pattern === '') return false;
+        const compiled = compileCondition(pattern, key === undefined ? 'url' : key,
+            operator === undefined ? 'auto' : operator, cs === true);
+        if (compiled.kind === 'never') return false;
+        return matchCompiled(compiled, subjectOf(urlParts(url), compiled.key, compiled.cs));
+    }
+
+    /**
+     * P6-5: the regex a condition runs, as { body, flags, key }, or null when
+     * it is not a regex: a /regex/ pattern under 'auto', or any pattern under
+     * 'regex'. The ReDoS verdict is not consulted here.
+     */
+    function conditionRegex(match) {
+        const condition = conditionOf(match);
+        if (typeof condition.pattern !== 'string' || condition.pattern === '') return null;
+        if (!listIncludes(URL_OPERATORS, condition.operator) || !listIncludes(URL_KEYS, condition.key)) return null;
+        const resolved = resolveOperator(condition.pattern, condition.operator);
+        if (resolved.operator !== 'regex' || resolved.text === '') return null;
+        const out = objectCreate(null);
+        out.body = resolved.text;
+        out.flags = condition.cs ? '' : 'i';
+        out.key = condition.key;
+        return out;
+    }
+
+    /**
+     * RA-7 / P6-5: every regex a rule runs, in the /body/ form its
+     * ReDoS verdict is keyed by: its URL condition's (however it was given).
+     * The background judges each once.
+     */
+    function ruleRegexKeys(rule) {
+        // An ordinary array: the background iterates it.
+        const keys = [];
+        if (!rule || typeof rule !== 'object') return keys;
+        const regex = conditionRegex(own(rule, 'match'));
+        if (regex !== null) keys[keys.length] = '/' + regex.body + '/';
+        return keys;
+    }
+
+    // The destination with $1..$9 from a match (computeRedirectUrl's rule in
+    // content/injected.js: $0 and references past the last group literal).
+    function fillDestination(destination, found) {
+        let out = '';
+        for (let i = 0; i < destination.length; i++) {
+            const digit = i + 1 < destination.length ? destination[i + 1] : undefined;
+            if (destination[i] === '$' && digit !== undefined && digit >= '0' && digit <= '9') {
+                const n = Number(digit);
+                out += (n === 0 || n >= found.length) ? '$' + digit : (found[n] === undefined ? '' : found[n]);
+                i++;
+            } else {
+                out += destination[i];
+            }
+        }
+        return out;
+    }
+
+    /**
+     * P6-5: where a redirect rule sends a request: { url } — the
+     * destination, with $1-$9 from the URL condition's regex (run on the
+     * URL, host or path the condition compares; the absolute URL first,
+     * then `altUrl`, as matching tries them). Used where the matcher is
+     * loaded (the relay answers the page with it, and Try a URL shows it).
+     */
+    function resolveRedirect(rule, url, altUrl) {
+        const redirect = rule && typeof rule === 'object' ? own(rule, 'redirect') : undefined;
+        const rawDestination = redirect && typeof redirect === 'object' ? own(redirect, 'destination') : undefined;
+        const destination = typeof rawDestination === 'string' && rawDestination !== '' ? rawDestination : url;
+        const regex = conditionRegex(own(rule, 'match'));
+        if (regex === null || typeof destination !== 'string' || !regexSafe('/' + regex.body + '/')) {
+            return nullProtoTable({ url: destination });
+        }
+        let compiled;
+        try {
+            compiled = new NativeRegExp(regex.body, regex.flags);
+        } catch (error) {
+            return nullProtoTable({ url: destination });
+        }
+        const tryOne = (candidate) => {
+            if (typeof candidate !== 'string' || candidate === '') return null;
+            const subject = urlParts(candidate)[regex.key];
+            if (typeof subject !== 'string' || subject.length > MAX_REGEX_URL_LENGTH) return null;
+            return regexExec(compiled, subject);
+        };
+        const found = tryOne(url) || (altUrl !== url ? tryOne(altUrl) : null);
+        return nullProtoTable({ url: found ? fillDestination(destination, found) : destination });
+    }
+
     /**
      * Match request headers against a rule's header conditions.
      * ALL rule entries must match; header name compare is case-insensitive;
@@ -1374,8 +1735,8 @@
             const ruleMethod = stringToUpperCase(own(match, 'method') || '*');
             if (ruleMethod !== '*' && requestMethod !== ruleMethod) continue;
 
-            const pattern = own(match, 'url');
-            if (!matchUrl(url, pattern) && !(altUrl !== null && matchUrl(altUrl, pattern))) continue;
+            // P6-5: the URL, host or path, by the rule's operator and case.
+            if (!matchUrlCondition(url, match) && !(altUrl !== null && matchUrlCondition(altUrl, match))) continue;
             if (!matchPageDomains(pageHost, own(match, 'pageDomains'))) continue;
             if (!matchResourceType(rule, resourceType)) continue;
             if (!matchHeaders(headers, own(match, 'headers'))) continue;
@@ -1500,6 +1861,79 @@
         return check('url', false, (what ? `The URL does not match ${what}.` : `The URL does not contain ${quoted(pattern)}.`) + encodedNote);
     }
 
+    // P6-5: a condition with a URL key, an operator or case-sensitive
+    // matching, in words: what is compared ("The host "api.example.com"")
+    // and how ("equals", "contains"…), so Try a URL and "Why not matched?"
+    // say which key and operator decided.
+    const OPERATOR_WORDS = nullProtoTable({
+        equals: ['equals', 'does not equal'],
+        contains: ['contains', 'does not contain'],
+        wildcard: ['matches the wildcard pattern', 'does not match the wildcard pattern'],
+        regex: ['matches the regular expression', 'does not match the regular expression']
+    });
+    const KEY_WORDS = nullProtoTable({ url: 'URL', host: 'host', path: 'path' });
+
+    // "The host "a.example"" (the part compared), or "The URL".
+    function subjectWords(parts, key, lead) {
+        if (key === 'url') return lead + ' URL';
+        const value = parts === null ? null : parts[key];
+        if (typeof value !== 'string') return lead + ' URL has no ' + KEY_WORDS[key] + ', so it never';
+        return lead + ' ' + KEY_WORDS[key] + ' ' + quoted(value);
+    }
+
+    function conditionSentence(subject, operator, text, ok, caseSensitive) {
+        const words = OPERATOR_WORDS[operator];
+        const shownPattern = operator === 'regex' ? shown(text) : quoted(text);
+        return subject + ' ' + words[ok ? 0 : 1] + ' ' + shownPattern + (caseSensitive ? ' (case-sensitive)' : '') + '.';
+    }
+
+    function explainCondition(match, url, rawUrl, absoluteOnly) {
+        const condition = conditionOf(match);
+        if (condition.plain) return explainUrl(condition.pattern, url, rawUrl, absoluteOnly);
+        const pattern = condition.pattern;
+        if (typeof pattern !== 'string' || pattern === '') {
+            return check('url', false, 'This rule has no URL pattern, so it matches nothing.');
+        }
+        if (typeof url !== 'string' || url === '') return check('url', false, 'No URL was given to test.');
+        if (!listIncludes(URL_KEYS, condition.key)) {
+            return check('url', false, `The URL key ${quoted(condition.key)} is not one SpliceTap knows (url, host or path), so the rule matches nothing.`);
+        }
+        if (!listIncludes(URL_OPERATORS, condition.operator)) {
+            return check('url', false, `The URL operator ${quoted(condition.operator)} is not one SpliceTap knows, so the rule matches nothing.`);
+        }
+        const key = condition.key;
+        const resolved = resolveOperator(pattern, condition.operator);
+        const compiled = compileCondition(pattern, key, condition.operator, condition.cs);
+        if (compiled.kind === 'never') {
+            return check('url', false, `The pattern ${shown(pattern)} is not a usable regular expression (invalid, empty or too slow to run safely), so it matches nothing.`);
+        }
+        const regexKey = resolved.operator === 'regex' ? '/' + resolved.text + '/' : null;
+        // A network rule's regex on the host or path alone: the schema
+        // refuses it, as Chrome only runs a regex on the whole URL.
+        const networkNote = absoluteOnly && regexKey !== null && key !== 'url'
+            ? ' Chrome\'s network rules run a regular expression on the whole URL only, so this rule cannot be applied there.'
+            : '';
+        const encodedNote = regexKey !== null && regexHasLiteralNonAscii(regexKey) ? NON_ASCII_REGEX_NOTE : '';
+        const sentence = (candidate, lead, ok) => conditionSentence(subjectWords(urlParts(candidate), key, lead),
+            resolved.operator, resolved.text, ok, condition.cs);
+
+        if (matchUrlCondition(url, match)) return check('url', true, sentence(url, 'The', true) + networkNote);
+        if (absoluteOnly) {
+            const anchored = key === 'url' && regexKey !== null && regexAnchoredAtPath(regexKey) ? PATH_ANCHORED_NOTE : '';
+            return check('url', false, sentence(url, 'The', false) + anchored + networkNote + encodedNote);
+        }
+        // PER-8: in the page a rule also matches the URL as the page wrote
+        // it; a relative URL has a path but no host.
+        if (key !== 'host') {
+            const alternative = typeof rawUrl === 'string' && rawUrl !== '' ? rawUrl : relativeForm(url);
+            if (alternative !== null && alternative !== url && matchUrlCondition(alternative, match)) {
+                return check('url', true, sentence(alternative, 'As the page writes it (' + quoted(alternative) + '), the', true) +
+                    ' That is how a page calling it by a relative URL is matched.');
+            }
+        }
+        return check('url', false, sentence(url, 'The', false) + encodedNote);
+    }
+
     function explainMethod(ruleMethod, method) {
         const wanted = stringToUpperCase(NativeString(ruleMethod || '*'));
         const actual = stringToUpperCase(NativeString(method || 'GET'));
@@ -1616,6 +2050,8 @@
      * graphql, pageDomains and payload when the rule has them; resourceTypes
      * when the rule lists some or `req` names one. Whether the rule is
      * enabled, its type's pass and a call filter (PER-66) are not judged.
+     * P6-5: the url check names the rule's URL key and operator when it
+     * sets them.
      */
     function explainRuleMatch(rule, req) {
         const request = req && typeof req === 'object' ? req : objectCreate(null);
@@ -1626,7 +2062,8 @@
         const bodyText = own(request, 'bodyText');
         const checks = [];
 
-        checks[checks.length] = explainUrl(own(match, 'url'), url, own(request, 'rawUrl'), own(request, 'absoluteOnly') === true);
+        // P6-5: with its key, operator and case when the rule sets them.
+        checks[checks.length] = explainCondition(match, url, own(request, 'rawUrl'), own(request, 'absoluteOnly') === true);
         checks[checks.length] = explainMethod(own(match, 'method'), own(request, 'method'));
 
         const headers = own(match, 'headers');
@@ -1663,7 +2100,10 @@
         explainRuleMatch, // B2-F10
         canonicalPattern, canonicalUrlText, regexHasLiteralNonAscii, // RB-2
         regexAnchoredAtPath, // RB-1
-        setRegexVerdicts, regexSafe // RA-7
+        setRegexVerdicts, regexSafe, // RA-7
+        matchUrlCondition, conditionRegex, ruleRegexKeys, canonicalLiteral, // P6-5
+        URL_KEYS: ['url', 'host', 'path'], URL_OPERATORS: ['auto', 'equals', 'contains', 'wildcard', 'regex'],
+        resolveRedirect // P6-5
     };
 
     if (typeof module !== 'undefined' && module.exports) {
