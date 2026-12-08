@@ -34,7 +34,12 @@ All notable changes to SpliceTap are recorded here. The format follows
   `Proxy-Authorization`, `Cookie` or `Set-Cookie`. Base64 bodies are decoded
   when they are text. **Mock selected (N)** makes one mock per method and URL
   in a new group, "DevTools mocks <date time>", created switched off, with
-  **Switch group on**, and says which rows it skipped and why.
+  **Switch group on**, and says which rows it skipped and why. The group and
+  its mocks are added by a new background message, `addRules` (extension
+  pages only, at most 500 rules a call). It appends new rules, and
+  optionally a new group, in one storage write, checking each rule as
+  `setRules` checks a new one. It never writes back a stored rule, so a
+  change made elsewhere at the same moment is kept.
 - **Why not matched?** (P6-3) on any All requests row: the rule that handled
   the request, from the interception log, or else the three closest rules
   that are switched on, ranked by how many conditions hold and then by rule order, each with the

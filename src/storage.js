@@ -439,14 +439,18 @@ export class SpliceTapStorage {
      *
      * B3-GROUPS: `groups`, when an array, replaces the stored groups in the
      * same write (import in replace mode; a merge import sends the union).
+     * It may instead be a function, called with the stored groups from inside
+     * the chain (after `rules`), so a write can add a group to the groups as
+     * they are, not as a caller last read them (P6-2's addRules).
      */
     async replaceRules(rules, groups) {
         return this._serializeMutation(async () => {
             try {
-                const extra = Array.isArray(groups) ? { [this.storageKeys.groups]: this.normalizeGroups(groups) } : {};
                 const stored = await this.readRules();
                 const next = typeof rules === 'function' ? await rules(stored) : rules;
                 if (!Array.isArray(next)) return { success: false, error: 'rules array is required' };
+                const nextGroups = typeof groups === 'function' ? await groups(await this.readGroups()) : groups;
+                const extra = Array.isArray(nextGroups) ? { [this.storageKeys.groups]: this.normalizeGroups(nextGroups) } : {};
                 return await this._writeRules(stored, next, extra);
             } catch (error) {
                 console.error('Failed to replace rules:', error);

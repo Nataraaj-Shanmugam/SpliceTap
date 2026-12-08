@@ -92,6 +92,10 @@ const EXPLAIN_METHOD_MAX = 16;
 const NEAR_MISS_DEFAULT = 3;
 const NEAR_MISS_MAX = 10;
 
+// P6-2: addRules appends at most this many new rules per call (the DevTools
+// panel's All requests list holds 500, so one bulk mock always fits).
+const ADD_RULES_MAX = 500;
+
 // SEC2-7: size caps for what a page-side relay can make the background keep.
 // CAPTURE_MAX_BODY matches the interceptor's own limit (injected.js).
 const LOG_TEXT_MAX = 256;
@@ -692,6 +696,11 @@ class SpliceTapBackground {
                     };
                 }
 
+                // P6-2: append new rules (and, optionally, a new group for
+                // them) in one storage write; extension pages only (PER-6).
+                case 'addRules':
+                    return this._addRules(request);
+
                 case 'toggleRule':
                     if (!request.ruleId) {
                         throw new Error('Rule ID is required');
@@ -1187,6 +1196,105 @@ class SpliceTapBackground {
             rules.push(rule);
         }
         return { rules, rejected };
+    }
+
+    /**
+     * P6-2: the addRules message. Appends `rules` after the stored ones, and
+     * creates `group` (when given) for them, in ONE storage mutation on the
+     * chain setRules uses, so it never writes back a stored rule: a rule
+     * edited or switched elsewhere while the caller was busy keeps that
+     * change. (DevTools' bulk mock used to read the list and write it all
+     * back with setRules, undoing any change made in between.)
+     *
+     * Every rule is new: an id it brings is dropped and a fresh one minted,
+     * so it can never replace a stored rule. Each is then checked as
+     * setRules checks a new rule (_prepareBulkRules: validation, a network
+     * rule id); refused ones are reported, the rest added. That needs no
+     * stored state, so it runs before the write, and a call where nothing
+     * passes writes nothing (no empty group). The group is checked as
+     * setRules checks groups (_prepareGroups) and always gets a fresh id;
+     * when given, every added rule is put in it.
+     *
+     * Returns { success, added, rejected, groupId, rules, dnrWarning }:
+     * `added` counts the rules added, `rules` are those rules as stored.
+     */
+    async _addRules(request) {
+        const incoming = request.rules;
+        if (!Array.isArray(incoming) || incoming.length === 0) {
+            return { success: false, error: 'At least one rule is required' };
+        }
+        if (incoming.length > ADD_RULES_MAX) {
+            return { success: false, error: `At most ${ADD_RULES_MAX} rules can be added at once` };
+        }
+        let group = null;
+        if (request.group !== undefined && request.group !== null) {
+            const raw = request.group;
+            if (typeof raw !== 'object' || Array.isArray(raw)) {
+                return { success: false, error: 'Group must be an object with a name' };
+            }
+            // A fresh id, always: "create the group", never update one.
+            const plan = this._prepareGroups([{ name: raw.name, enabled: raw.enabled }]);
+            if (plan.rejected.length) return { success: false, error: plan.rejected[0].errors.join('; ') };
+            group = plan.groups[0];
+        }
+
+        const fresh = incoming.map((raw) => {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+            const rule = { ...raw };
+            delete rule.id;
+            if (group) rule.groupId = group.id;
+            return rule;
+        });
+        const prepared = await this._prepareBulkRules(fresh, []);
+        const rejected = prepared.rejected.map(({ keptStored: _kept, ...entry }) => entry);
+        if (prepared.rules.length === 0) {
+            return {
+                success: false,
+                error: 'No rule was added: ' + (rejected[0] ? rejected[0].errors.join('; ') : 'none was valid'),
+                added: 0,
+                rejected,
+                groupId: null
+            };
+        }
+
+        let added = prepared.rules;
+        const result = await this.storage.replaceRules(async (stored) => {
+            // A network rule id must be unique across the whole list (Chrome
+            // refuses the batch otherwise). New ones come from the counter,
+            // which is ahead of every id it issued; one a stored rule holds
+            // all the same (a list older than the counter) is re-issued here,
+            // against the list as it is. Stored rules keep theirs.
+            const taken = new Set(stored.filter((rule) => rule && isDnrRule(rule) && rule.dnrRuleId)
+                .map((rule) => rule.dnrRuleId));
+            const appended = [];
+            for (const rule of prepared.rules) {
+                let next = rule;
+                if (isDnrRule(rule) && taken.has(rule.dnrRuleId)) {
+                    let id = await this.allocateDnrIdSerialized();
+                    while (taken.has(id)) id = await this.allocateDnrIdSerialized();
+                    next = { ...rule, dnrRuleId: id };
+                }
+                if (isDnrRule(next)) taken.add(next.dnrRuleId);
+                appended.push(next);
+            }
+            added = appended;
+            return stored.concat(appended);
+        }, group ? (storedGroups) => storedGroups.concat([group]) : undefined);
+        if (!result || !result.success) {
+            return { success: false, error: (result && result.error) || 'Failed to save rules', added: 0, rejected, groupId: null };
+        }
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        const ids = new Set(added.map((rule) => rule.id));
+        return {
+            success: true,
+            added: added.length,
+            rejected,
+            groupId: group ? group.id : null,
+            rules: this.rules.filter((rule) => ids.has(rule.id)),
+            groups: this.groups,
+            dnrWarning
+        };
     }
 
     /**

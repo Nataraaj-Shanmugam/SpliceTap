@@ -450,9 +450,16 @@ describe('DevTools panel: All requests (P6-2) and Why not matched? (P6-3)', () =
             '1 repeat was merged (one mock per method and URL, from the latest response). 1 skipped: 1 with a body that is not text.');
         expect(await panel.$eval('#logAnnouncer', (e) => e.textContent)).toBe(text);
         expect(await panel.$eval('#mockSelectedBtn', (b) => [b.textContent, b.disabled])).toEqual(['Mock selected (0)', true]);
-        // Only background messages wrote storage.
-        expect((await sent('saveGroup'))[0].group).toEqual({ name: group.name, enabled: false });
-        expect(await sent('setRules')).toHaveLength(1);
+        // One addRules message added the group and its mocks, after the
+        // rules already stored: the panel never sends the whole list back
+        // (setRules), so a rule changed elsewhere meanwhile keeps its change.
+        const adds = await sent('addRules');
+        expect(adds).toHaveLength(1);
+        expect(adds[0].group).toEqual({ name: group.name, enabled: false });
+        expect(adds[0].rules).toHaveLength(3);
+        expect(adds[0].rules.some((r) => 'id' in r)).toBe(false);
+        for (const type of ['setRules', 'saveGroup', 'deleteGroup']) expect(await sent(type)).toEqual([]);
+        expect(state.rules[0].id).toBe('keep'); // appended after it
 
         expect(await panel.$eval('#switchGroupOnBtn', (b) => b.hidden)).toBe(false);
         await panel.click('#switchGroupOnBtn');
@@ -504,7 +511,7 @@ describe('DevTools panel: All requests (P6-2) and Why not matched? (P6-3)', () =
         const state = await h.bg({ type: 'getRules' });
         expect(state.rules).toEqual([]);
         expect(state.groups).toEqual(groupsBefore);
-        expect(await sent('saveGroup')).toEqual([]);
+        expect(await sent('addRules')).toEqual([]);
     });
 
     test('Why not matched?: the closest rules with the condition each fails, and the rule that handled it when one did', async () => {

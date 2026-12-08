@@ -1614,9 +1614,10 @@
     /**
      * "Mock selected (N)": one mock per method and URL among the selected
      * requests, in a new group that is switched off — and the status says so,
-     * with "Switch group on". Through the background's saveGroup and setRules
-     * (the panel never writes storage); a failed setRules takes the empty
-     * group away again.
+     * with "Switch group on". One addRules message creates the group and
+     * appends the mocks in a single write (the panel never writes storage),
+     * so a rule changed elsewhere meanwhile is never written back over, and
+     * a call where nothing is added leaves no empty group behind.
      */
     async function mockSelected() {
         const H = netHelpers();
@@ -1637,27 +1638,14 @@
                 return;
             }
             const name = H.bulkGroupName(new Date());
-            const groupResponse = await sendMessage({ type: 'saveGroup', group: { name, enabled: false } });
-            if (!groupResponse || !groupResponse.success || !groupResponse.group) {
-                showBulkStatus('Could not create the group' + (groupResponse && groupResponse.error ? ': ' + groupResponse.error : '.'));
-                return;
-            }
-            const groupId = groupResponse.group.id;
-            const state = await sendMessage({ type: 'getRules' });
-            const current = state && state.success && Array.isArray(state.rules) ? state.rules : null;
-            const saved = current && await sendMessage({
-                type: 'setRules',
-                rules: current.concat(plan.rules.map((rule) => ({ ...rule, groupId })))
-            });
-            const created = saved && saved.success && Array.isArray(saved.rules)
-                ? saved.rules.filter((rule) => rule && rule.groupId === groupId).length : 0;
-            if (!created) {
-                await sendMessage({ type: 'deleteGroup', groupId });
-                const why = (saved && saved.error) || (saved && saved.rejected && saved.rejected[0] && saved.rejected[0].errors.join('; '));
+            const saved = await sendMessage({ type: 'addRules', rules: plan.rules, group: { name, enabled: false } });
+            if (!saved || !saved.success || !saved.added) {
+                const why = (saved && saved.error) || '';
                 showBulkStatus('Could not create the mocks' + (why ? ': ' + why : '.'));
                 return;
             }
-            const refused = saved.rejected ? saved.rejected.length : 0;
+            const created = saved.added;
+            const refused = Array.isArray(saved.rejected) ? saved.rejected.length : 0;
             const parts = [
                 'Created ' + created + (created === 1 ? ' mock' : ' mocks') + ' in the group "' + name + '".',
                 'The group is switched off, so they do nothing until you switch it on.'
@@ -1665,7 +1653,7 @@
             if (plan.duplicates) parts.push(plan.duplicates + (plan.duplicates === 1 ? ' repeat was' : ' repeats were') + ' merged (one mock per method and URL, from the latest response).');
             if (skipped) parts.push(skipped);
             if (refused) parts.push(refused + ' could not be saved: ' + saved.rejected[0].errors.join('; ') + '.');
-            showBulkStatus(parts.join(' '), groupId);
+            showBulkStatus(parts.join(' '), saved.groupId);
             net.selected.clear();
             net.anchorId = null;
             syncNetSelection(visibleNetRows());
