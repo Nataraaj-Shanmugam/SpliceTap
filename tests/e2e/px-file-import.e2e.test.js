@@ -229,8 +229,21 @@ describe('P6-6: import from a file on the options page', () => {
         await fresh();
         const file = writeFile('keyboard.json', [rule('kbd')]);
         await openOptions('');
-        await options.focus('#importDropZone');
-        const [chooser] = await Promise.all([options.waitForFileChooser({ timeout: 5000 }), options.keyboard.press('Enter')]);
+        // Enter reaches the zone only once this tab really has focus; under a
+        // loaded run, bringToFront() can land after the key. Wait for it, and
+        // give a key lost to a late focus change one more try. A zone that
+        // never opens the dialog still fails.
+        let chooser = null;
+        for (let attempt = 0; attempt < 2 && !chooser; attempt++) {
+            await options.bringToFront();
+            await options.focus('#importDropZone');
+            await options.waitForFunction(() => document.hasFocus() && document.activeElement && document.activeElement.id === 'importDropZone', { timeout: 5000 });
+            [chooser] = await Promise.all([
+                options.waitForFileChooser({ timeout: 5000 }).catch(() => null),
+                options.keyboard.press('Enter')
+            ]);
+        }
+        expect(chooser).not.toBeNull();
         await chooser.accept([file]);
         await waitFor(info, { label: 'the file preview' });
         expect(await info()).toMatch(/^keyboard\.json .*A SpliceTap export with 1 rule\.$/);
