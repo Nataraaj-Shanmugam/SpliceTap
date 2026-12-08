@@ -1001,6 +1001,878 @@
         });
     }
 
+    // ---- P6-2 / P6-3: All requests --------------------------------------------
+    //
+    // Every request DevTools saw finish in the inspected tab, from
+    // chrome.devtools.network (no permission needed): seeded from getHAR()
+    // when the panel opens, then onRequestFinished. Mocked and blocked
+    // requests never reach the network, so they are not here; the Intercepted
+    // view has them. Each row can become a rule (Mock, Patch, Block, Delay),
+    // opened in the editor as a capture is, or say why no rule handled it.
+
+    const net = {
+        available: false,
+        rows: [],              // oldest first, at most ALL_REQUESTS_MAX
+        byId: new Map(),
+        identities: new Set(), // startedDateTime + method + URL, so a request seeded and reported live is listed once
+        pending: [],           // arrivals while paused
+        paused: false,
+        preserve: false,
+        filter: '',
+        selected: new Set(),
+        anchorId: null,        // the last checkbox clicked, for shift-click ranges
+        elements: new Map(),   // row id -> element, kept while the row is in the buffer
+        signature: null,       // the shown rows' ids; null until drawn
+        headerBuilt: false,
+        pageUrl: '',
+        renderTimer: null,
+        seq: 0,
+        busy: false            // a bulk mock is running
+    };
+
+    const netHelpers = () => window.SpliceTapPanelHelpers;
+
+    function say(text) {
+        const announcer = byId('logAnnouncer');
+        if (announcer) announcer.textContent = text;
+    }
+
+    function allViewShown() {
+        const view = byId('allRequestsView');
+        return !!view && !view.hidden;
+    }
+
+    function netStatusText(view) {
+        if (!view.status) return 'failed';
+        return String(view.status);
+    }
+
+    // "GET https://host/path" with the query left out (S-8), for names.
+    function netTarget(row) {
+        return row.view.method + ' ' + truncateUrl(stripQueryAndHash(row.view.shownUrl), 80);
+    }
+
+    function addNetEntry(entry) {
+        if (!entry || typeof entry !== 'object' || !entry.request || typeof entry.request.url !== 'string') return;
+        const H = netHelpers();
+        const identity = H.entryIdentity(entry);
+        if (net.identities.has(identity)) return;
+        net.identities.add(identity);
+        const row = { id: 'net' + (++net.seq), entry, identity, view: H.rowFromHarEntry(entry), pageUrl: net.pageUrl, body: null };
+        if (net.paused) {
+            net.pending.push(row);
+            if (net.pending.length > H.ALL_REQUESTS_MAX) forgetNetRow(net.pending.shift(), true);
+        } else {
+            pushNetRow(row);
+        }
+        scheduleNetRender();
+    }
+
+    function pushNetRow(row) {
+        net.rows.push(row);
+        net.byId.set(row.id, row);
+        while (net.rows.length > netHelpers().ALL_REQUESTS_MAX) forgetNetRow(net.rows.shift());
+    }
+
+    function forgetNetRow(row, pendingOnly) {
+        if (!row) return;
+        net.identities.delete(row.identity);
+        if (pendingOnly) return;
+        net.byId.delete(row.id);
+        net.selected.delete(row.id);
+        net.elements.delete(row.id);
+        if (net.anchorId === row.id) net.anchorId = null;
+    }
+
+    function clearNet() {
+        net.rows = [];
+        net.pending = [];
+        net.byId = new Map();
+        net.identities = new Set();
+        net.selected = new Set();
+        net.elements = new Map();
+        net.anchorId = null;
+        net.signature = null; // forces the redraw: an emptied list's signature is '' too
+        renderNet();
+    }
+
+    function scheduleNetRender() {
+        if (net.renderTimer) return;
+        // Coalesced: a page can finish dozens of requests in a frame.
+        net.renderTimer = setTimeout(() => {
+            net.renderTimer = null;
+            renderNet();
+        }, 100);
+    }
+
+    /** Rows the filter leaves, newest first (as the Intercepted view). */
+    function visibleNetRows() {
+        const q = net.filter.trim().toLowerCase();
+        const list = net.rows.slice().reverse();
+        if (!q) return list;
+        return list.filter((row) => {
+            const v = row.view;
+            return (v.method + ' ' + netStatusText(v) + ' ' + v.harType + ' ' + v.shownUrl).toLowerCase().indexOf(q) !== -1;
+        });
+    }
+
+    function updateNetCount() {
+        const count = byId('allRequestsCount');
+        if (count) count.textContent = net.available ? '(' + (net.rows.length + net.pending.length) + ')' : '';
+    }
+
+    function updateMockSelectedButton() {
+        const btn = byId('mockSelectedBtn');
+        if (!btn) return;
+        const n = net.selected.size;
+        btn.textContent = 'Mock selected (' + n + ')';
+        btn.disabled = n === 0 || net.busy;
+    }
+
+    // The header row exists only once the view has been shown: a hidden
+    // panel's table adds nothing for anyone, and the Intercepted view's
+    // column headers stay the only ones until then.
+    function ensureNetHeader() {
+        if (net.headerBuilt) return;
+        const table = byId('allTable');
+        const items = byId('allItems');
+        if (!table || !items) return;
+        const header = document.createElement('div');
+        header.className = 'net-row net-row-header';
+        header.setAttribute('role', 'row');
+        const cell = (cls, text, hiddenText) => {
+            const el = document.createElement('div');
+            el.className = cls + ' col-header';
+            el.setAttribute('role', 'columnheader');
+            if (hiddenText) {
+                const span = document.createElement('span');
+                span.className = 'visually-hidden';
+                span.textContent = hiddenText;
+                el.appendChild(span);
+            } else {
+                el.textContent = text;
+            }
+            return el;
+        };
+        header.append(
+            cell('net-select', '', 'Select'),
+            cell('net-method-col', 'Method'),
+            cell('net-status-col', 'Status'),
+            cell('net-type', 'Type'),
+            cell('net-url', 'URL'),
+            cell('net-size', 'Size'),
+            cell('net-time', 'Time')
+        );
+        table.insertBefore(header, items);
+        net.headerBuilt = true;
+    }
+
+    function buildNetRow(row) {
+        const v = row.view;
+        const el = document.createElement('div');
+        el.className = 'net-row';
+        el.setAttribute('role', 'row');
+        el.dataset.id = row.id;
+
+        const selectCell = document.createElement('div');
+        selectCell.className = 'net-select';
+        selectCell.setAttribute('role', 'cell');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'net-check';
+        box.dataset.id = row.id;
+        box.setAttribute('aria-label', 'Select ' + netTarget(row));
+        selectCell.appendChild(box);
+
+        const methodCell = document.createElement('div');
+        methodCell.className = 'request-method ' + methodClass(v.method);
+        methodCell.setAttribute('role', 'cell');
+        methodCell.textContent = v.method;
+
+        const statusCell = document.createElement('div');
+        const ok = v.status >= 200 && v.status < 400;
+        statusCell.className = 'request-status ' + (ok ? 'status-success' : 'status-error');
+        statusCell.setAttribute('role', 'cell');
+        statusCell.textContent = netStatusText(v);
+        if (v.statusText) statusCell.title = v.status + ' ' + v.statusText;
+
+        const typeCell = document.createElement('div');
+        typeCell.className = 'net-type';
+        typeCell.setAttribute('role', 'cell');
+        typeCell.textContent = v.harType;
+
+        const urlCell = document.createElement('div');
+        urlCell.className = 'net-url';
+        urlCell.setAttribute('role', 'cell');
+        const urlBtn = document.createElement('button');
+        urlBtn.type = 'button';
+        urlBtn.className = 'net-url-btn';
+        urlBtn.dataset.id = row.id;
+        urlBtn.textContent = truncateUrl(v.shownUrl, 200);
+        urlBtn.title = v.shownUrl;
+        const detailId = 'netDetail-' + row.id;
+        urlBtn.setAttribute('aria-expanded', 'false');
+        urlBtn.setAttribute('aria-controls', detailId);
+        // Named by its visible text (the URL), as WCAG 2.5.3 asks; the row's
+        // method and status cells are read with it in table navigation.
+        const detail = document.createElement('div');
+        detail.className = 'net-detail';
+        detail.id = detailId;
+        detail.hidden = true;
+        detail.setAttribute('role', 'region');
+        detail.setAttribute('aria-label', 'Actions for ' + netTarget(row));
+        urlCell.append(urlBtn, detail);
+
+        const sizeCell = document.createElement('div');
+        sizeCell.className = 'net-size';
+        sizeCell.setAttribute('role', 'cell');
+        sizeCell.textContent = netHelpers().formatSize(v.size);
+
+        const timeCell = document.createElement('div');
+        timeCell.className = 'net-time';
+        timeCell.setAttribute('role', 'cell');
+        timeCell.textContent = netHelpers().formatDuration(v.time);
+
+        el.append(selectCell, methodCell, statusCell, typeCell, urlCell, sizeCell, timeCell);
+        return el;
+    }
+
+    function updateNetEmptyState(visibleCount) {
+        const empty = byId('allEmptyState');
+        if (!empty) return;
+        empty.style.display = visibleCount > 0 ? 'none' : '';
+        if (visibleCount > 0) return;
+        const title = empty.querySelector('.empty-title');
+        const desc = empty.querySelector('.empty-description');
+        if (!net.available) {
+            title.textContent = 'Not in DevTools';
+            desc.textContent = 'Open this panel in Chrome DevTools (the SpliceTap tab) to list every request the inspected page makes.';
+        } else if (net.rows.length > 0 && net.filter.trim()) {
+            title.textContent = 'No matching requests';
+            desc.textContent = 'Try clearing the filter text.';
+        } else {
+            title.textContent = 'No requests yet';
+            desc.textContent = 'Reload the page or use it: every request it finishes appears here.';
+        }
+    }
+
+    function syncNetSelection(visible) {
+        visible.forEach((row) => {
+            const el = net.elements.get(row.id);
+            const box = el && el.querySelector('.net-check');
+            if (box) box.checked = net.selected.has(row.id);
+        });
+        const all = byId('selectAllShown');
+        if (all) {
+            const chosen = visible.filter((row) => net.selected.has(row.id)).length;
+            all.checked = visible.length > 0 && chosen === visible.length;
+            all.indeterminate = chosen > 0 && chosen < visible.length;
+            all.disabled = visible.length === 0;
+        }
+        updateMockSelectedButton();
+    }
+
+    // Keyed like the Intercepted list (P-12 / A-10): a row is built once and
+    // reused, so an open row's actions, a checked box and focus survive new
+    // traffic arriving above them.
+    function renderNet() {
+        updateNetCount();
+        updateMockSelectedButton();
+        if (!allViewShown()) return;
+        ensureNetHeader();
+        const items = byId('allItems');
+        const table = byId('allTable');
+        if (!items) return;
+        const visible = visibleNetRows();
+        updateNetEmptyState(visible.length);
+        if (table) table.style.display = visible.length ? '' : 'none';
+        const signature = visible.map((row) => row.id).join(' ');
+        if (signature !== net.signature) {
+            const nodes = visible.map((row) => {
+                let el = net.elements.get(row.id);
+                if (!el) {
+                    el = buildNetRow(row);
+                    net.elements.set(row.id, el);
+                }
+                return el;
+            });
+            const focused = document.activeElement;
+            const hadFocus = !!(focused && items.contains(focused));
+            items.replaceChildren(...nodes);
+            if (hadFocus && focused.isConnected) focused.focus({ preventScroll: true });
+            net.signature = signature;
+        }
+        syncNetSelection(visible);
+    }
+
+    // ---- reading a response body --------------------------------------------
+
+    const CONTENT_TIMEOUT_MS = 10000;
+
+    /** The row's response body, decoded once: { text } | { binary } | { unreadable }. */
+    function netBody(row) {
+        if (!row.body) {
+            row.body = new Promise((resolve) => {
+                const entry = row.entry;
+                if (!entry || typeof entry.getContent !== 'function') {
+                    resolve({ unreadable: true });
+                    return;
+                }
+                const timer = setTimeout(() => resolve({ unreadable: true }), CONTENT_TIMEOUT_MS);
+                try {
+                    entry.getContent((content, encoding) => {
+                        clearTimeout(timer);
+                        const response = entry.response || {};
+                        const size = response.content && typeof response.content.size === 'number' ? response.content.size : undefined;
+                        resolve(netHelpers().decodeContent(content, encoding, row.view.contentType, size));
+                    });
+                } catch (error) {
+                    clearTimeout(timer);
+                    resolve({ unreadable: true });
+                }
+            });
+        }
+        return row.body;
+    }
+
+    // ---- a row's actions ------------------------------------------------------
+
+    function actionButton(row, action, label) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'row-tool-btn net-action-btn';
+        btn.dataset.netAction = action;
+        btn.dataset.id = row.id;
+        btn.textContent = label;
+        // Each name says which request (PER-80); it starts with the visible
+        // text, as WCAG 2.5.3 asks.
+        btn.setAttribute('aria-label', label + ' ' + netTarget(row));
+        return btn;
+    }
+
+    /**
+     * Fill an opened row's actions. Mock and Patch need the body, so it is
+     * read first: Patch is offered only when it is a JSON object, and neither
+     * when it is not text.
+     */
+    async function fillNetDetail(row, detail) {
+        if (detail.dataset.filled) return;
+        detail.dataset.filled = '1';
+        const H = netHelpers();
+        const actions = H.actionsFor(row.entry);
+        const bar = document.createElement('div');
+        bar.className = 'net-actions';
+        const note = document.createElement('p');
+        note.className = 'net-note';
+        const why = document.createElement('div');
+        why.className = 'net-why';
+        detail.append(bar, note, why);
+
+        let reason = '';
+        const buttons = [];
+        if (actions.mock) {
+            note.textContent = 'Reading the response…';
+            const body = await netBody(row);
+            note.textContent = '';
+            if (body.unreadable) {
+                reason = 'DevTools did not hand over this response’s body, so it cannot be mocked from here.';
+            } else if (body.binary) {
+                reason = 'This response is not text, so it cannot be mocked or patched from here.';
+            } else {
+                buttons.push(actionButton(row, 'mock', 'Mock'));
+                if (H.isJsonObjectText(body.text)) buttons.push(actionButton(row, 'patch', 'Patch'));
+            }
+        } else if (row.view.resourceType !== 'fetch-xhr') {
+            reason = 'Mock, Patch and Delay act on fetch, XHR and EventSource requests only.';
+        } else {
+            reason = 'This request has no response a mock can serve.';
+        }
+        buttons.push(actionButton(row, 'block', 'Block'));
+        if (actions.delay) buttons.push(actionButton(row, 'delay', 'Delay'));
+        buttons.push(actionButton(row, 'why', 'Why not matched?'));
+        bar.append(...buttons);
+        if (reason) note.textContent = reason;
+    }
+
+    function toggleNetDetail(urlBtn) {
+        const row = net.byId.get(urlBtn.dataset.id);
+        const el = row && net.elements.get(row.id);
+        const detail = el && el.querySelector('.net-detail');
+        if (!detail) return;
+        const open = detail.hidden;
+        detail.hidden = !open;
+        urlBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) fillNetDetail(row, detail);
+    }
+
+    function rowNote(row, text) {
+        const el = net.elements.get(row.id);
+        const note = el && el.querySelector('.net-note');
+        if (note) note.textContent = text;
+        say(text);
+    }
+
+    /**
+     * Open the editor on a rule, as the popup's capture does (PER-60, SWS-2):
+     * an editor session for the inspected tab, whose overlay frames the
+     * editor; Save switches the rule on (RD-1, fromCapture). Where the tab has
+     * no overlay to ask, the options page opens instead. 'page' or 'tab'.
+     */
+    async function openEditorOnRule(rule, referenceBody) {
+        const tabId = inspectedTabId();
+        if (Number.isInteger(tabId) && chrome.tabs && typeof chrome.tabs.sendMessage === 'function') {
+            try {
+                const session = await sendMessage({
+                    type: 'createEditorSession',
+                    tabId,
+                    payload: { mode: 'edit', rule, referenceBody, fromCapture: true }
+                });
+                if (session && session.success && session.token) {
+                    const response = await chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
+                    if (response && response.success) return 'page';
+                }
+            } catch (error) {
+                // no content script in that tab: the options page below
+            }
+        }
+        const url = chrome.runtime.getURL(window.SpliceTapPanelHelpers.editRulePath(rule.id) + '&fromCapture=1');
+        try {
+            if (chrome.tabs && typeof chrome.tabs.create === 'function') {
+                await chrome.tabs.create({ url });
+                return 'tab';
+            }
+        } catch (error) {
+            // fall through to window.open
+        }
+        window.open(url, '_blank', 'noopener');
+        return 'tab';
+    }
+
+    /**
+     * Mock, Patch, Block or Delay from a row: the draft is saved switched off
+     * (so nothing intercepts before the user has looked at it), then opened in
+     * the editor, where Save switches it on. All four go the same way: a Block
+     * or Delay saved off and opened without that would stay off on Save.
+     */
+    async function runNetAction(btn) {
+        const row = net.byId.get(btn.dataset.id);
+        if (!row) return;
+        const mode = btn.dataset.netAction;
+        if (mode === 'why') {
+            await explainNetRow(row, btn);
+            return;
+        }
+        btn.setAttribute('aria-busy', 'true');
+        try {
+            const body = (mode === 'mock' || mode === 'patch') ? await netBody(row) : undefined;
+            const draft = netHelpers().ruleDraft(row.entry, mode, { body });
+            if (!draft.ok) {
+                rowNote(row, draft.reason + '.');
+                return;
+            }
+            const saved = await sendMessage({ type: 'saveRule', rule: draft.rule });
+            if (!saved || !saved.success || !saved.rule) {
+                rowNote(row, 'Could not create the rule' + (saved && saved.error ? ': ' + saved.error : '.'));
+                return;
+            }
+            const where = await openEditorOnRule(saved.rule, draft.referenceBody);
+            rowNote(row, 'Created "' + saved.rule.name + '", switched off. It is open in the editor ' +
+                (where === 'page' ? 'over the page' : 'in a new tab') + '; Save there switches it on.');
+        } finally {
+            btn.removeAttribute('aria-busy');
+        }
+    }
+
+    // ---- P6-3: why a request was not matched ------------------------------------
+
+    function ruleButton(ruleId, name) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rule-name-btn net-rule-btn';
+        btn.dataset.ruleId = ruleId;
+        btn.textContent = name || '(unnamed rule)';
+        btn.setAttribute('aria-label', (name || '(unnamed rule)') + ', edit rule');
+        return btn;
+    }
+
+    function para(...parts) {
+        const p = document.createElement('p');
+        parts.forEach((part) => p.append(part));
+        return p;
+    }
+
+    async function explainNetRow(row, btn) {
+        const H = netHelpers();
+        const el = net.elements.get(row.id);
+        const out = el && el.querySelector('.net-why');
+        if (!out) return;
+        btn.setAttribute('aria-busy', 'true');
+        const facts = H.requestFacts(row.entry, row.pageUrl || net.pageUrl);
+        const message = { type: 'explainRequest', url: facts.url, method: facts.method, headers: facts.headers, resourceType: facts.resourceType };
+        if (facts.body !== undefined) message.body = facts.body;
+        if (facts.pageUrl) message.pageUrl = facts.pageUrl;
+        const [logResponse, result] = await Promise.all([
+            sendMessage({ type: 'getInterceptionLog', tabId: inspectedTabId() }),
+            sendMessage(message)
+        ]);
+        btn.removeAttribute('aria-busy');
+        out.replaceChildren();
+        if (!result || !result.success) {
+            out.append(para('Could not compare this request with the rules' + (result && result.error ? ': ' + result.error : '.')));
+            say('Could not compare this request with the rules.');
+            return;
+        }
+
+        const handled = H.findHandlingLogEntry(row.entry, logResponse && logResponse.success ? logResponse.entries : []);
+        let summary;
+        if (handled) {
+            out.append(para('Handled by ', ruleButton(handled.ruleId, handled.ruleName),
+                ' (' + (handled.ruleType || 'mock') + '), as the Intercepted view logged it.'));
+            summary = 'Handled by "' + (handled.ruleName || 'a rule') + '".';
+        } else if (result.matching.length) {
+            const first = result.matching[0];
+            out.append(para('No rule was logged for this request, but ', ruleButton(first.ruleId, first.ruleName),
+                ' (' + first.type + ') matches every condition now. It may have been off, or different, when the request was made.'));
+            summary = '"' + (first.ruleName || 'A rule') + '" matches every condition now.';
+        } else {
+            out.append(para(result.considered === 0
+                ? 'No rule handled this request: there are no rules switched on to compare it with.'
+                : 'No rule handled this request.'));
+            summary = 'No rule handled this request.';
+        }
+        if (facts.bodyLeftOut) {
+            out.append(para('The request body is over 64 KiB and was not compared, so GraphQL and payload conditions read as unmet.'));
+        }
+
+        if (!handled && result.closest.length) {
+            out.append(para(result.closest.length === 1 ? 'The closest rule:' : 'The closest rules:'));
+            const list = document.createElement('ol');
+            result.closest.forEach((miss) => {
+                const item = document.createElement('li');
+                const meta = document.createElement('span');
+                meta.className = 'net-rule-meta';
+                meta.textContent = ' (' + miss.type + ') · ' + miss.passed + ' of ' + miss.total + ' conditions hold';
+                item.append(ruleButton(miss.ruleId, miss.ruleName), meta);
+                const failed = document.createElement('ul');
+                miss.failed.forEach((f) => {
+                    const li = document.createElement('li');
+                    const cond = document.createElement('span');
+                    cond.className = 'net-cond';
+                    cond.textContent = H.conditionLabel(f.condition) + ': ';
+                    li.append(cond, f.detail);
+                    failed.appendChild(li);
+                });
+                item.appendChild(failed);
+                list.appendChild(item);
+            });
+            out.appendChild(list);
+            const top = result.closest[0];
+            summary += ' Closest: "' + (top.ruleName || 'a rule') + '", which fails on ' +
+                top.failed.map((f) => H.conditionLabel(f.condition)).join(', ') + '.';
+        }
+        say(summary);
+    }
+
+    // ---- selection and bulk mock -------------------------------------------------
+
+    function onNetCheck(box, shiftKey) {
+        const id = box.dataset.id;
+        const checked = box.checked;
+        const visible = visibleNetRows().map((row) => row.id);
+        const at = visible.indexOf(id);
+        const from = net.anchorId === null ? -1 : visible.indexOf(net.anchorId);
+        if (shiftKey && at !== -1 && from !== -1) {
+            // Shift-click: everything between the last box clicked and this
+            // one takes this one's new state, as in a file list.
+            const [lo, hi] = at < from ? [at, from] : [from, at];
+            for (let i = lo; i <= hi; i++) {
+                if (checked) net.selected.add(visible[i]);
+                else net.selected.delete(visible[i]);
+            }
+        } else if (checked) {
+            net.selected.add(id);
+        } else {
+            net.selected.delete(id);
+        }
+        net.anchorId = id;
+        syncNetSelection(visibleNetRows());
+    }
+
+    function showBulkStatus(text, groupId) {
+        const box = byId('bulkStatus');
+        const p = byId('bulkStatusText');
+        const btn = byId('switchGroupOnBtn');
+        if (!box || !p || !btn) return;
+        box.hidden = false;
+        p.textContent = text;
+        btn.hidden = !groupId;
+        if (groupId) btn.dataset.groupId = groupId;
+        else delete btn.dataset.groupId;
+        say(text);
+    }
+
+    /**
+     * "Mock selected (N)": one mock per method and URL among the selected
+     * requests, in a new group that is switched off — and the status says so,
+     * with "Switch group on". Through the background's saveGroup and setRules
+     * (the panel never writes storage); a failed setRules takes the empty
+     * group away again.
+     */
+    async function mockSelected() {
+        const H = netHelpers();
+        const rows = net.rows.filter((row) => net.selected.has(row.id));
+        if (!rows.length || net.busy) return;
+        net.busy = true;
+        updateMockSelectedButton();
+        try {
+            showBulkStatus('Reading ' + rows.length + (rows.length === 1 ? ' response…' : ' responses…'));
+            const items = await Promise.all(rows.map(async (row) => ({
+                entry: row.entry,
+                body: H.isPageCall(row.entry) && H.actionsFor(row.entry).mock ? await netBody(row) : { text: '' }
+            })));
+            const plan = H.planBulkMocks(items);
+            const skipped = H.describeSkipped(plan.skipped);
+            if (!plan.rules.length) {
+                showBulkStatus('No mocks created. ' + (skipped || 'Nothing selected can be mocked.'));
+                return;
+            }
+            const name = H.bulkGroupName(new Date());
+            const groupResponse = await sendMessage({ type: 'saveGroup', group: { name, enabled: false } });
+            if (!groupResponse || !groupResponse.success || !groupResponse.group) {
+                showBulkStatus('Could not create the group' + (groupResponse && groupResponse.error ? ': ' + groupResponse.error : '.'));
+                return;
+            }
+            const groupId = groupResponse.group.id;
+            const state = await sendMessage({ type: 'getRules' });
+            const current = state && state.success && Array.isArray(state.rules) ? state.rules : null;
+            const saved = current && await sendMessage({
+                type: 'setRules',
+                rules: current.concat(plan.rules.map((rule) => ({ ...rule, groupId })))
+            });
+            const created = saved && saved.success && Array.isArray(saved.rules)
+                ? saved.rules.filter((rule) => rule && rule.groupId === groupId).length : 0;
+            if (!created) {
+                await sendMessage({ type: 'deleteGroup', groupId });
+                const why = (saved && saved.error) || (saved && saved.rejected && saved.rejected[0] && saved.rejected[0].errors.join('; '));
+                showBulkStatus('Could not create the mocks' + (why ? ': ' + why : '.'));
+                return;
+            }
+            const refused = saved.rejected ? saved.rejected.length : 0;
+            const parts = [
+                'Created ' + created + (created === 1 ? ' mock' : ' mocks') + ' in the group "' + name + '".',
+                'The group is switched off, so they do nothing until you switch it on.'
+            ];
+            if (plan.duplicates) parts.push(plan.duplicates + (plan.duplicates === 1 ? ' repeat was' : ' repeats were') + ' merged (one mock per method and URL, from the latest response).');
+            if (skipped) parts.push(skipped);
+            if (refused) parts.push(refused + ' could not be saved: ' + saved.rejected[0].errors.join('; ') + '.');
+            showBulkStatus(parts.join(' '), groupId);
+            net.selected.clear();
+            net.anchorId = null;
+            syncNetSelection(visibleNetRows());
+        } finally {
+            net.busy = false;
+            updateMockSelectedButton();
+        }
+    }
+
+    async function switchGroupOn(btn) {
+        const groupId = btn.dataset.groupId;
+        if (!groupId) return;
+        btn.setAttribute('aria-busy', 'true');
+        const response = await sendMessage({ type: 'toggleGroup', groupId, enabled: true });
+        btn.removeAttribute('aria-busy');
+        if (!response || !response.success) {
+            say('Could not switch the group on' + (response && response.error ? ': ' + response.error : '.'));
+            return;
+        }
+        const group = (response.groups || []).find((g) => g && g.id === groupId);
+        showBulkStatus('The group "' + (group ? group.name : 'DevTools mocks') + '" is on: its mocks now answer the requests they match.');
+        // The button has gone; keep the keyboard user where it was.
+        const text = byId('bulkStatusText');
+        if (text) text.focus();
+    }
+
+    // ---- wiring ------------------------------------------------------------------
+
+    function setupViewTabs() {
+        const tablist = document.querySelector('.view-tabs');
+        const tabs = Array.from(document.querySelectorAll('.view-tab'));
+        if (!tablist || tabs.length === 0) return;
+        const select = (tab) => {
+            tabs.forEach((t) => {
+                const on = t === tab;
+                t.setAttribute('aria-selected', on ? 'true' : 'false');
+                t.tabIndex = on ? 0 : -1;
+                const view = byId(t.getAttribute('aria-controls'));
+                if (view) view.hidden = !on;
+            });
+            if (tab.id === 'tabAllRequests') {
+                net.signature = null;
+                renderNet();
+            }
+        };
+        tabs.forEach((tab) => tab.addEventListener('click', () => select(tab)));
+        // The ARIA tabs pattern: arrows move between tabs (and select them),
+        // Home and End go to the first and last.
+        tablist.addEventListener('keydown', (event) => {
+            const at = tabs.indexOf(document.activeElement);
+            if (at === -1) return;
+            let next = null;
+            if (event.key === 'ArrowRight') next = tabs[(at + 1) % tabs.length];
+            else if (event.key === 'ArrowLeft') next = tabs[(at - 1 + tabs.length) % tabs.length];
+            else if (event.key === 'Home') next = tabs[0];
+            else if (event.key === 'End') next = tabs[tabs.length - 1];
+            if (!next) return;
+            event.preventDefault();
+            next.focus();
+            select(next);
+        });
+    }
+
+    function setupAllRequestsControls() {
+        const filter = byId('allFilterText');
+        if (filter) {
+            filter.addEventListener('input', (e) => {
+                net.filter = e.target.value || '';
+                renderNet();
+            });
+        }
+        const preserve = byId('preserveLog');
+        if (preserve) preserve.addEventListener('change', (e) => { net.preserve = !!e.target.checked; });
+        const all = byId('selectAllShown');
+        if (all) {
+            all.addEventListener('change', (e) => {
+                const visible = visibleNetRows();
+                visible.forEach((row) => {
+                    if (e.target.checked) net.selected.add(row.id);
+                    else net.selected.delete(row.id);
+                });
+                net.anchorId = null;
+                syncNetSelection(visible);
+            });
+        }
+        const pause = byId('allPauseBtn');
+        if (pause) {
+            // WCAG 2.2.2, as the Intercepted view's Pause: new requests are
+            // held, not dropped, and appear on resume.
+            pause.addEventListener('click', () => {
+                net.paused = !net.paused;
+                pause.setAttribute('aria-pressed', net.paused ? 'true' : 'false');
+                if (!net.paused) {
+                    const held = net.pending;
+                    net.pending = [];
+                    held.forEach(pushNetRow);
+                    renderNet();
+                }
+                say(net.paused ? 'All requests paused.' : 'All requests resumed.');
+            });
+        }
+        const clear = byId('allClearBtn');
+        if (clear) {
+            clear.addEventListener('click', () => {
+                clearNet();
+                say('All requests cleared.');
+            });
+        }
+        const mockBtn = byId('mockSelectedBtn');
+        if (mockBtn) {
+            mockBtn.addEventListener('click', () => {
+                mockSelected().catch((error) => {
+                    net.busy = false;
+                    updateMockSelectedButton();
+                    showBulkStatus('Could not create the mocks: ' + error.message);
+                });
+            });
+        }
+        const switchBtn = byId('switchGroupOnBtn');
+        if (switchBtn) switchBtn.addEventListener('click', () => switchGroupOn(switchBtn));
+
+        const items = byId('allItems');
+        if (items) {
+            items.addEventListener('click', (event) => {
+                const box = event.target.closest('.net-check');
+                if (box) {
+                    onNetCheck(box, event.shiftKey);
+                    return;
+                }
+                const urlBtn = event.target.closest('.net-url-btn');
+                if (urlBtn) {
+                    toggleNetDetail(urlBtn);
+                    return;
+                }
+                const action = event.target.closest('.net-action-btn');
+                if (action) {
+                    runNetAction(action).catch((error) => {
+                        const row = net.byId.get(action.dataset.id);
+                        if (row) rowNote(row, 'Something went wrong: ' + error.message);
+                    });
+                    return;
+                }
+                const ruleBtn = event.target.closest('.net-rule-btn');
+                if (ruleBtn) openRuleInEditor(ruleBtn.dataset.ruleId);
+            });
+        }
+    }
+
+    /** The inspected page's URL, for a rule's page-domain condition. */
+    function readInspectedPageUrl() {
+        const tabId = inspectedTabId();
+        if (!Number.isInteger(tabId) || !chrome.tabs || typeof chrome.tabs.get !== 'function') return;
+        try {
+            chrome.tabs.get(tabId, (tab) => {
+                if (chrome.runtime.lastError) return;
+                if (tab && typeof tab.url === 'string' && !net.pageUrl) net.pageUrl = tab.url;
+            });
+        } catch (error) {
+            // no tab to read: page-domain conditions then judge the request's own host
+        }
+    }
+
+    /**
+     * Listen first, then seed from getHAR(): a request that finishes while the
+     * HAR is being read is held and added after it, once (entryIdentity).
+     */
+    function setupNetworkSource() {
+        const network = typeof chrome !== 'undefined' && chrome.devtools && chrome.devtools.network;
+        if (!network || !network.onRequestFinished || typeof network.onRequestFinished.addListener !== 'function') {
+            net.available = false;
+            renderNet();
+            return;
+        }
+        net.available = true;
+        let seeding = true;
+        const early = [];
+        network.onRequestFinished.addListener((request) => {
+            if (seeding) early.push(request);
+            else addNetEntry(request);
+        });
+        if (network.onNavigated && typeof network.onNavigated.addListener === 'function') {
+            network.onNavigated.addListener((url) => {
+                if (typeof url === 'string') net.pageUrl = url;
+                if (!net.preserve) clearNet();
+            });
+        }
+        readInspectedPageUrl();
+        let seeded = false;
+        const finishSeed = (list) => {
+            if (seeded) return;
+            seeded = true;
+            (Array.isArray(list) ? list : []).slice(-netHelpers().ALL_REQUESTS_MAX).forEach(addNetEntry);
+            seeding = false;
+            early.splice(0).forEach(addNetEntry);
+            renderNet();
+        };
+        try {
+            if (typeof network.getHAR === 'function') {
+                network.getHAR((log) => finishSeed(log && log.entries));
+            } else {
+                finishSeed([]);
+            }
+        } catch (error) {
+            finishSeed([]);
+        }
+    }
+
     function refresh() {
         fetchInterceptionLog();
         fetchRuleStats();
@@ -1059,6 +1931,10 @@
             setupExportButton();
             setupFilterControls();
             setupRowDelegation();
+            // P6-2 / P6-3
+            setupViewTabs();
+            setupAllRequestsControls();
+            setupNetworkSource();
             refresh();
             updatePollingState();
         } catch (error) {

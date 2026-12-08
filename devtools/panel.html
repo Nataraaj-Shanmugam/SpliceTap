@@ -10,6 +10,10 @@
          #mockedRequests, #activeRules, #successRate, #errorContainer,
          #logAnnouncer, #requestsList, #requestTable, #requestItems,
          #emptyState, #pauseBtn, #exportHarBtn, #clearRequestsBtn, #filterText, #filterType,
+         P6-2: #tabIntercepted/#tabAllRequests, #allRequestsView, #allPauseBtn,
+         #mockSelectedBtn, #allClearBtn, #allFilterText, #selectAllShown,
+         #preserveLog, #bulkStatus(Text), #switchGroupOnBtn, #allTable, #allItems,
+         #allEmptyState, .net-row and its .net-* cells,
          .request-item(.request-item-header), .col-header, .request-method +
          .method-*, .request-url/.url-toggle, .rule-info/.rule-name,
          .rule-type-badge[data-type], .request-status + .status-*, .timestamp,
@@ -884,6 +888,300 @@
             outline-offset: 1px;
         }
 
+        /* ── P6-2: the two views (Intercepted / All requests) ────────── */
+        .view-tabs {
+            display: flex;
+            gap: 4px;
+            margin-bottom: 10px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .view-tab {
+            appearance: none;
+            background: none;
+            border: 0;
+            border-bottom: 2px solid transparent;
+            margin-bottom: -1px;
+            padding: 6px 12px;
+            min-height: 32px;
+            font-family: var(--font-main);
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--text-muted);
+            cursor: pointer;
+            border-radius: 6px 6px 0 0;
+        }
+
+        .view-tab:hover {
+            color: var(--text-main);
+            background: rgba(148, 163, 184, 0.08);
+        }
+
+        .view-tab[aria-selected="true"] {
+            color: var(--text-main);
+            border-bottom-color: var(--accent-bright);
+        }
+
+        .view-tab:focus-visible {
+            outline: 2px solid var(--accent-bright);
+            outline-offset: -2px;
+        }
+
+        .requests-section[hidden] {
+            display: none;
+        }
+
+        /* "Preserve log", beside the All requests filter. */
+        .preserve-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 32px;
+            white-space: nowrap;
+            font-size: 12px;
+            color: var(--text-main);
+            cursor: pointer;
+        }
+
+        .preserve-label input,
+        .net-check {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+
+        .export-btn:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        /* The outcome of a bulk mock, with "Switch group on". Not a live
+           region itself: what it says is announced through #logAnnouncer. */
+        .bulk-status {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px 10px;
+            padding: 8px 14px;
+            background: var(--bg-card);
+            border-bottom: 1px solid var(--border);
+            font-size: 12px;
+            line-height: 1.45;
+        }
+
+        .bulk-status[hidden] {
+            display: none;
+        }
+
+        .bulk-status p {
+            margin: 0;
+            flex: 1 1 260px;
+        }
+
+        .bulk-status p:focus-visible {
+            outline: 2px solid var(--accent-bright);
+            outline-offset: 2px;
+        }
+
+        /* select | method | status | type | url | size | time */
+        .net-row {
+            padding: 7px 14px;
+            border-bottom: 1px solid var(--hairline);
+            display: grid;
+            grid-template-columns: 20px 60px 56px 72px minmax(0, 1fr) 64px 64px;
+            align-items: start;
+            column-gap: 10px;
+            row-gap: 4px;
+        }
+
+        .net-row:hover {
+            background: var(--bg-card-hover);
+        }
+
+        .net-row:last-child {
+            border-bottom: none;
+        }
+
+        .net-row-header {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            align-items: center;
+            background: var(--bg-elevated);
+            border-bottom: 1px solid var(--border);
+        }
+
+        .net-row-header:hover {
+            background: var(--bg-elevated);
+        }
+
+        .net-row-header .col-header {
+            padding: 0;
+        }
+
+        .net-row .request-method,
+        .net-row .request-status {
+            min-width: 0;
+        }
+
+        .net-type,
+        .net-size,
+        .net-time {
+            font-family: var(--font-mono);
+            font-size: 11px;
+            color: var(--text-muted);
+            overflow-wrap: anywhere;
+            padding-top: 2px;
+        }
+
+        .net-size,
+        .net-time {
+            text-align: right;
+        }
+
+        .net-url {
+            min-width: 0;
+            font-family: var(--font-mono);
+            font-size: 12px;
+            line-height: 1.4;
+        }
+
+        .net-url-btn {
+            background: none;
+            border: none;
+            padding: 0;
+            margin: 0;
+            color: var(--text-main);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+            width: 100%;
+            word-break: break-all;
+            border-radius: 4px;
+        }
+
+        .net-url-btn::before {
+            content: '▸ ';
+            color: var(--text-muted);
+        }
+
+        .net-url-btn[aria-expanded="true"]::before {
+            content: '▾ ';
+        }
+
+        .net-url-btn:hover,
+        .net-url-btn:focus-visible {
+            text-decoration: underline;
+        }
+
+        .net-detail {
+            margin-top: 6px;
+            padding: 8px 10px;
+            border-radius: 6px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            font-family: var(--font-main);
+            font-size: 12px;
+            line-height: 1.45;
+        }
+
+        .net-detail[hidden] {
+            display: none;
+        }
+
+        .net-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .net-note {
+            margin: 6px 0 0;
+            color: var(--text-main);
+            overflow-wrap: anywhere;
+        }
+
+        .net-note:empty {
+            display: none;
+        }
+
+        .net-why {
+            margin-top: 8px;
+        }
+
+        .net-why:empty {
+            display: none;
+        }
+
+        .net-why p {
+            margin: 0 0 4px;
+        }
+
+        .net-why ol,
+        .net-why ul {
+            margin: 4px 0 0;
+            padding-left: 20px;
+        }
+
+        .net-why li {
+            margin: 2px 0;
+            overflow-wrap: anywhere;
+        }
+
+        .net-why .net-cond {
+            font-weight: 600;
+        }
+
+        .net-why .net-rule-meta {
+            color: var(--text-muted);
+        }
+
+        /* Hidden until panel.js first renders rows, as #requestTable is. */
+        #allTable:not(:has(#allItems > *)) {
+            display: none;
+        }
+
+        .net-check:focus-visible,
+        .net-url-btn:focus-visible,
+        .preserve-label input:focus-visible {
+            outline: 2px solid var(--accent-bright);
+            outline-offset: 2px;
+        }
+
+        /* Narrow (a docked DevTools, or 320 px): the rows stack, as the
+           intercepted list's do (PER-79), and the header row is kept for
+           assistive tech only. */
+        @container (max-width: 526px) {
+            .net-row {
+                grid-template-columns: 20px auto auto 1fr auto auto;
+                grid-template-areas:
+                    "select method status type size time"
+                    "url url url url url url";
+            }
+
+            .net-select { grid-area: select; }
+            .net-row .request-method { grid-area: method; }
+            .net-row .request-status { grid-area: status; }
+            .net-type { grid-area: type; }
+            .net-size { grid-area: size; }
+            .net-time { grid-area: time; }
+            .net-url { grid-area: url; }
+
+            .net-row-header {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
+            }
+        }
+
         /* ── Light-theme overrides for hardcoded tints ────────────────── */
         /* #526274: 4.8:1 on a hovered row's chip (#5b6b7f was 4.39). */
         body.theme-light .request-method { background: rgba(15, 23, 42, 0.08); color: #526274; }
@@ -960,12 +1258,23 @@
                 border: 1px solid CanvasText;
             }
 
-            .request-item {
+            .request-item,
+            .net-row {
                 border-bottom-color: CanvasText;
             }
 
             .pause-btn::before {
                 background: CanvasText;
+            }
+
+            /* P6-2 */
+            .net-detail,
+            .bulk-status {
+                border: 1px solid CanvasText;
+            }
+
+            .view-tab[aria-selected="true"] {
+                border-bottom-color: Highlight;
             }
         }
     </style>
@@ -1024,7 +1333,13 @@
             </div>
         </section>
 
-        <section class="requests-section" aria-labelledby="logHeading">
+        <!-- P6-2: the interception log, and every request DevTools saw. -->
+        <div class="view-tabs" role="tablist" aria-label="Request views">
+            <button type="button" class="view-tab" role="tab" id="tabIntercepted" aria-selected="true" aria-controls="interceptedView">Intercepted</button>
+            <button type="button" class="view-tab" role="tab" id="tabAllRequests" aria-selected="false" aria-controls="allRequestsView" tabindex="-1">All requests <span id="allRequestsCount"></span></button>
+        </div>
+
+        <section class="requests-section" id="interceptedView" role="tabpanel" aria-labelledby="logHeading">
             <div class="section-header">
                 <h2 id="logHeading">Intercepted Requests</h2>
                 <div class="section-header-actions">
@@ -1086,9 +1401,50 @@
                 </div>
             </div>
         </section>
+
+        <!-- P6-2 / P6-3: every finished request DevTools reports for the
+             inspected tab (chrome.devtools.network), not only those a rule
+             handled. The table's header row is built by panel.js when the
+             view is first shown. -->
+        <section class="requests-section" id="allRequestsView" role="tabpanel" aria-labelledby="allHeading" hidden>
+            <div class="section-header">
+                <h2 id="allHeading">All requests</h2>
+                <div class="section-header-actions">
+                    <button type="button" class="pause-btn" id="allPauseBtn" aria-pressed="false">Pause</button>
+                    <button type="button" class="export-btn" id="mockSelectedBtn" disabled>Mock selected (0)</button>
+                    <button type="button" class="clear-btn" id="allClearBtn">Clear</button>
+                </div>
+            </div>
+
+            <div class="filter-bar">
+                <input type="text" class="filter-input" id="allFilterText" placeholder="Filter by URL, method, status or type…" aria-label="Filter all requests by URL, method, status or type">
+                <label class="preserve-label"><input type="checkbox" id="selectAllShown"> Select all shown</label>
+                <label class="preserve-label"><input type="checkbox" id="preserveLog"> Preserve log</label>
+            </div>
+
+            <!-- A bulk mock's outcome stays here until the next one; tabindex="-1"
+                 so focus can land on it when "Switch group on" goes away. -->
+            <div class="bulk-status" id="bulkStatus" hidden>
+                <p id="bulkStatusText" tabindex="-1"></p>
+                <button type="button" class="export-btn" id="switchGroupOnBtn" hidden>Switch group on</button>
+            </div>
+
+            <div class="requests-list" id="allRequestsList" tabindex="-1">
+                <div class="empty-state" id="allEmptyState">
+                    <div class="empty-title">No requests yet</div>
+                    <div class="empty-description">Reload the page or use it: every request it finishes appears here.</div>
+                </div>
+                <div id="allTable" role="table" aria-labelledby="allHeading">
+                    <div id="allItems" role="rowgroup"></div>
+                </div>
+            </div>
+        </section>
     </main>
 
     <script src="../src/common.js"></script>
+    <!-- P6-2: redaction as captures use it, and the interceptor's MIME helpers -->
+    <script src="../src/redact.js"></script>
+    <script src="../src/patch.js"></script>
     <script src="har.js"></script>
     <script src="panel-helpers.js"></script>
     <script src="panel.js"></script>
