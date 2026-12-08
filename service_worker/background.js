@@ -83,6 +83,14 @@ const DRAFTS_MAX = 20;
 const EXPLAIN_URL_MAX = 4096;
 const EXPLAIN_BODY_MAX = 1024 * 1024;
 const EXPLAIN_HOST = 'https://example.test';
+// P6-3: explainRequest takes those, plus bounds on the request's headers and
+// on how many rules it answers with.
+const EXPLAIN_HEADERS_MAX = 100;
+const EXPLAIN_HEADER_NAME_MAX = 256;
+const EXPLAIN_HEADER_VALUE_MAX = 8192;
+const EXPLAIN_METHOD_MAX = 16;
+const NEAR_MISS_DEFAULT = 3;
+const NEAR_MISS_MAX = 10;
 
 // SEC2-7: size caps for what a page-side relay can make the background keep.
 // CAPTURE_MAX_BODY matches the interceptor's own limit (injected.js).
@@ -783,6 +791,11 @@ class SpliceTapBackground {
 
                 case 'explainMatch':
                     return this._explainMatch(request);
+
+                // P6-3: every rule in force against one real request (DevTools'
+                // "Why not matched?"); extension pages only (PER-6).
+                case 'explainRequest':
+                    return this._explainRequest(request);
 
                 case 'saveEditorDraft':
                 case 'getEditorDraft':
@@ -1600,6 +1613,139 @@ class SpliceTapBackground {
             network,
             effective: this._isEffective(rule),
             group: group ? { id: group.id, name: group.name, enabled: group.enabled } : null
+        };
+    }
+
+    /**
+     * P6-3: "Why not matched?" for a real request (the DevTools panel's All
+     * requests view). Every rule in force is tried against the request, each
+     * as Try a URL tries one (explainRule), in one call.
+     *
+     * In:  { url, method?, headers?, body?, pageUrl?, resourceType?, limit? }
+     *      — url absolute; bounded as explainMatch's (B2-F10), plus at most
+     *      EXPLAIN_HEADERS_MAX headers of bounded size and a limit of 1 to
+     *      NEAR_MISS_MAX rules (default NEAR_MISS_DEFAULT).
+     * Out: { success, url, considered, matching, closest }, each rule as
+     *      { ruleId, ruleName, type, network, passed, total, failed, checks }.
+     *
+     * matching: rules every condition holds for, in stored order — in the
+     * page's first-match the first of the page family is the one that would
+     * answer. closest: the rest, ranked by how many conditions pass, then by
+     * rule order. Two things a condition check cannot settle count as the
+     * condition that failed, so such a rule is a near miss, not a match: a
+     * network-layer rule (Chrome applies it and does not say so), and a call
+     * filter (whether this call was one it counts is the page's to know).
+     */
+    _explainRequest(request) {
+        const url = request.url;
+        if (typeof url !== 'string' || !url.trim() || url.length > EXPLAIN_URL_MAX) {
+            return { success: false, error: `The URL must be text of 1 to ${EXPLAIN_URL_MAX} characters` };
+        }
+        let absolute;
+        try {
+            absolute = new URL(url.trim()).href;
+        } catch (error) {
+            return { success: false, error: 'The URL must be a full URL, with its scheme' };
+        }
+        if (request.method !== undefined && (typeof request.method !== 'string' || request.method.length > EXPLAIN_METHOD_MAX)) {
+            return { success: false, error: `The method must be text of at most ${EXPLAIN_METHOD_MAX} characters` };
+        }
+        const headers = request.headers === undefined ? {} : request.headers;
+        if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+            return { success: false, error: 'The headers must be an object of names and values' };
+        }
+        const names = Object.keys(headers);
+        if (names.length > EXPLAIN_HEADERS_MAX) {
+            return { success: false, error: `At most ${EXPLAIN_HEADERS_MAX} headers can be tried` };
+        }
+        for (const name of names) {
+            const value = headers[name];
+            if (name.length > EXPLAIN_HEADER_NAME_MAX || typeof value !== 'string' || value.length > EXPLAIN_HEADER_VALUE_MAX) {
+                return {
+                    success: false,
+                    error: `Each header must be a name of at most ${EXPLAIN_HEADER_NAME_MAX} characters with a text value of at most ${EXPLAIN_HEADER_VALUE_MAX}`
+                };
+            }
+        }
+        const body = request.body === null ? undefined : request.body;
+        if (body !== undefined && typeof body !== 'string') {
+            return { success: false, error: 'The request body must be text' };
+        }
+        if (body !== undefined && body.length > EXPLAIN_BODY_MAX) {
+            return { success: false, error: 'The request body is too large to try' };
+        }
+        const types = (RuleSchema && RuleSchema.RESOURCE_TYPES) || [];
+        if (request.resourceType !== undefined && !types.includes(request.resourceType)) {
+            return { success: false, error: 'Unknown resource type' };
+        }
+        const limit = request.limit === undefined ? NEAR_MISS_DEFAULT : request.limit;
+        if (!Number.isInteger(limit) || limit < 1 || limit > NEAR_MISS_MAX) {
+            return { success: false, error: `The limit must be a whole number from 1 to ${NEAR_MISS_MAX}` };
+        }
+
+        const resourceType = request.resourceType || 'fetch-xhr';
+        const pageUrl = typeof request.pageUrl === 'string' ? request.pageUrl.slice(0, EXPLAIN_URL_MAX) : '';
+        const method = typeof request.method === 'string' && request.method.trim()
+            ? request.method.trim().toUpperCase() : 'GET';
+        const req = {
+            method,
+            headers: { ...headers },
+            bodyText: body,
+            // The page making the request: the one named, else the request's
+            // own host (a same-origin call), as explainMatch takes it.
+            pageHost: hostOf(pageUrl) || hostOf(absolute),
+            resourceType
+        };
+        // Only the absolute URL is known; the matcher also tries its path, as
+        // a page that calls the API by a relative URL would spell it.
+        const forms = { absolute };
+
+        const matching = [];
+        const misses = [];
+        let considered = 0;
+        (this.rules || []).forEach((rule, index) => {
+            // B3-GROUPS: only a rule in force can handle a request.
+            if (!rule || typeof rule !== 'object' || !this._isEffective(rule)) return;
+            const family = familyFor(rule, resourceType);
+            if (!family) return;
+            let result;
+            try {
+                result = explainRule(rule, req, forms);
+            } catch (error) {
+                return; // a malformed stored rule matches nothing
+            }
+            considered++;
+            const checks = Array.isArray(result.checks) ? result.checks.slice() : [];
+            if (checks.every((c) => c.ok)) {
+                const callFilter = rule.match && rule.match.callFilter;
+                if (family === 'network') {
+                    checks.push({ condition: 'network', ok: false, detail: networkRuleNote(rule) });
+                } else if (callFilter && typeof callFilter === 'object') {
+                    checks.push({ condition: 'callFilter', ok: false, detail: callFilterNote(callFilter) });
+                }
+            }
+            const failed = checks.filter((c) => !c.ok).map((c) => ({ condition: c.condition, detail: c.detail }));
+            const summary = {
+                ruleId: rule.id,
+                ruleName: rule.name,
+                type: rule.type || 'mock',
+                network: family === 'network',
+                passed: checks.length - failed.length,
+                total: checks.length,
+                failed,
+                checks,
+                order: index
+            };
+            (failed.length === 0 ? matching : misses).push(summary);
+        });
+        misses.sort((a, b) => (b.passed - a.passed) || (a.order - b.order));
+        const strip = ({ order: _order, ...rest }) => rest;
+        return {
+            success: true,
+            url: absolute,
+            considered,
+            matching: matching.slice(0, NEAR_MISS_MAX).map(strip),
+            closest: misses.slice(0, limit).map(strip)
         };
     }
 
@@ -2468,6 +2614,39 @@ function synthesizeUrl(pattern, family) {
         if (hit) return forms;
     }
     return first;
+}
+
+/**
+ * P6-3: why a network-layer rule whose conditions all hold is still a near
+ * miss: Chrome applies it, and does not report which rules it applied.
+ */
+function networkRuleNote(rule) {
+    const what = rule.type === 'headers' ? 'its headers'
+        : rule.type === 'queryparams' ? 'its URL'
+            : 'whether it was blocked or redirected';
+    return 'Network-layer rule: applied by Chrome, which does not say which rules it applied. Its conditions hold, so ' +
+        'check this request\'s Network entry for ' + what + '; to see these rules in the log, switch on "Show header, ' +
+        'query-param and all-request rules in the log" in Settings.';
+}
+
+/** P6-3: why a rule with a call filter (PER-66) may not have applied to this call. */
+function callFilterNote(filter) {
+    const n = Number.isInteger(filter.n) ? filter.n : 1;
+    const firstN = n === 1 ? 'the first matching call' : `the first ${n} matching calls`;
+    if (filter.mode === 'after') {
+        return `Its other conditions hold, but it skips ${firstN} on each page load, so this call may have been one of those.`;
+    }
+    if (filter.mode === 'every') {
+        return `Its other conditions hold, but it applies only to every ${n === 1 ? '' : ordinal(n) + ' '}matching call, ` +
+            'so this call may have fallen between them.';
+    }
+    return `Its other conditions hold, but it applies only to ${firstN} on each page load, so this call may have come after them.`;
+}
+
+function ordinal(n) {
+    const mod100 = n % 100;
+    const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return n + suffix;
 }
 
 /** B2-F10: the rule's own header conditions, as a request that meets them. */
