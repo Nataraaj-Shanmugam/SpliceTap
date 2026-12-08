@@ -312,6 +312,22 @@ debugging a problem that isn't real.
 ### DevTools Panel
 Open Chrome DevTools and select the **SpliceTap** panel. Because mocked/blocked/delayed/redirected requests never reach the real network stack (and so can't appear in the normal Network tab), the panel instead shows SpliceTap's own interception log: it polls the background service worker every 3 seconds and renders each applied rule (method, URL, rule name, type, status, relative time), newest first. Delays and redirects show the status the page finally received (and where a redirect went); chaos failures and skipped patches appear too, with a note saying why. Header, query-param and all-request rules are applied by Chrome's network layer, which does not report which rule fired; switch on **Show header, query-param and all-request rules in the log** in Settings and SpliceTap matches those requests itself (marked "Seen on the network") and counts their hits. Each row's rule name opens that rule in the editor, **Disable rule** switches it off, and **View response** shows the captured response when Capture recorded one. A "Clear" button empties the log, and **Export HAR** downloads the whole log as a HAR 1.2 file, with response bodies from Capture where one matches.
 
+The panel has two views, **Intercepted** (the log above) and **All requests**. Arrow keys, Home and End move between them.
+
+**All requests** lists every request DevTools saw finish in the inspected tab: what it had already recorded when the panel opened, then each new one, newest first. It comes from DevTools' own network API, so it needs no extra permission. Requests a rule mocked or blocked never reach the network, so they appear only under Intercepted. Columns are method, status, type, URL (redacted as in the log), size and time. The filter matches any of method, status, type and URL. The list keeps the latest 500 requests and empties when the page navigates, unless **Preserve log** is ticked. **Pause** holds new requests until you resume, and **Clear** empties the list.
+
+Open a row (its URL is a button) for what you can make from it:
+- **Mock** copies the status, the `Content-Type` and the response body (base64 bodies are decoded when the type is text).
+- **Patch** starts a patch-mode mock with an empty patch. It is offered only when the body is a JSON object.
+- **Block** makes a block rule for this method, URL and resource type.
+- **Delay** makes a 1-second delay rule.
+
+Mock, Patch and Delay are offered for fetch, XHR and EventSource requests only, and Mock and Patch only when there is a status to serve and the body is text. The rule matches the method and the URL's path as `*<path>*` (a token-like path segment becomes `*`), plus the GraphQL operation name when the request names one. It is saved switched off and opened in the editor over the inspected page (or on the options page when that page has no SpliceTap, such as a `chrome://` page), as a capture is, and **Save** there switches it on. No request or response header other than `Content-Type` is copied, so `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` never reach a rule.
+
+Tick rows (Shift-click ticks a range, and **Select all shown** ticks every row the filter shows), then choose **Mock selected (N)**. This creates one mock per method and URL, from the latest response, in a new group named "DevTools mocks <date and time>". The group is created **switched off**, so the mocks do nothing until you choose **Switch group on** (or switch the group on in the popup). The group and its mocks are added in one write, after the rules you already have. No existing rule is written back, so a rule changed elsewhere at the same moment keeps that change. The status line says how many repeats were merged and how many rows were skipped, and why (a body that is not text, not a fetch or XHR call, no status a mock can serve, a body over 1 MiB, or a body DevTools did not hand over). More specific paths come first in the group, so a mock for `/api/items` does not answer `/api/items/7` in place of its own.
+
+**Why not matched?** on any row shows which rule handled the request, if the log has one. Otherwise it shows the three closest rules that are switched on, each with the conditions it fails: URL, method, header, GraphQL, payload, page domain, resource type or call filter. Rules are ranked by how many conditions hold, then by rule order. A header, query-param or all-request rule whose conditions all hold is listed as "Network-layer rule", since Chrome applies those and does not say which ones it applied. A rule that matches every condition now but was not logged for the request is named as such. It may have been off, or different, when the request was made. Each rule name opens that rule in the editor. The request's headers (Chrome's real request headers, including those the browser adds) and a request body of up to 64 KiB are compared.
+
 ## Technical Details
 
 ### Architecture
@@ -352,6 +368,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - **Interception log**: The DevTools log holds only request metadata (URL, method, rule name/type, status) for the last 200 intercepted requests, in session storage that clears when the browser closes — never bodies
 - **Capture**: The one feature that stores response bodies, only while you switch it on, in the same session storage (see [PRIVACY.md](PRIVACY.md))
 - **HAR export**: writes the log to a file you download; it includes captured response bodies, which are not redacted (URLs are)
+- **All requests (DevTools)**: the list lives only in the open panel and is gone when DevTools closes. A rule made from a row copies the response body and `Content-Type`, never a credential header, and its URL pattern is redacted
 - **Code responses**: off by default; when on (and Chrome's Allow User Scripts is on), your code runs as a user script on the page you are testing — it can reach that page's DOM, but the page cannot read your code
 - **CSP Compliant**: No inline scripts in extension pages; DevTools panel logic lives in `devtools/panel.js`
 
@@ -392,6 +409,8 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - A mocked cross-origin `no-cors` fetch is readable, where a real one would be opaque.
 - URL redaction matches parameter names that *contain* words such as `key` or `code`, so harmless names like `keyword` are redacted too.
 - On pages whose CSP restricts Trusted Types policy names, a mocked `responseType: 'document'` holds the response as plain text and the page records one policy violation.
+- **DevTools All requests** shows only what DevTools recorded. It holds the latest 500 requests. A request made before DevTools was opened on the tab is not listed. Mocked and blocked requests are not listed either (see Intercepted). A response body DevTools does not keep (a large download, a request from before a navigation) cannot be mocked from its row.
+- **Why not matched?** compares the request's headers as Chrome sent them, which include headers the browser adds (`User-Agent`, `Accept-Language`, …) that the page's own code did not set, so a header condition can hold here and fail in the page. A request body over 64 KiB is not compared, so GraphQL and payload conditions read as unmet. "Handled by" comes from the interception log: a rule that is not logged (a header or query-param rule while logging of network-layer rules is off) never shows as handling a request.
 
 ## Data Management
 
@@ -520,8 +539,8 @@ SpliceTap/
 ├── devtools/
 │   ├── devtools.html / devtools.js  # Panel registration
 │   ├── panel.html             # DevTools panel markup
-│   ├── panel.js               # Interception-log polling + rendering
-│   ├── panel-helpers.js       # Pure helpers for the panel (UMD, unit-tested)
+│   ├── panel.js               # Interception-log polling + rendering; All requests view
+│   ├── panel-helpers.js       # Pure helpers for the panel: rule drafts from DevTools requests, bulk plans (UMD, unit-tested)
 │   └── har.js                 # HAR 1.2 export of the log and captures (UMD)
 ├── scripts/
 │   ├── validate-manifest.js   # Manifest + shipped-file validation

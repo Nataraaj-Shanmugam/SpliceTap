@@ -3,11 +3,17 @@
  * Creates the DevTools panel with proper error handling.
  *
  * Note: this file intentionally does NOT listen for
- * chrome.devtools.network.onRequestFinished. Mocked/blocked/delayed/redirected
- * requests never touch the real network stack, so that API can never see
- * them. The interception log is populated out-of-band by
+ * chrome.devtools.network.onRequestFinished, and the interception log does
+ * not come from it. Mocked/blocked/delayed/redirected requests never touch
+ * the real network stack, so that API can never see them. The interception
+ * log is populated out-of-band by
  * content/injected.js -> content/content.js -> service_worker/background.js
  * and polled by devtools/panel.js instead.
+ *
+ * The panel's separate "All requests" view (P6-2) does use
+ * chrome.devtools.network (getHAR and onRequestFinished), from the panel
+ * page itself: it lists what did reach the network, so that a request can be
+ * turned into a rule. Nothing here needs to relay it.
  *
  * Panel visibility (P-12 / performance): panel.js polls the background
  * service worker on a timer, which resets the SW's idle timer and keeps it

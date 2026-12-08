@@ -83,6 +83,18 @@ const DRAFTS_MAX = 20;
 const EXPLAIN_URL_MAX = 4096;
 const EXPLAIN_BODY_MAX = 1024 * 1024;
 const EXPLAIN_HOST = 'https://example.test';
+// P6-3: explainRequest takes those, plus bounds on the request's headers and
+// on how many rules it answers with.
+const EXPLAIN_HEADERS_MAX = 100;
+const EXPLAIN_HEADER_NAME_MAX = 256;
+const EXPLAIN_HEADER_VALUE_MAX = 8192;
+const EXPLAIN_METHOD_MAX = 16;
+const NEAR_MISS_DEFAULT = 3;
+const NEAR_MISS_MAX = 10;
+
+// P6-2: addRules appends at most this many new rules per call (the DevTools
+// panel's All requests list holds 500, so one bulk mock always fits).
+const ADD_RULES_MAX = 500;
 
 // SEC2-7: size caps for what a page-side relay can make the background keep.
 // CAPTURE_MAX_BODY matches the interceptor's own limit (injected.js).
@@ -684,6 +696,11 @@ class SpliceTapBackground {
                     };
                 }
 
+                // P6-2: append new rules (and, optionally, a new group for
+                // them) in one storage write; extension pages only (PER-6).
+                case 'addRules':
+                    return this._addRules(request);
+
                 case 'toggleRule':
                     if (!request.ruleId) {
                         throw new Error('Rule ID is required');
@@ -783,6 +800,11 @@ class SpliceTapBackground {
 
                 case 'explainMatch':
                     return this._explainMatch(request);
+
+                // P6-3: every rule in force against one real request (DevTools'
+                // "Why not matched?"); extension pages only (PER-6).
+                case 'explainRequest':
+                    return this._explainRequest(request);
 
                 case 'saveEditorDraft':
                 case 'getEditorDraft':
@@ -1174,6 +1196,105 @@ class SpliceTapBackground {
             rules.push(rule);
         }
         return { rules, rejected };
+    }
+
+    /**
+     * P6-2: the addRules message. Appends `rules` after the stored ones, and
+     * creates `group` (when given) for them, in ONE storage mutation on the
+     * chain setRules uses, so it never writes back a stored rule: a rule
+     * edited or switched elsewhere while the caller was busy keeps that
+     * change. (DevTools' bulk mock used to read the list and write it all
+     * back with setRules, undoing any change made in between.)
+     *
+     * Every rule is new: an id it brings is dropped and a fresh one minted,
+     * so it can never replace a stored rule. Each is then checked as
+     * setRules checks a new rule (_prepareBulkRules: validation, a network
+     * rule id); refused ones are reported, the rest added. That needs no
+     * stored state, so it runs before the write, and a call where nothing
+     * passes writes nothing (no empty group). The group is checked as
+     * setRules checks groups (_prepareGroups) and always gets a fresh id;
+     * when given, every added rule is put in it.
+     *
+     * Returns { success, added, rejected, groupId, rules, dnrWarning }:
+     * `added` counts the rules added, `rules` are those rules as stored.
+     */
+    async _addRules(request) {
+        const incoming = request.rules;
+        if (!Array.isArray(incoming) || incoming.length === 0) {
+            return { success: false, error: 'At least one rule is required' };
+        }
+        if (incoming.length > ADD_RULES_MAX) {
+            return { success: false, error: `At most ${ADD_RULES_MAX} rules can be added at once` };
+        }
+        let group = null;
+        if (request.group !== undefined && request.group !== null) {
+            const raw = request.group;
+            if (typeof raw !== 'object' || Array.isArray(raw)) {
+                return { success: false, error: 'Group must be an object with a name' };
+            }
+            // A fresh id, always: "create the group", never update one.
+            const plan = this._prepareGroups([{ name: raw.name, enabled: raw.enabled }]);
+            if (plan.rejected.length) return { success: false, error: plan.rejected[0].errors.join('; ') };
+            group = plan.groups[0];
+        }
+
+        const fresh = incoming.map((raw) => {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+            const rule = { ...raw };
+            delete rule.id;
+            if (group) rule.groupId = group.id;
+            return rule;
+        });
+        const prepared = await this._prepareBulkRules(fresh, []);
+        const rejected = prepared.rejected.map(({ keptStored: _kept, ...entry }) => entry);
+        if (prepared.rules.length === 0) {
+            return {
+                success: false,
+                error: 'No rule was added: ' + (rejected[0] ? rejected[0].errors.join('; ') : 'none was valid'),
+                added: 0,
+                rejected,
+                groupId: null
+            };
+        }
+
+        let added = prepared.rules;
+        const result = await this.storage.replaceRules(async (stored) => {
+            // A network rule id must be unique across the whole list (Chrome
+            // refuses the batch otherwise). New ones come from the counter,
+            // which is ahead of every id it issued; one a stored rule holds
+            // all the same (a list older than the counter) is re-issued here,
+            // against the list as it is. Stored rules keep theirs.
+            const taken = new Set(stored.filter((rule) => rule && isDnrRule(rule) && rule.dnrRuleId)
+                .map((rule) => rule.dnrRuleId));
+            const appended = [];
+            for (const rule of prepared.rules) {
+                let next = rule;
+                if (isDnrRule(rule) && taken.has(rule.dnrRuleId)) {
+                    let id = await this.allocateDnrIdSerialized();
+                    while (taken.has(id)) id = await this.allocateDnrIdSerialized();
+                    next = { ...rule, dnrRuleId: id };
+                }
+                if (isDnrRule(next)) taken.add(next.dnrRuleId);
+                appended.push(next);
+            }
+            added = appended;
+            return stored.concat(appended);
+        }, group ? (storedGroups) => storedGroups.concat([group]) : undefined);
+        if (!result || !result.success) {
+            return { success: false, error: (result && result.error) || 'Failed to save rules', added: 0, rejected, groupId: null };
+        }
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        const ids = new Set(added.map((rule) => rule.id));
+        return {
+            success: true,
+            added: added.length,
+            rejected,
+            groupId: group ? group.id : null,
+            rules: this.rules.filter((rule) => ids.has(rule.id)),
+            groups: this.groups,
+            dnrWarning
+        };
     }
 
     /**
@@ -1600,6 +1721,139 @@ class SpliceTapBackground {
             network,
             effective: this._isEffective(rule),
             group: group ? { id: group.id, name: group.name, enabled: group.enabled } : null
+        };
+    }
+
+    /**
+     * P6-3: "Why not matched?" for a real request (the DevTools panel's All
+     * requests view). Every rule in force is tried against the request, each
+     * as Try a URL tries one (explainRule), in one call.
+     *
+     * In:  { url, method?, headers?, body?, pageUrl?, resourceType?, limit? }
+     *      — url absolute; bounded as explainMatch's (B2-F10), plus at most
+     *      EXPLAIN_HEADERS_MAX headers of bounded size and a limit of 1 to
+     *      NEAR_MISS_MAX rules (default NEAR_MISS_DEFAULT).
+     * Out: { success, url, considered, matching, closest }, each rule as
+     *      { ruleId, ruleName, type, network, passed, total, failed, checks }.
+     *
+     * matching: rules every condition holds for, in stored order — in the
+     * page's first-match the first of the page family is the one that would
+     * answer. closest: the rest, ranked by how many conditions pass, then by
+     * rule order. Two things a condition check cannot settle count as the
+     * condition that failed, so such a rule is a near miss, not a match: a
+     * network-layer rule (Chrome applies it and does not say so), and a call
+     * filter (whether this call was one it counts is the page's to know).
+     */
+    _explainRequest(request) {
+        const url = request.url;
+        if (typeof url !== 'string' || !url.trim() || url.length > EXPLAIN_URL_MAX) {
+            return { success: false, error: `The URL must be text of 1 to ${EXPLAIN_URL_MAX} characters` };
+        }
+        let absolute;
+        try {
+            absolute = new URL(url.trim()).href;
+        } catch (error) {
+            return { success: false, error: 'The URL must be a full URL, with its scheme' };
+        }
+        if (request.method !== undefined && (typeof request.method !== 'string' || request.method.length > EXPLAIN_METHOD_MAX)) {
+            return { success: false, error: `The method must be text of at most ${EXPLAIN_METHOD_MAX} characters` };
+        }
+        const headers = request.headers === undefined ? {} : request.headers;
+        if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+            return { success: false, error: 'The headers must be an object of names and values' };
+        }
+        const names = Object.keys(headers);
+        if (names.length > EXPLAIN_HEADERS_MAX) {
+            return { success: false, error: `At most ${EXPLAIN_HEADERS_MAX} headers can be tried` };
+        }
+        for (const name of names) {
+            const value = headers[name];
+            if (name.length > EXPLAIN_HEADER_NAME_MAX || typeof value !== 'string' || value.length > EXPLAIN_HEADER_VALUE_MAX) {
+                return {
+                    success: false,
+                    error: `Each header must be a name of at most ${EXPLAIN_HEADER_NAME_MAX} characters with a text value of at most ${EXPLAIN_HEADER_VALUE_MAX}`
+                };
+            }
+        }
+        const body = request.body === null ? undefined : request.body;
+        if (body !== undefined && typeof body !== 'string') {
+            return { success: false, error: 'The request body must be text' };
+        }
+        if (body !== undefined && body.length > EXPLAIN_BODY_MAX) {
+            return { success: false, error: 'The request body is too large to try' };
+        }
+        const types = (RuleSchema && RuleSchema.RESOURCE_TYPES) || [];
+        if (request.resourceType !== undefined && !types.includes(request.resourceType)) {
+            return { success: false, error: 'Unknown resource type' };
+        }
+        const limit = request.limit === undefined ? NEAR_MISS_DEFAULT : request.limit;
+        if (!Number.isInteger(limit) || limit < 1 || limit > NEAR_MISS_MAX) {
+            return { success: false, error: `The limit must be a whole number from 1 to ${NEAR_MISS_MAX}` };
+        }
+
+        const resourceType = request.resourceType || 'fetch-xhr';
+        const pageUrl = typeof request.pageUrl === 'string' ? request.pageUrl.slice(0, EXPLAIN_URL_MAX) : '';
+        const method = typeof request.method === 'string' && request.method.trim()
+            ? request.method.trim().toUpperCase() : 'GET';
+        const req = {
+            method,
+            headers: { ...headers },
+            bodyText: body,
+            // The page making the request: the one named, else the request's
+            // own host (a same-origin call), as explainMatch takes it.
+            pageHost: hostOf(pageUrl) || hostOf(absolute),
+            resourceType
+        };
+        // Only the absolute URL is known; the matcher also tries its path, as
+        // a page that calls the API by a relative URL would spell it.
+        const forms = { absolute };
+
+        const matching = [];
+        const misses = [];
+        let considered = 0;
+        (this.rules || []).forEach((rule, index) => {
+            // B3-GROUPS: only a rule in force can handle a request.
+            if (!rule || typeof rule !== 'object' || !this._isEffective(rule)) return;
+            const family = familyFor(rule, resourceType);
+            if (!family) return;
+            let result;
+            try {
+                result = explainRule(rule, req, forms);
+            } catch (error) {
+                return; // a malformed stored rule matches nothing
+            }
+            considered++;
+            const checks = Array.isArray(result.checks) ? result.checks.slice() : [];
+            if (checks.every((c) => c.ok)) {
+                const callFilter = rule.match && rule.match.callFilter;
+                if (family === 'network') {
+                    checks.push({ condition: 'network', ok: false, detail: networkRuleNote(rule) });
+                } else if (callFilter && typeof callFilter === 'object') {
+                    checks.push({ condition: 'callFilter', ok: false, detail: callFilterNote(callFilter) });
+                }
+            }
+            const failed = checks.filter((c) => !c.ok).map((c) => ({ condition: c.condition, detail: c.detail }));
+            const summary = {
+                ruleId: rule.id,
+                ruleName: rule.name,
+                type: rule.type || 'mock',
+                network: family === 'network',
+                passed: checks.length - failed.length,
+                total: checks.length,
+                failed,
+                checks,
+                order: index
+            };
+            (failed.length === 0 ? matching : misses).push(summary);
+        });
+        misses.sort((a, b) => (b.passed - a.passed) || (a.order - b.order));
+        const strip = ({ order: _order, ...rest }) => rest;
+        return {
+            success: true,
+            url: absolute,
+            considered,
+            matching: matching.slice(0, NEAR_MISS_MAX).map(strip),
+            closest: misses.slice(0, limit).map(strip)
         };
     }
 
@@ -2468,6 +2722,39 @@ function synthesizeUrl(pattern, family) {
         if (hit) return forms;
     }
     return first;
+}
+
+/**
+ * P6-3: why a network-layer rule whose conditions all hold is still a near
+ * miss: Chrome applies it, and does not report which rules it applied.
+ */
+function networkRuleNote(rule) {
+    const what = rule.type === 'headers' ? 'its headers'
+        : rule.type === 'queryparams' ? 'its URL'
+            : 'whether it was blocked or redirected';
+    return 'Network-layer rule: applied by Chrome, which does not say which rules it applied. Its conditions hold, so ' +
+        'check this request\'s Network entry for ' + what + '; to see these rules in the log, switch on "Show header, ' +
+        'query-param and all-request rules in the log" in Settings.';
+}
+
+/** P6-3: why a rule with a call filter (PER-66) may not have applied to this call. */
+function callFilterNote(filter) {
+    const n = Number.isInteger(filter.n) ? filter.n : 1;
+    const firstN = n === 1 ? 'the first matching call' : `the first ${n} matching calls`;
+    if (filter.mode === 'after') {
+        return `Its other conditions hold, but it skips ${firstN} on each page load, so this call may have been one of those.`;
+    }
+    if (filter.mode === 'every') {
+        return `Its other conditions hold, but it applies only to every ${n === 1 ? '' : ordinal(n) + ' '}matching call, ` +
+            'so this call may have fallen between them.';
+    }
+    return `Its other conditions hold, but it applies only to ${firstN} on each page load, so this call may have come after them.`;
+}
+
+function ordinal(n) {
+    const mod100 = n % 100;
+    const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return n + suffix;
 }
 
 /** B2-F10: the rule's own header conditions, as a request that meets them. */

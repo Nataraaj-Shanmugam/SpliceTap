@@ -23,6 +23,32 @@ All notable changes to SpliceTap are recorded here. The format follows
   Absent or `'request'`
   works as before; any other value, or the field outside a code response, is
   refused by validation.
+- DevTools **All requests** view (P6-2): every request the inspected tab
+  finished, from `chrome.devtools.network` (no new permission), seeded from
+  what DevTools already holds. Columns are method, status, type, URL
+  (redacted), size and time, with a filter, Pause, Clear and "Preserve log".
+  It keeps the latest 500 and empties on navigation. A row's **Mock**, **Patch** (JSON
+  objects), **Block** and **Delay** save a rule switched off and open it in
+  the editor over the page, pre-filled, as a capture does: Save switches it
+  on. Only status, `Content-Type` and body are copied, never `Authorization`,
+  `Proxy-Authorization`, `Cookie` or `Set-Cookie`. Base64 bodies are decoded
+  when they are text. **Mock selected (N)** makes one mock per method and URL
+  in a new group, "DevTools mocks <date time>", created switched off, with
+  **Switch group on**, and says which rows it skipped and why. The group and
+  its mocks are added by a new background message, `addRules` (extension
+  pages only, at most 500 rules a call). It appends new rules, and
+  optionally a new group, in one storage write, checking each rule as
+  `setRules` checks a new one. It never writes back a stored rule, so a
+  change made elsewhere at the same moment is kept.
+- **Why not matched?** (P6-3) on any All requests row: the rule that handled
+  the request, from the interception log, or else the three closest rules
+  that are switched on, ranked by how many conditions hold and then by rule order, each with the
+  conditions it fails (URL, method, header, GraphQL, payload, page domain,
+  resource type, call filter; header and query rules read "applied by
+  Chrome"). It runs through a new background message, `explainRequest`, for
+  extension pages only, with inputs bounded as `explainMatch`'s are (a URL up
+  to 4096 characters, 100 headers, a body up to 1 MiB). The panel sends a
+  request body only when it is at most 64 KiB.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never
