@@ -173,12 +173,19 @@
         if (pattern.length >= 2 && pattern.startsWith('/') && pattern.endsWith('/')) {
             return { regexFilter: pattern.slice(1, -1) };
         }
+        if (!pattern.includes('*')) return containsCondition(pattern);
+        return wildcardCondition(pattern);
+    }
 
+    // A substring of the URL. urlFilter's own syntax characters (|, ^ and,
+    // P6-5, a literal * under the Contains operator) need a regexFilter.
+    function containsCondition(text) {
+        return /[|^*]/.test(text) ? { regexFilter: escapeRegex(text) } : { urlFilter: text };
+    }
+
+    // A wildcard pattern: `*` is any text, the rest must match the whole URL.
+    function wildcardCondition(pattern) {
         const special = /[|^]/.test(pattern);
-        if (!pattern.includes('*')) {
-            return special ? { regexFilter: escapeRegex(pattern) } : { urlFilter: pattern };
-        }
-
         const openLeft = pattern.startsWith('*');
         const openRight = pattern.endsWith('*');
         const fromPath = !openLeft && pattern.startsWith('/');
@@ -195,9 +202,127 @@
         return { regexFilter: start + body + (openRight ? '' : '$') };
     }
 
+    // --- P6-5: URL key, operator and case ------------------------------------
+    //
+    // Chrome matches urlFilter and regexFilter against the whole URL, so a
+    // condition on the host or the path alone is a regexFilter anchored
+    // around that part. The pieces below are the URL's grammar as Chrome
+    // writes it (scheme://[user@]host[:port]/path?query#fragment); the host
+    // and path patterns themselves are in the matcher's spelling
+    // (canonicalLiteral: punycode, percent-encoded), as in the page.
+    const URL_KEYS = ['url', 'host', 'path'];
+    const URL_OPERATORS = ['auto', 'equals', 'contains', 'wildcard', 'regex'];
+    const HOST_START = '^[^:/?#]+://(?:[^/?#@]*@)?';
+    const HOST_END = '(?::[0-9]*)?(?:[/?#]|$)';
+    const HOST_CHARS = '[^/?#:@]*';
+    const PATH_START = '^[^:/?#]+://[^/?#]*';
+    const PATH_END = '(?:[?#]|$)';
+    const PATH_CHARS = '[^?#]*';
+    // A host requestDomains can hold: a lowercase DNS name (not an IP).
+    const DOMAIN_NAME_RE = /^(?=.*[a-z])[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+
+    const upperEscapes = (text) => text.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase());
+
+    function canonicalLiteral(text, key) {
+        return matcher && typeof matcher.canonicalLiteral === 'function' ? matcher.canonicalLiteral(text, key) : text;
+    }
+
+    // The operator a pattern is compared with ('auto' read from its syntax,
+    // as the matcher reads it) and the text that operator compares.
+    function resolveOperator(pattern, operator) {
+        if (operator !== 'auto') return { operator, text: pattern };
+        if (isRegexPattern(pattern)) return { operator: 'regex', text: pattern.slice(1, -1) };
+        return { operator: pattern.includes('*') ? 'wildcard' : 'contains', text: pattern };
+    }
+
+    function urlLiteralCondition(text, operator) {
+        if (operator === 'contains') return containsCondition(text);
+        if (operator === 'wildcard' && text.includes('*')) return wildcardCondition(text);
+        // Equals (a wildcard without * is the same). In the page a pattern
+        // starting with / also equals the URL as a page writes it, relative:
+        // here that is anchored at the path, as wildcardCondition does.
+        if (text.startsWith('//')) return { regexFilter: '^[^:/?#]+:' + escapeRegex(text) + '$' };
+        if (text.startsWith('/')) return { regexFilter: PATH_START + escapeRegex(text) + '$' };
+        return /[|^*]/.test(text) ? { regexFilter: '^' + escapeRegex(text) + '$' } : { urlFilter: '|' + text + '|' };
+    }
+
+    function hostLiteralCondition(text, operator) {
+        if (operator === 'contains') {
+            return { regexFilter: HOST_START + HOST_CHARS + escapeRegex(text) + HOST_CHARS + HOST_END };
+        }
+        if (operator === 'wildcard' && text.includes('*')) {
+            return { regexFilter: HOST_START + text.split('*').map(escapeRegex).join(HOST_CHARS) + HOST_END };
+        }
+        // Equals is that host exactly, never a subdomain: the anchored
+        // regexFilter decides. requestDomains (which takes subdomains too)
+        // only narrows which requests Chrome tries the regex on.
+        const fields = { regexFilter: HOST_START + escapeRegex(text) + HOST_END };
+        if (DOMAIN_NAME_RE.test(text)) fields.requestDomains = [text];
+        return fields;
+    }
+
+    function pathLiteralCondition(text, operator) {
+        if (operator === 'contains') return { regexFilter: PATH_START + PATH_CHARS + escapeRegex(text) };
+        if (operator === 'wildcard' && text.includes('*')) {
+            return { regexFilter: PATH_START + text.split('*').map(escapeRegex).join(PATH_CHARS) + PATH_END };
+        }
+        return { regexFilter: PATH_START + escapeRegex(text) + PATH_END };
+    }
+
+    /**
+     * P6-5: the URL fields of a DNR condition for a match block: its
+     * pattern under its `urlKey`, `urlOperator` and `caseSensitive`
+     * (absent: the URL, 'auto', case-insensitive, compiled exactly as
+     * before). null when Chrome cannot express it — a regular expression on
+     * the host or the path alone, since Chrome runs a regexFilter on the
+     * whole URL; the schema refuses those rules with the reason.
+     */
+    function urlConditionFields(match) {
+        const pattern = match.url;
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        const caseSensitive = match.caseSensitive === true;
+        if (key === 'url' && operator === 'auto' && !caseSensitive) {
+            // Match the interceptor's case-insensitive URL matching so the same
+            // pattern behaves the same whether it lands on the DNR layer or the
+            // fetch/XHR layer.
+            return Object.assign(urlCondition(canonicalPattern(pattern)), { isUrlFilterCaseSensitive: false });
+        }
+        if (!URL_KEYS.includes(key) || !URL_OPERATORS.includes(operator)) return null;
+        const resolved = resolveOperator(pattern, operator);
+        let fields;
+        if (resolved.operator === 'regex') {
+            if (key !== 'url' || resolved.text === '') return null;
+            fields = { regexFilter: resolved.text };
+        } else {
+            let text = canonicalLiteral(resolved.text, key);
+            if (caseSensitive) text = upperEscapes(text);
+            fields = key === 'host' ? hostLiteralCondition(text, resolved.operator)
+                : key === 'path' ? pathLiteralCondition(text, resolved.operator)
+                    : urlLiteralCondition(text, resolved.operator);
+        }
+        fields.isUrlFilterCaseSensitive = caseSensitive;
+        return fields;
+    }
+
+    /**
+     * P6-5: the regex body a redirect destination's $1-$9 take their groups
+     * from: a /regex/ URL pattern, or a pattern under the Regex operator, on
+     * the whole URL. null otherwise.
+     */
+    function urlRegexBody(match) {
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        if (key !== 'url' || typeof match.url !== 'string') return null;
+        const resolved = resolveOperator(match.url, operator);
+        return resolved.operator === 'regex' && resolved.text !== '' ? resolved.text : null;
+    }
+
     /**
      * Build a DNR `condition` object from a rule's match block.
-     * - url -> urlFilter or regexFilter, see urlCondition (PER-21)
+     * - url -> urlFilter or regexFilter, see urlCondition (PER-21); P6-5:
+     *   with urlKey/urlOperator/caseSensitive, see urlConditionFields. null
+     *   when the URL condition cannot be expressed
      * - method other than '*' -> requestMethods: [lowercase method]
      * - resourceTypes scoped to xmlhttprequest/fetch traffic ('other' covers
      *   fetch() in Chrome's classification) so a headers/queryparams rule
@@ -216,11 +341,11 @@
         if (domains) condition.initiatorDomains = domains;
 
         if (pattern) {
-            Object.assign(condition, urlCondition(canonicalPattern(pattern)));
-            // Match the interceptor's case-insensitive URL matching so the same
-            // pattern behaves the same whether it lands on the DNR layer or the
-            // fetch/XHR layer.
-            condition.isUrlFilterCaseSensitive = false;
+            // P6-5: by the rule's URL key, operator and case; null when
+            // Chrome cannot express them (no DNR rule rather than a wider one).
+            const fields = urlConditionFields(match);
+            if (!fields) return null;
+            Object.assign(condition, fields);
         }
 
         const method = ((match && match.method) || '*').toUpperCase();
@@ -281,15 +406,21 @@
         if (hasHeaders || (match.graphql && match.graphql.operationName)) return null;
 
         const condition = buildCondition(match, resourceTypes);
+        if (!condition) return null;
         if (rule.type === 'block') return { condition, action: { type: 'block' } };
+
+        // P6-7: Replace String.
+        if (rule.redirect && rule.redirect.mode === 'replace') return buildReplaceRule(rule, condition);
 
         const destination = rule.redirect && rule.redirect.destination;
         // A root-relative destination has no meaning for an arbitrary
         // resource; the schema requires a full URL for these rules.
         if (typeof destination !== 'string' || !/^https?:\/\/[^/?#\\]/i.test(destination)) return null;
 
-        if (isRegexPattern(match.url) && /\$[1-9]/.test(destination)) {
-            const body = match.url.slice(1, -1);
+        // P6-5: a /regex/ pattern, or one under the Regex operator.
+        const regexBody = urlRegexBody(match);
+        if (regexBody !== null && /\$[1-9]/.test(destination)) {
+            const body = regexBody;
             // regexSubstitution replaces only the matched part of the URL;
             // the interceptor replaces the whole URL (PER-9). Matching the
             // whole URL around the pattern gives the same result. A
@@ -301,6 +432,84 @@
             };
         }
         return { condition, action: { type: 'redirect', redirect: { url: destination } } };
+    }
+
+    // P6-7: a URL condition that every URL meets ('*', '**'…), the one a
+    // Replace rule for all requests can have (see buildReplaceRule).
+    function matchesEveryUrl(match) {
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        return key === 'url' && (operator === 'auto' || operator === 'wildcard')
+            && typeof match.url === 'string' && /^\*+$/.test(match.url);
+    }
+
+    // The most capture groups a regex `from` may have: regexSubstitution
+    // has \1-\9, and the rule uses three of them around `from`.
+    const REPLACE_GROUPS_MAX = 6;
+
+    /**
+     * P6-7: a Replace rule `to` as an RE2 rewrite string, between the
+     * captures the rule puts around `from` (see buildReplaceRule): $& is
+     * the whole of `from` (\2), $n is the regex's group n (\n+2), a
+     * reference past its last group and any other $ stay literal, as in the
+     * page; a literal backslash is doubled for RE2.
+     */
+    function replaceSubstitution(to, groups) {
+        let out = '';
+        for (let i = 0; i < to.length; i++) {
+            const c = to[i];
+            const next = to[i + 1];
+            if (c === '\\') {
+                out += '\\\\';
+            } else if (c === '$' && next === '&' && groups >= 0) {
+                out += '\\2';
+                i++;
+            } else if (c === '$' && next >= '1' && next <= '9' && Number(next) <= groups) {
+                out += '\\' + (Number(next) + 2);
+                i++;
+            } else {
+                out += c;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * P6-7: a Replace rule for all requests as a DNR redirect. The
+     * regexFilter matches the whole URL as `^(.*?)(FROM)(.*)$`: the lazy
+     * prefix makes FROM its first occurrence, and the substitution
+     * `\1` + TO + `\N` rebuilds the URL around it. A plain `from` is
+     * escaped (and spelled as the matcher spells URLs); a regex `from` keeps
+     * its own groups, renumbered past the two captures in front of it, so it
+     * may have at most REPLACE_GROUPS_MAX. The rule's URL condition must
+     * meet every URL — one regexFilter cannot also hold another URL
+     * condition — and the schema refuses the rest with the reason. A URL
+     * without FROM does not match, so the rule does not apply (in the page,
+     * likewise). Case follows the rule's caseSensitive.
+     */
+    function buildReplaceRule(rule, condition) {
+        const match = rule.match || {};
+        const replace = rule.redirect.replace;
+        if (!matchesEveryUrl(match) || !replace || typeof replace.from !== 'string' || replace.from === ''
+            || typeof replace.to !== 'string') {
+            return null;
+        }
+        let from;
+        let groups;
+        if (replace.regex === true) {
+            groups = captureGroupCount(replace.from);
+            if (!Number.isFinite(groups) || groups > REPLACE_GROUPS_MAX) return null;
+            from = replace.from;
+        } else {
+            groups = 0;
+            const text = matcher && typeof matcher.canonicalUrlText === 'function' ? matcher.canonicalUrlText(replace.from) : replace.from;
+            from = escapeRegex(text);
+        }
+        delete condition.urlFilter;
+        condition.regexFilter = '^(.*?)(' + from + ')(.*)$';
+        condition.isUrlFilterCaseSensitive = match.caseSensitive === true;
+        const substitution = '\\1' + replaceSubstitution(replace.to, replace.regex === true ? groups : -1) + '\\' + (groups + 3);
+        return { condition, action: { type: 'redirect', redirect: { regexSubstitution: substitution } } };
     }
 
     function mapHeaderOp(op) {
@@ -410,6 +619,7 @@
         }
 
         const condition = buildCondition(match, resourceTypes);
+        if (!condition) return null; // P6-5: a URL condition Chrome cannot express
         const action = rule.type === 'headers' ? buildHeadersAction(rule) : buildQueryParamsAction(rule);
 
         return {
@@ -727,7 +937,8 @@
     const api = {
         ruleToDnr, syncDnrRules, dnrRuleEqual, validateHeadersMod, FORBIDDEN_HEADER_NAMES, deepEqual,
         isDnrRule, isNetworkRule, isRuleEffective, groupStates, ALL_RESOURCE_TYPES, API_RESOURCE_TYPES,
-        RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains
+        RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains,
+        urlConditionFields, matchesEveryUrl, REPLACE_GROUPS_MAX // P6-5 / P6-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {

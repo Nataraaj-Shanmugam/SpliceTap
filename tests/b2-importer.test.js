@@ -61,9 +61,10 @@ const skipOf = (record, options) => {
     return out.skipped[0].reason;
 };
 const cancel = (source, extra) => rec('Cancel', pair(source), extra);
-const patternOf = (source) => one(cancel(source)).rule.match.url;
 const urlWarnings = (source) => one(cancel(source)).warnings;
-const hits = (pattern, url) => M.matchUrl(url, pattern);
+// P6-5: a rule's whole match (pattern, key, operator, case), or a bare pattern.
+const hits = (pattern, url) => (pattern !== null && typeof pattern === 'object' ? M.matchUrlCondition(url, pattern) : M.matchUrl(url, pattern));
+const matchOf = (source) => one(cancel(source)).rule.match;
 
 describe('detect', () => {
     test('a Requestly export (array of records) is detected', () => {
@@ -120,20 +121,20 @@ describe('a realistic export', () => {
         const byName = Object.fromEntries(out.rules.map((r) => [r.name, bare(r)]));
         expect(byName['Redirect API to staging']).toEqual({
             name: 'Redirect API to staging', type: 'redirect', enabled: true, appliesTo: 'all',
-            match: { url: '*https://api.example.com/v1*', method: '*' },
+            match: { url: 'https://api.example.com/v1', urlOperator: 'contains', caseSensitive: true, method: '*' },
             redirect: { destination: 'https://staging.example.com/v1' }
         });
         expect(byName['Block analytics']).toEqual({
             name: 'Block analytics', type: 'block', enabled: true, appliesTo: 'all',
-            match: { url: '*analytics.example.com*', method: '*' }
+            match: { url: 'analytics.example.com', urlOperator: 'contains', caseSensitive: true, method: '*' }
         });
         expect(byName['Slow search']).toEqual({
             name: 'Slow search', type: 'delay', enabled: true,
-            match: { url: 'https://api.example.com/search*', method: '*' }, delayMs: 1500
+            match: { url: 'https://api.example.com/search*', urlOperator: 'wildcard', caseSensitive: true, method: '*' }, delayMs: 1500
         });
         expect(byName['Debug headers']).toEqual({
             name: 'Debug headers', type: 'headers', enabled: true,
-            match: { url: '*https://api.example.com/*', method: '*', resourceTypes: ['fetch-xhr'] },
+            match: { url: 'https://api.example.com/', urlOperator: 'contains', caseSensitive: true, method: '*', resourceTypes: ['fetch-xhr'] },
             headersMod: {
                 request: [{ op: 'set', name: 'X-Debug', value: '1' }, { op: 'remove', name: 'X-Trace' }],
                 response: [{ op: 'set', name: 'X-Env', value: 'staging' }]
@@ -141,22 +142,22 @@ describe('a realistic export', () => {
         });
         expect(byName['Debug on, tracking off']).toEqual({
             name: 'Debug on, tracking off', type: 'queryparams', enabled: true,
-            match: { url: '*https://api.example.com/*', method: '*', resourceTypes: ['fetch-xhr'] },
+            match: { url: 'https://api.example.com/', urlOperator: 'contains', caseSensitive: true, method: '*', resourceTypes: ['fetch-xhr'] },
             queryParams: { add: [{ key: 'debug', value: '1' }], remove: ['utm_source'] }
         });
         expect(byName['Mock the user']).toEqual({
             name: 'Mock the user', type: 'mock', enabled: true,
-            match: { url: '/^https:\\/\\/api\\.example\\.com\\/user$/', method: 'GET' },
+            match: { url: 'https://api.example.com/user', urlOperator: 'equals', caseSensitive: true, method: 'GET' },
             response: { mode: 'static', statusCode: 201, statusText: 'Created', headers: {}, delay: 0, body: '{"id":7,"name":"Ada"}' }
         });
         expect(byName['Patch request body']).toEqual({
             name: 'Patch request body', type: 'requestBody', enabled: true,
-            match: { url: '*https://api.example.com/orders*', method: 'POST' },
+            match: { url: 'https://api.example.com/orders', urlOperator: 'contains', caseSensitive: true, method: 'POST' },
             requestBody: { mode: 'static', body: '{"debug":true}' }
         });
         expect(byName['Pretend to be an iPhone']).toEqual({
             name: 'Pretend to be an iPhone', type: 'headers', enabled: true,
-            match: { url: '*https://api.example.com/*', method: '*' },
+            match: { url: 'https://api.example.com/', urlOperator: 'contains', caseSensitive: true, method: '*' },
             headersMod: { request: [{ op: 'set', name: 'User-Agent', value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' }] }
         });
         expect(byName['Block ads (off)'].enabled).toBe(false);
@@ -184,7 +185,7 @@ describe('rule types', () => {
         const { rule, warnings } = one(rec('Redirect', pair(src('Url', 'Equals', 'https://a.test/x'), { destination: 'https://b.test/y', destinationType: 'url' })));
         expect(bare(rule)).toEqual({
             name: 'Redirect test', type: 'redirect', enabled: true, appliesTo: 'all',
-            match: { url: '/^https:\\/\\/a\\.test\\/x$/', method: '*' }, redirect: { destination: 'https://b.test/y' }
+            match: { url: 'https://a.test/x', urlOperator: 'equals', caseSensitive: true, method: '*' }, redirect: { destination: 'https://b.test/y' }
         });
         expect(warnings).toEqual([]);
         expect(S.validateRule(rule).valid).toBe(true);
@@ -198,15 +199,15 @@ describe('rule types', () => {
     });
     test('Redirect: $1 in the destination needs a regex pattern, and keeps its capture groups', () => {
         const wild = one(rec('Redirect', pair(src('Url', 'Wildcard_Matches', 'https://old.test/*/items/*'), { destination: 'https://new.test/$2/$1' }))).rule;
-        expect(wild.match.url).toBe('/^https://old\\.test/(.*)/items/(.*)$/');
-        expect(hits(wild.match.url, 'https://old.test/a/items/9')).toBe(true);
+        expect(wild.match).toMatchObject({ url: '^https://old\\.test/(.*)/items/(.*)$', urlOperator: 'regex', caseSensitive: true });
+        expect(hits(wild.match, 'https://old.test/a/items/9')).toBe(true);
         expect(S.validateRule(wild).valid).toBe(true);
         const re = one(rec('Redirect', pair(src('Url', 'Matches', '/^https:\\/\\/old\\.test\\/(\\d+)$/'), { destination: 'https://new.test/$1' }))).rule;
-        expect(re.match.url).toBe('/^https:\\/\\/old\\.test\\/(\\d+)$/');
+        expect(re.match).toMatchObject({ url: '^https:\\/\\/old\\.test\\/(\\d+)$', urlOperator: 'regex' });
         expect(S.validateRule(re).valid).toBe(true);
-        // Contains cannot carry $1 as a wildcard, so it becomes an escaped regex.
+        // Contains cannot carry $1, so it becomes an escaped regex.
         const contains = one(rec('Redirect', pair(src('Url', 'Contains', '/v1/'), { destination: 'https://new.test/$1' })));
-        expect(contains.rule.match.url).toBe('/\\/v1\\//');
+        expect(contains.rule.match).toMatchObject({ url: '\\/v1\\/', urlOperator: 'regex' });
         expect(contains.warnings).toEqual(['The destination contains $1-$9 but the condition has no capture groups, so it is used as written.']);
         expect(S.validateRule(contains.rule).valid).toBe(true);
     });
@@ -229,13 +230,13 @@ describe('rule types', () => {
 
     test('Cancel -> block applying to all requests', () => {
         const { rule } = one(cancel(src('Url', 'Contains', 'tracker.test')));
-        expect(bare(rule)).toEqual({ name: 'Cancel test', type: 'block', enabled: true, appliesTo: 'all', match: { url: '*tracker.test*', method: '*' } });
+        expect(bare(rule)).toEqual({ name: 'Cancel test', type: 'block', enabled: true, appliesTo: 'all', match: { url: 'tracker.test', urlOperator: 'contains', caseSensitive: true, method: '*' } });
         expect(S.validateRule(rule).valid).toBe(true);
     });
 
     test('Delay -> delay, with the fetch/XHR warning', () => {
         const { rule, warnings } = one(rec('Delay', pair(src('Url', 'Contains', 'slow.test'), { delay: '800' })));
-        expect(bare(rule)).toEqual({ name: 'Delay test', type: 'delay', enabled: true, match: { url: '*slow.test*', method: '*' }, delayMs: 800 });
+        expect(bare(rule)).toEqual({ name: 'Delay test', type: 'delay', enabled: true, match: { url: 'slow.test', urlOperator: 'contains', caseSensitive: true, method: '*' }, delayMs: 800 });
         expect(warnings).toEqual(['SpliceTap delays fetch and XHR requests only; Requestly delays every request.']);
         expect(S.validateRule(rule).valid).toBe(true);
     });
@@ -446,7 +447,7 @@ describe('rule types', () => {
             const { rule } = one(request({ type: 'static', value: '{"a":1}' }, src('Url', 'Contains', 'a.test', [{ requestMethod: ['POST'] }])));
             expect(bare(rule)).toEqual({
                 name: 'Request test', type: 'requestBody', enabled: true,
-                match: { url: '*a.test*', method: 'POST' }, requestBody: { mode: 'static', body: '{"a":1}' }
+                match: { url: 'a.test', urlOperator: 'contains', caseSensitive: true, method: 'POST' }, requestBody: { mode: 'static', body: '{"a":1}' }
             });
             expect(S.validateRule(rule).valid).toBe(true);
         });
@@ -468,14 +469,14 @@ describe('rule types', () => {
 
     describe('Replace', () => {
         const replace = (source, from, to) => rec('Replace', pair(source, { from, to }));
-        test('a URL Contains condition that includes the text: one rule per scheme', () => {
+        // P6-7: a Replace rule (redirect.mode 'replace'), one for both schemes.
+        test('a URL Contains condition that includes the text: one Replace rule, the condition around the text', () => {
             const out = run(replace(src('Url', 'Contains', 'example.com'), 'example', 'example1'));
             expect(out.skipped).toEqual([]);
-            expect(out.rules.map((r) => [r.name, r.match.url, r.redirect.destination, r.appliesTo])).toEqual([
-                ['Replace test (http)', '/^http:\\/\\/(.*?)example(\\.com.*)/', 'http://$1example1$2', 'all'],
-                ['Replace test (https)', '/^https:\\/\\/(.*?)example(\\.com.*)/', 'https://$1example1$2', 'all']
+            expect(out.rules.map((r) => [r.name, r.match.url, r.redirect, r.appliesTo])).toEqual([
+                ['Replace test', '*', { mode: 'replace', replace: { from: '^(.*?)example(\\.com.*)$', to: '$1example1$2', regex: true } }, 'all']
             ]);
-            expect(out.warnings).toEqual([{ name: 'Replace test (http)', message: 'Imported as one rule per scheme (http and https), because a SpliceTap redirect destination has to start with a full URL.' }]);
+            expect(out.warnings).toEqual([]);
             for (const rule of out.rules) expect(S.validateRule(rule)).toEqual({ valid: true, errors: [] });
         });
         test('the pattern matches the URLs Requestly would rewrite, and the destination is the rewritten URL', () => {
@@ -483,8 +484,8 @@ describe('rule types', () => {
             expect(rules).toHaveLength(1);
             const [rule] = rules;
             const rewrite = (url) => {
-                const m = new RegExp(rule.match.url.slice(1, -1), 'i').exec(url);
-                return m && rule.redirect.destination.replace(/\$(\d)/g, (_, n) => m[Number(n)]);
+                const m = M.applyReplace(url, rule); // P6-7
+                return m && m.url;
             };
             expect(rewrite('https://api.example.com/v1/users?x=1')).toBe('https://api.example.com/v2/users?x=1');
             expect(rewrite('https://api.example.com/v1/v1/z')).toBe('https://api.example.com/v2/v1/z');
@@ -493,29 +494,30 @@ describe('rule types', () => {
         });
         test('Equals replaces within the whole URL; repeated text is replaced each time', () => {
             const { rule } = one(replace(src('Url', 'Equals', 'https://a.test/x/x'), 'x', 'y'));
-            const m = new RegExp(rule.match.url.slice(1, -1), 'i').exec('https://a.test/x/x');
-            expect(rule.redirect.destination).toBe('https://$1y$2y$3');
-            expect([m[1], m[2], m[3]]).toEqual(['a.test/', '/', '']);
-            expect(new RegExp(rule.match.url.slice(1, -1), 'i').test('https://a.test/x/x/more')).toBe(false);
+            expect(rule.redirect.replace.to).toBe('$1y$2y$3');
+            expect(M.applyReplace('https://a.test/x/x', rule)).toEqual({ url: 'https://a.test/y/y' });
+            expect(M.applyReplace('https://a.test/x/x/more', rule)).toBeNull();
         });
         test('an empty condition replaces the first occurrence in any URL', () => {
             const out = run(replace(src('Url', 'Contains', ''), 'cdn.test', 'localhost'));
-            expect(out.rules.map((r) => r.redirect.destination)).toEqual(['http://$1localhost$2', 'https://$1localhost$2']);
+            expect(out.rules.map((r) => r.redirect)).toEqual([{ mode: 'replace', replace: { from: 'cdn.test', to: 'localhost' } }]);
             expect(out.warnings.map((w) => w.message)).toContain('The URL condition is empty, so this rule applies to every request whose URL contains the replaced text.');
         });
         test('skips what cannot be expressed faithfully', () => {
-            expect(skipOf(replace(src('Url', 'Matches', '/a+/'), 'a', 'b'))).toMatch(/^SpliceTap cannot combine this Replace rule's URL condition/);
-            expect(skipOf(replace(src('Url', 'Contains', 'a.test'), 'zzz', 'b'))).toMatch(/^SpliceTap cannot combine/);
-            expect(skipOf(replace(src('host', 'Equals', 'a.test'), 'a', 'b'))).toMatch(/^SpliceTap cannot combine/);
+            // P6-7: these conditions are now kept as the rule's own, on fetch and XHR.
+            expect(one(replace(src('Url', 'Matches', '/a+/'), 'a', 'b')).rule.appliesTo).toBe('page');
+            expect(one(replace(src('Url', 'Contains', 'a.test'), 'zzz', 'b')).rule.appliesTo).toBe('page');
+            expect(one(replace(src('host', 'Equals', 'a.test'), 'a', 'b')).rule.appliesTo).toBe('page');
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), '/a/', 'b'))).toMatch(/^The text to replace is wrapped in slashes/);
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), 'a', '$1'))).toMatch(/^The replacement text contains \$ followed by a digit/);
-            expect(skipOf(replace(src('Url', 'Contains', 'https://a.test'), 'https://', 'http://'))).toBe('The replacement changes the URL scheme, which SpliceTap cannot express.');
+            // P6-7: a scheme change is a Replace like any other.
+            expect(M.applyReplace('https://a.test/x', one(replace(src('Url', 'Contains', 'https://a.test'), 'https://', 'http://')).rule)).toEqual({ url: 'http://a.test/x' });
             expect(skipOf(replace(src('Url', 'Equals', 'a.test/x'), 'x', 'y'))).toBe('An "equals" condition without a scheme can never match a full URL.');
             expect(skipOf(replace(src('Url', 'Contains', 'a.test'), '', 'y'))).toBe('The Replace rule has no text to replace.');
         });
-        test('a replacement the schema cannot take as a URL is skipped with its reason', () => {
-            const reason = skipOf(replace(src('Url', 'Contains', 'https://api.example.com'), 'example.com', 'localhost:3000'));
-            expect(reason).toMatch(/^Redirect destination must be an http\(s\) URL/);
+        test('a replacement that is not a URL by itself is fine: the result is judged per request (P6-7)', () => {
+            const { rule } = one(replace(src('Url', 'Contains', 'https://api.example.com'), 'example.com', 'localhost:3000'));
+            expect(M.applyReplace('https://api.example.com/x', rule)).toEqual({ url: 'https://api.localhost:3000/x' });
         });
     });
 
@@ -527,7 +529,7 @@ describe('rule types', () => {
     test('a rule with several pairs becomes several rules, numbered', () => {
         const record = rec('Cancel', [pair(src('Url', 'Contains', 'a.test')), pair(src('Url', 'Contains', 'b.test')), null], { name: 'Two and a half' });
         const out = run(record);
-        expect(out.rules.map((r) => [r.name, r.match.url])).toEqual([['Two and a half #1', '*a.test*'], ['Two and a half #2', '*b.test*']]);
+        expect(out.rules.map((r) => [r.name, r.match.url])).toEqual([['Two and a half #1', 'a.test'], ['Two and a half #2', 'b.test']]);
         expect(out.skipped).toEqual([{ name: 'Two and a half #3', reason: 'The pair is not an object.' }]);
     });
 });
@@ -540,7 +542,8 @@ describe('source conditions: key x operator', () => {
         ['Url', 'Wildcard_Matches', 'https://a.test/*/items', ['https://a.test/9/items'], ['https://a.test/9/items/1']],
         ['Url', 'Wildcard_Matches', 'https://a.test/x', ['https://a.test/x'], ['https://a.test/x/y', 'https://a.test/xy']],
         ['Url', 'Matches', '/^https:\\/\\/a\\.test\\/\\d+$/', ['https://a.test/12'], ['https://a.test/ab', 'https://a.test/12/3']],
-        ['host', 'Equals', 'api.example.com', ['https://api.example.com/x', 'http://api.example.com', 'https://api.example.com?x=1'], ['https://api.example.com:8443/x', 'https://xapi.example.com/', 'https://evil.test/api.example.com']],
+        // P6-5: SpliceTap's host has no port, so :8443 matches too (with a warning).
+        ['host', 'Equals', 'api.example.com', ['https://api.example.com/x', 'http://api.example.com', 'https://api.example.com?x=1', 'https://api.example.com:8443/x'], ['https://xapi.example.com/', 'https://evil.test/api.example.com']],
         ['host', 'Equals', 'localhost:3000', ['http://localhost:3000/a'], ['http://localhost:3001/a']],
         ['host', 'Contains', 'example', ['https://api.example.com/x'], ['https://a.test/example']],
         ['host', 'Matches', '/^api\\.(dev|stage)\\.test$/', ['https://api.dev.test/x', 'https://api.stage.test'], ['https://api.dev.test.evil.com/x', 'https://x.api.dev.test/']],
@@ -559,49 +562,55 @@ describe('source conditions: key x operator', () => {
         expect(out.skipped).toEqual([]);
         const [rule] = out.rules;
         expect(S.validateRule(rule)).toEqual({ valid: true, errors: [] });
-        for (const url of yes) expect([url, hits(rule.match.url, url)]).toEqual([url, true]);
-        for (const url of no) expect([url, hits(rule.match.url, url)]).toEqual([url, false]);
+        for (const url of yes) expect([url, hits(rule.match, url)]).toEqual([url, true]);
+        for (const url of no) expect([url, hits(rule.match, url)]).toEqual([url, false]);
     });
 
+    // P6-5: the key and operator are kept, not rewritten into a pattern.
     test('exact patterns', () => {
-        expect(patternOf(src('Url', 'Equals', 'https://a.test/x?y=1'))).toBe('/^https:\\/\\/a\\.test\\/x\\?y=1$/');
-        expect(patternOf(src('Url', 'Contains', '/api/'))).toBe('*/api/*');
-        expect(patternOf(src('Url', 'Contains', 'a*b'))).toBe('/a\\*b/');
-        expect(patternOf(src('Url', 'Wildcard_Matches', 'https://a.test/*'))).toBe('https://a.test/*');
-        expect(patternOf(src('Url', 'Wildcard_Matches', 'https://a.test/x'))).toBe('/^https://a\\.test/x$/');
-        expect(patternOf(src('Url', 'Matches', 'a\\.test'))).toBe('/a\\.test/');
-        expect(patternOf(src('host', 'Equals', 'api.example.com'))).toBe('/^https?:\\/\\/api\\.example\\.com(?:[\\/?#]|$)/');
-        expect(patternOf(src('host', 'Contains', 'example'))).toBe('/^https?:\\/\\/[^\\/?#]*example/');
-        expect(patternOf(src('path', 'Equals', '/api/users'))).toBe('/^https?:\\/\\/[^\\/?#]*\\/api\\/users(?:[?#]|$)/');
-        expect(patternOf(src('path', 'Contains', '/api/'))).toBe('/^https?:\\/\\/[^?#]*\\/api\\//');
+        const cs = { caseSensitive: true };
+        expect(matchOf(src('Url', 'Equals', 'https://a.test/x?y=1'))).toMatchObject({ url: 'https://a.test/x?y=1', urlOperator: 'equals', ...cs });
+        expect(matchOf(src('Url', 'Contains', '/api/'))).toMatchObject({ url: '/api/', urlOperator: 'contains', ...cs });
+        expect(matchOf(src('Url', 'Contains', 'a*b'))).toMatchObject({ url: 'a*b', urlOperator: 'contains', ...cs });
+        expect(matchOf(src('Url', 'Wildcard_Matches', 'https://a.test/*'))).toMatchObject({ url: 'https://a.test/*', urlOperator: 'wildcard', ...cs });
+        expect(matchOf(src('Url', 'Wildcard_Matches', 'https://a.test/x'))).toMatchObject({ url: 'https://a.test/x', urlOperator: 'wildcard', ...cs });
+        expect(matchOf(src('Url', 'Matches', 'a\\.test'))).toMatchObject({ url: 'a\\.test', urlOperator: 'regex', ...cs });
+        expect(matchOf(src('host', 'Equals', 'api.example.com'))).toMatchObject({ url: 'api.example.com', urlKey: 'host', urlOperator: 'equals', ...cs });
+        expect(matchOf(src('host', 'Contains', 'example'))).toMatchObject({ url: 'example', urlKey: 'host', urlOperator: 'contains', ...cs });
+        expect(matchOf(src('path', 'Equals', '/api/users'))).toMatchObject({ url: '/api/users', urlKey: 'path', urlOperator: 'equals', ...cs });
+        expect(matchOf(src('path', 'Contains', '/api/'))).toMatchObject({ url: '/api/', urlKey: 'path', urlOperator: 'contains', ...cs });
+        // A host with a port cannot be a SpliceTap host: it is matched on the whole URL.
+        expect(matchOf(src('host', 'Equals', 'localhost:3000'))).toMatchObject({ url: '/^https?:\\/\\/localhost:3000(?:[\\/?#]|$)/', ...cs });
     });
 
     test('regex special characters in Equals and Contains values are escaped', () => {
         const nasty = 'https://a.test/(x)+[y]{2}|z^$?.*\\';
-        const equals = patternOf(src('Url', 'Equals', nasty));
+        const equals = matchOf(src('Url', 'Equals', nasty));
         expect(hits(equals, nasty)).toBe(true);
         expect(hits(equals, 'https://a.test/xxyyz')).toBe(false);
-        const contains = patternOf(src('Url', 'Contains', 'a(b)+c.d?e*f'));
+        const contains = matchOf(src('Url', 'Contains', 'a(b)+c.d?e*f'));
         expect(hits(contains, 'https://z.test/a(b)+c.d?e*f/more')).toBe(true);
         expect(hits(contains, 'https://z.test/abbc_d_eeef')).toBe(false);
-        const host = patternOf(src('host', 'Equals', 'a+b.test'));
+        const host = matchOf(src('host', 'Equals', 'a+b.test'));
         expect(hits(host, 'https://a+b.test/x')).toBe(true);
         expect(hits(host, 'https://aab.test/x')).toBe(false);
-        const pathContains = patternOf(src('path', 'Contains', '/a.b'));
+        const pathContains = matchOf(src('path', 'Contains', '/a.b'));
         expect(hits(pathContains, 'https://x.test/a.b')).toBe(true);
         expect(hits(pathContains, 'https://x.test/aXb')).toBe(false);
     });
 
     test('a wildcard that would read as /regex/ becomes a regex that still means the wildcard', () => {
-        const pattern = patternOf(src('Url', 'Wildcard_Matches', '/a/*/b/'));
+        const pattern = matchOf(src('Url', 'Wildcard_Matches', '/a/*/b/'));
         expect(hits(pattern, '/a/zz/b/')).toBe(true);
         expect(hits(pattern, '/a/zz/b/c')).toBe(false);
     });
 
     test('regex flags are dropped with a warning; a bare pattern is accepted', () => {
+        // P6-5: i is kept, as matching that is not case-sensitive.
         const flagged = one(cancel(src('Url', 'Matches', '/^https:\\/\\/a\\.test\\/(\\d+)$/gi')));
-        expect(flagged.rule.match.url).toBe('/^https:\\/\\/a\\.test\\/(\\d+)$/');
-        expect(flagged.warnings).toEqual(['Regex flags "gi" were dropped: SpliceTap matches case-insensitively and has no flags.']);
+        expect(flagged.rule.match).toMatchObject({ url: '^https:\\/\\/a\\.test\\/(\\d+)$', urlOperator: 'regex' });
+        expect(flagged.rule.match).not.toHaveProperty('caseSensitive');
+        expect(flagged.warnings).toEqual(['Regex flags "g" were dropped: SpliceTap has no regex flags (the i flag is its Case sensitive option, unticked).']);
         expect(urlWarnings(src('Url', 'Matches', '/a\\.test/'))).toEqual([]);
         expect(urlWarnings(src('Url', 'Matches', 'a\\.test'))).toEqual([]);
     });
@@ -613,8 +622,8 @@ describe('source conditions: key x operator', () => {
 
     test('a wildcard written with regex characters is read as Requestly reads it, with a warning', () => {
         const { rule, warnings } = one(cancel(src('Url', 'Wildcard_Matches', 'https://a.test/(x|y)/*')));
-        expect(hits(rule.match.url, 'https://a.test/y/1')).toBe(true);
-        expect(hits(rule.match.url, 'https://a.test/(x|y)/1')).toBe(false);
+        expect(hits(rule.match, 'https://a.test/y/1')).toBe(true);
+        expect(hits(rule.match, 'https://a.test/(x|y)/1')).toBe(false);
         expect(warnings).toEqual(['The wildcard contains regex characters; Requestly evaluates them as a regular expression, and so does this import.']);
     });
 
@@ -625,9 +634,9 @@ describe('source conditions: key x operator', () => {
     });
 
     test('keys and operators are read case-insensitively; Wildcard is accepted for Wildcard_Matches', () => {
-        expect(patternOf(src('URL', 'contains', 'a.test'))).toBe('*a.test*');
-        expect(patternOf(src('Host', 'EQUALS', 'a.test'))).toBe('/^https?:\\/\\/a\\.test(?:[\\/?#]|$)/');
-        expect(patternOf(src('Url', 'Wildcard', 'a*'))).toBe('a*');
+        expect(matchOf(src('URL', 'contains', 'a.test'))).toMatchObject({ url: 'a.test', urlOperator: 'contains' });
+        expect(matchOf(src('Host', 'EQUALS', 'a.test'))).toMatchObject({ url: 'a.test', urlKey: 'host', urlOperator: 'equals' });
+        expect(matchOf(src('Url', 'Wildcard', 'a*'))).toMatchObject({ url: 'a*', urlOperator: 'wildcard' });
     });
 
     test('skips: bad regexes, unreachable paths, host values with path characters, over-long patterns', () => {
@@ -646,7 +655,7 @@ describe('source conditions: key x operator', () => {
         expect(skipOf(cancel(lookahead))).toMatch(/^The regular expression uses a lookahead/);
         expect(skipOf(rec('Headers', pair(lookahead, { modifications: { Request: [{ header: 'X-A', type: 'Add', value: '1' }] } })))).toMatch(/^The regular expression uses a lookahead/);
         // In the page the same pattern is fine.
-        expect(one(rec('Delay', pair(lookahead, { delay: '100' }))).rule.match.url).toBe('/a(?=b)/');
+        expect(one(rec('Delay', pair(lookahead, { delay: '100' }))).rule.match).toMatchObject({ url: 'a(?=b)', urlOperator: 'regex' });
     });
 });
 
@@ -852,7 +861,7 @@ describe('filters', () => {
             { response: { type: 'static', statusCode: '200', value: 'ok' } }
         )));
         expect(rule.match).toEqual({
-            url: '*a.test*', method: 'POST', pageDomains: ['app.test'], payload: { path: 'q', operator: 'contains', value: 'x' }
+            url: 'a.test', urlOperator: 'contains', caseSensitive: true, method: 'POST', pageDomains: ['app.test'], payload: { path: 'q', operator: 'contains', value: 'x' }
         });
     });
 });
@@ -991,7 +1000,7 @@ describe('names and ids', () => {
             expect(/[\uD800-\uDBFF]…/.test(r.name)).toBe(false);
         }
         const replaced = run(rec('Replace', pair(src('Url', 'Contains', 'a.test'), { from: 'a', to: 'b' }), { name: 'r'.repeat(120) }));
-        expect(replaced.rules.map((r) => r.name.length)).toEqual([100, 100]);
+        expect(replaced.rules.map((r) => r.name.length)).toEqual([100]); // P6-7: one Replace rule, no scheme suffix
     });
     test('skipped entries and warnings use the same trimmed name', () => {
         const out = run(rec('Script', pair(src('Url', 'Contains', 'a')), { name: 's'.repeat(150) }));

@@ -104,6 +104,13 @@ Rewrites the request URL to `redirect.destination` before it hits the network. W
 
 With "Also apply to scripts, images, styles and pages" ticked (`appliesTo: 'all'`), the same redirect also reaches scripts, stylesheets, images and page navigations — point a production bundle at your local build. The destination must then be a full `https://` (or `http://`) URL. Chrome's network layer performs those redirects, with the same whole-URL `$1`–`$9` substitution as the page.
 
+**Replace part of the URL** (`redirect.mode: 'replace'`, *Redirect: Replace part of the URL* in the editor) sends the request to its own URL with the **first** occurrence of `redirect.replace.from` replaced by `redirect.replace.to` — `staging.example.com` → `localhost:3000`, `/v1/` → `/v2/`. It takes no destination.
+- `from` is found case-insensitively, unless *Case sensitive* (`match.caseSensitive`) is ticked, in the URL as the browser sends it (percent-encoded; plain text such as `café` is encoded for you). `to` may be empty, to remove what `from` finds.
+- With *Regex* (`replace.regex: true`), `from` is a regular expression, written without slashes, and `to` may use `$1`–`$9` (its groups) and `$&` (the whole match); a reference to a group it does not have, and any other `$`, stay as written.
+- A URL that does not contain `from`, or that replacing leaves as it is, is not handled by the rule, so a later rule can still match it. A result that is not a valid `http(s)` URL is not used: the request goes on unchanged, and the log entry says why ("Replace skipped — the result … is not a valid http(s) URL").
+- In the page it covers fetch, XHR and `EventSource`. With "all requests" ticked, Chrome's network layer rewrites scripts, stylesheets, images and pages too, through a `regexSubstitution`: the URL pattern must then be `*` (Chrome takes one regular expression, the one that finds `from`; to limit the rule, put more of the URL into `from`, such as `^(https://cdn\.example\.com/.*?)v1` with `to` `$1v2`), and a regex `from` must be one Chrome can run (no lookarounds or backreferences, plain ASCII, at most 6 groups).
+- *Try a URL* shows the rewritten URL ("Rewritten URL: …"), or why there is none.
+
 ### `headers` — Add/remove request or response headers
 Handled by `chrome.declarativeNetRequest` (see Architecture). `headersMod.request` and `headersMod.response` are each arrays of `{ op: 'set' | 'remove', name, value }`; response headers also take `op: 'append'` (Chrome 120 cannot append request headers). By default header rules reach fetch/XHR; `match.resourceTypes` extends them to page navigations, scripts, images and other resources. Common use: a "CORS Unblock" preset that sets `Access-Control-Allow-Origin: *` on responses, or overriding `User-Agent` on requests.
 
@@ -130,23 +137,34 @@ The real response passes through unchanged, and the log says why, when its body 
 ### Validation
 - Status codes must be 200–599, because 1xx are interim responses.
 - Header names and values must not contain characters above U+00FF.
-- `/regex/flags` is refused (matching is already case-insensitive).
+- `/regex/flags` is refused (matching is already case-insensitive; tick *Case sensitive* instead).
+- `match.urlKey` is `url`, `host` or `path`; `match.urlOperator` is `auto`, `equals`, `contains`, `wildcard` or `regex`; `match.caseSensitive` is `true` or `false`. A host pattern cannot contain `/`, `?`, `#`, `@` or a port, and a path pattern cannot contain `?` or `#`: neither could ever match. On header, query-parameter and all-request rules a host or path cannot be matched with a regular expression, and a path Equals or Wildcard must start with `/` (Chrome matches full URLs).
 - A `/regex/` that spells non-ASCII text, or is anchored at the path (`^/`), is refused on header and query-parameter rules; an all-request rule saves it with a warning (see Matching).
 - `response.bodyText`, when present, must be valid JSON equal to `body` (keys in any order), beside an object or array body.
 - Bodies and patches can be nested at most 64 levels.
 - `Access-Control-Allow-Credentials: true` needs a URL pattern that names a host.
 - `appliesTo` is only for block and redirect rules. A rule that applies to all requests cannot use header or GraphQL conditions (only fetch/XHR can be checked against them), and its wildcard pattern must be plain ASCII.
 - A request-body rule cannot use method GET or HEAD.
+- `redirect.mode` is `url` (the default) or `replace`. A Replace rule has `redirect.replace` and no `destination`: `from` is 1–500 characters (a valid regular expression, without catastrophic backtracking, with `regex: true`), `to` is text of up to 2000 characters without line breaks, `regex` is `true` or `false`. For all requests, the URL pattern must be `*` and a regex `from` must suit Chrome (no lookarounds or backreferences, plain ASCII, at most 6 groups); Chrome is also asked whether it accepts the regular expression the rule compiles to.
 - A code response is 1–20,000 characters, and only on mock rules. `response.codeInput` is `'request'` or `'response'`, and only on a code response.
 - `pageDomains`: 1–20 lowercase hostnames, without scheme, path, port or wildcard. `resourceTypes`: no duplicates, and only on all-request block/redirect and header/query rules. `payload` and `callFilter`: only on rules handled in the page, not on all-request, header or query rules. `patchStatus`: 200–599, patch mode only. Header `append`: response side only.
 
 ## Matching & Precedence
 
 - **Which URL is matched**: Rules match the request's absolute URL, with the URL as the page wrote it as a fallback. A host or full-URL pattern also matches relative calls such as `fetch('/api/users')`.
-- **URL pattern semantics** (case-insensitive):
+- **URL pattern semantics** (case-insensitive unless *Case sensitive* is ticked):
   - Contains `*` → wildcard, anchored full-match (`*` alone matches everything)
   - Wrapped in `/.../` → treated as a regular expression
   - Otherwise → substring match
+- **Match URL, Host or Path, with an operator.** Beside the URL pattern, the editor's *Match* select (`match.urlKey`) chooses what the pattern is compared with, and the operator select (`match.urlOperator`) how:
+  - *URL* (`url`, the default): the whole URL, query string included.
+  - *Host* (`host`): the host name only, without the port or user info (`api.example.com` for `https://api.example.com:8443/x`); an internationalised host in punycode, however you type it.
+  - *Path* (`path`): from the first `/` after the host up to the query string, without it (`/v1/users` for `https://a.test/v1/users?page=2`); `/` for a URL with no path.
+  - *Auto* (`auto`, the default) reads the pattern's kind from its syntax, as above. *Equals*, *Contains*, *Wildcard* and *Regex* take the pattern literally: `*` is an ordinary character for Equals and Contains, a Wildcard without `*` is an exact match, and a Regex is written without slashes around it (`^/v\d+/`). Equals on the URL compares whole URLs, in the canonical form below.
+  - *Case sensitive* (`match.caseSensitive: true`) makes every operator compare case-sensitively, Auto included. The hex digits of a percent escape never count (`%c3` is `%C3`), and a host has no case.
+  - A same-site call the page writes as a relative URL (`fetch('/api/users?page=2')`) is also tried as written, for URL and Path conditions: `/api/users` Path Equals and `/api/users?page=2` URL Equals both match it.
+  - On header, query-parameter and all-request rules the condition is compiled for Chrome: Equals, Contains and Wildcard on the URL become a `urlFilter` or an anchored `regexFilter`; on the host or path, an anchored `regexFilter` that looks only at that part (Host Equals also narrows with `requestDomains`, but the regex keeps out subdomains); *Case sensitive* becomes `isUrlFilterCaseSensitive`. Chrome runs a regular expression on the whole URL only, so a Host or Path *Regex* is refused there, with the reason (use *Regex* on the URL instead).
+  - With *Regex* on the URL, host or path, a redirect destination takes `$1`–`$9` from it, as from a `/regex/` pattern.
 - **Header and query-param rules** use the same anchored wildcard semantics as other rules: `*/echo` does not match `/echo/sub` or `/echo?x=1`.
 - **Non-ASCII URLs**: patterns and URLs are compared the way the browser sends them. Non-ASCII text is percent-encoded as UTF-8, and percent escapes compare case-insensitively, so `*/wiki/São_Paulo` matches the request for `/wiki/S%C3%A3o_Paulo`. ASCII letters still match in any case, but non-ASCII letters do not (`ã` is not `Ã`). An internationalised host is converted to punycode only where the pattern shows it is a host: after a scheme (`https://münchen.de/*`, `*://münchen.de/*`) or a leading `//`; otherwise write it in punycode (`*xn--mnchen-3ya.de/*`).
 - **Regexes see the encoded URL**: write `/S%C3%A3o/`, not `/São/`. A regex that spells non-ASCII text is refused on header, query-parameter and all-request rules (Chrome refuses it), and the editor warns before saving one on any other rule.
@@ -157,7 +175,7 @@ The real response passes through unchanged, and the log says why, when its body 
   - `match.resourceTypes` — on all-request block/redirect and on header/query rules: which kinds of request (fetch/XHR, document, subdocument, script, stylesheet, image, font, media, websocket, ping, other).
   - `match.payload` — `{ path, operator: 'equals' | 'contains', value }` against the JSON request body (in-page rules only).
   - `match.callFilter` — `{ mode: 'first' | 'after' | 'every', n }`: apply only to the first n matching calls, only after the first n, or to every nth. Counted per rule per page load (reset on reload or any rule change); a call that doesn't qualify falls through to later rules — "fail once, then succeed" is a 500 mock with `first: 1`. In-page rules only.
-- **Try a URL** in the editor checks a URL against the rule you are editing, condition by condition, and warns when an earlier rule would take precedence.
+- **Try a URL** in the editor checks a URL against the rule you are editing, condition by condition, and warns when an earlier rule would take precedence. The URL check names the part and the operator (`The host "api.example.com" equals "api.example.com".`, `The path "/V1/x" does not contain "/v1/" (case-sensitive).`); DevTools' *Why not matched?* uses the same checks.
 - **What they reach**: `mock`, `delay` and request-body rules act on requests the page makes with `fetch`, `XMLHttpRequest` (and, for mock and delay, `EventSource`). `block` and `redirect` do the same, and with "Also apply to scripts, images, styles and pages" ticked (the default for new rules) Chrome's network layer also blocks or redirects scripts, stylesheets, images, fonts, media, frames and page navigations. Unticked, or on older rules, they stop at fetch/XHR. See the reach table under Known Limitations.
 - **Precedence**: For interceptor-handled types (`mock`, `block`, `delay`, `redirect`), enabled rules are evaluated in array order and the **first** rule whose URL + method + headers + GraphQL conditions all match wins — only that rule is applied.
 - `headers` / `queryparams` rules are applied independently by the browser's network layer via declarativeNetRequest and are not part of this first-match ordering.
@@ -175,6 +193,31 @@ api.example.com/users  # Matches any URL containing this substring
 # Regex patterns (wrapped in forward slashes)
 /api/users/\d+/        # Matches /api/users/123/, /api/users/456/, etc.
 /api/(users|accounts)/ # Matches /api/users/ or /api/accounts/
+```
+
+With a *Match* key and an operator (`match.urlKey`, `match.urlOperator`):
+
+```
+# Host Equals: this host only, on any port, not its subdomains
+api.example.com        # https://api.example.com/x, https://api.example.com:8443/x; not sub.api.example.com
+
+# Host Wildcard
+*.example.com          # https://api.example.com/x; not https://example.com/
+
+# Path Equals: the path exactly, whatever the query string
+/v1/users              # https://a.test/v1/users?page=2; not /v1/users/1
+
+# Path Contains
+/users/                # https://a.test/api/users/1; not https://a.test/x?next=/users/
+
+# URL Equals: the whole URL, query string included
+https://a.test/x?y=1   # only that URL
+
+# URL Contains: * is a character here
+a*b                    # https://a.test/a*b
+
+# Path Regex, with Case sensitive ticked
+^/V\d+/                # https://a.test/V2/users; not https://a.test/v2/users
 ```
 
 ## Dynamic Placeholders
@@ -400,7 +443,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 | EventSource | mock and delay yes (a mock's body is sent as server-sent events) | yes | yes |
 | navigator.sendBeacon | no | yes, with "all requests" (the call still returns `true`) | no |
 | WebSocket | no | yes, with "all requests" (the handshake fails) | no |
-| `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked | no |
+| `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked (Replace too) | no |
 | Scripts, styles, images and other files a page's **service worker** answers from its cache | no | no | no |
 
 - Mock, delay and request-body rules act on **fetch and XHR only**. Block and redirect reach scripts, styles, images and navigations only when "Also apply to scripts, images, styles and pages" is ticked (see Rule Types).
@@ -426,6 +469,8 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 - A mocked cross-origin `no-cors` fetch is readable, where a real one would be opaque.
 - URL redaction matches parameter names that *contain* words such as `key` or `code`, so harmless names like `keyword` are redacted too.
 - On pages whose CSP restricts Trusted Types policy names, a mocked `responseType: 'document'` holds the response as plain text and the page records one policy violation.
+- **Replace part of the URL, for all requests.** Chrome's network layer takes one regular expression for a Replace rule, the one that finds `from`, so a Replace rule that applies to all requests has `*` as its URL pattern and no Host or Path condition beside it (put that part of the URL into `from`); in the page, fetch and XHR keep any condition. Its regex `from` is limited to what Chrome runs: no lookarounds or backreferences, ASCII only, at most 6 groups. A Replace whose result is not an `http(s)` URL is skipped in the page, logged with the reason.
+- **Host and path conditions.** The host never includes the port, so a Host condition matches the same host on every port (write the port in a URL condition: `*://localhost:3000/*`). The path never includes the query string or fragment. On header, query-parameter and all-request rules, a Host or Path condition cannot be a regular expression, because Chrome runs a regex on the whole URL only; and Chrome is not told about the page's relative spelling, so a URL Equals or Wildcard starting with `/` is matched from the path there (as before for `/`-wildcards).
 - **DevTools All requests** shows only what DevTools recorded. It holds the latest 500 requests. A request made before DevTools was opened on the tab is not listed. Mocked and blocked requests are not listed either (see Intercepted). A response body DevTools does not keep (a large download, a request from before a navigation) cannot be mocked from its row.
 - **Why not matched?** compares the request's headers as Chrome sent them, which include headers the browser adds (`User-Agent`, `Accept-Language`, …) that the page's own code did not set, so a header condition can hold here and fail in the page. A request body over 64 KiB is not compared, so GraphQL and payload conditions read as unmet. "Handled by" comes from the interception log: a rule that is not logged (a header or query-param rule while logging of network-layer rules is off) never shows as handling a request.
 
@@ -447,6 +492,9 @@ SpliceTap's single purpose is local API request mocking and modification for dev
       "match": {
         "method": "GET",              // GET | POST | ... | * (any)
         "url": "*/api/users/*",
+        "urlKey": "url",              // optional: url (default) | host | path — what "url" is compared with
+        "urlOperator": "auto",        // optional: auto (default: from the pattern's syntax) | equals | contains | wildcard | regex
+        "caseSensitive": false,       // optional: true compares case-sensitively, for every operator
         "headers": {},                // optional; all must match (case-insensitive name, substring value)
         "graphql": { "operationName": "getUser" },  // optional; GraphQL-capable rules in the page
         "pageDomains": ["localhost"], // optional; only when the page is on one of these domains
@@ -502,7 +550,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
   "spliceTapRuleHistory": { "rule_123456789": [ { "savedAt": "2026-01-01T00:00:00Z", "rule": { /* an earlier copy of the rule */ } } ] }
 }
 ```
-`match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`. Either gains a `"scenarios": [...]` key (the stored shape) when any scenario is saved.
+`match.resourceTypes` (e.g. `["script", "image"]`) is also valid, but only on header and query-param rules and on block/redirect rules with `appliesTo: "all"`. Type-specific fields also include `delayMs` (delay), `redirect.destination` (redirect), `redirect.mode` and `redirect.replace` (redirect: `{ "mode": "replace", "replace": { "from": "staging.example.com", "to": "localhost:3000", "regex": false } }` replaces part of the request's own URL; `mode` absent or `"url"` is a destination redirect), `appliesTo` (`"page"` or `"all"`, block and redirect only), `headersMod` (headers), and `queryParams` (queryparams). `dnrRuleId` is allocated internally by the background worker for declarativeNetRequest-backed rules. `spliceTapRuleHistory` keeps up to 5 earlier versions per rule (about 500 KB in all); the history of a deleted rule is kept for 24 hours. An export with groups is `{ "version": 2, "exportedAt": …, "rules": [...], "groups": [...] }`; without groups it is `{ "exportedAt": …, "rules": [...] }`. Either gains a `"scenarios": [...]` key (the stored shape) when any scenario is saved.
 
 **How much is stored.** With `unlimitedStorage` there is no 10 MB ceiling: saves are not refused or warned about as the store grows. The popup's **Data** tab (under "On this device") and the options page (**Stored data**) show the usage meter — "Storage: 1.2 MB used" — and what it is made of: rules, rule history (`spliceTapRuleHistory` and the deleted-rule history), and the other keys (settings, groups, scenarios, stats). Past 100 MB, a sanity line rather than a limit, the service worker logs a warning to its console; nothing is refused.
 

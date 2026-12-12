@@ -1241,7 +1241,7 @@
             ruleName: rule.name,
             ruleType: rule.type || 'mock',
             status,
-            ...(outcome ? outcomeFields(outcome) : null)
+            ...(outcome ? outcomeFields(outcome, rule) : null)
         };
         emit(LOG_INTERCEPTION_EVENT, detail);
     }
@@ -1252,16 +1252,21 @@
     // Collected in a null-prototype object and spread into the entry (a
     // literal defines its properties; assigning them could run a setter a
     // page put on Object.prototype — contract B).
-    function outcomeFields(outcome) {
+    function outcomeFields(outcome, rule) {
         const fields = objectCreate(null);
         if (typeof outcome.startedAt === 'number') {
             fields.elapsedMs = Math.max(0, Math.round(Date.now() - outcome.startedAt));
         }
         if (outcome.finalStatus !== undefined) fields.finalStatus = outcome.finalStatus;
-        if (typeof outcome.redirectedTo === 'string') {
+        // P6-7: a Replace that passed the request through went nowhere new;
+        // its entry says why instead of naming a redirect target.
+        const skipped = rule && typeof rule.redirectError === 'string' ? rule.redirectError : null;
+        if (typeof outcome.redirectedTo === 'string' && skipped === null) {
             fields.redirectedTo = slice(sanitizeUrlForLog(outcome.redirectedTo), 0, MAX_REDIRECTED_TO_LENGTH);
         }
-        if (typeof outcome.note === 'string') fields.note = slice(outcome.note, 0, LOG_NOTE_MAX);
+        let note = typeof outcome.note === 'string' ? outcome.note : null;
+        if (skipped !== null) note = note === null ? skipped : skipped + ' · ' + note;
+        if (note !== null) fields.note = slice(note, 0, LOG_NOTE_MAX);
         return fields;
     }
 
@@ -1711,6 +1716,12 @@
     // then the raw one, mirroring how the rule was matched.
     const REDIRECT_REGEX_URL_MAX = 8192; // src/matcher.js's MAX_REGEX_URL_LENGTH
     function computeRedirectUrl(sourceUrl, rule, rawUrl) {
+        // P6-5 / P6-7: the relay worked the target out (a Replace, or a URL
+        // condition with a key or operator). A Replace whose result is not
+        // an http(s) URL leaves the request where it was going; the log
+        // entry says why (outcomeFields).
+        if (typeof rule.redirectTo === 'string') return rule.redirectTo;
+        if (typeof rule.redirectError === 'string') return sourceUrl;
         const destination = (rule.redirect && rule.redirect.destination) || sourceUrl; // Q-5: missing rule.redirect
         const pattern = rule.match && rule.match.url;
         if (typeof pattern === 'string' && pattern.length >= 2 && pattern[0] === '/' && pattern[pattern.length - 1] === '/') {

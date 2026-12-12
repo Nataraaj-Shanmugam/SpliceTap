@@ -101,6 +101,22 @@
     // B2-PER-66: match.callFilter limits a rule to some of its matching calls.
     const CALL_FILTER_MODES = ['first', 'after', 'every'];
 
+    // P6-5: what match.url is compared with (urlKey) and how (urlOperator).
+    // Absent means 'url' and 'auto': the pattern's kind read from its syntax,
+    // as before. With an explicit operator the pattern is taken literally.
+    const URL_KEYS = ['url', 'host', 'path'];
+    const URL_OPERATORS = ['auto', 'equals', 'contains', 'wildcard', 'regex'];
+
+    // P6-7: what a redirect does. 'url' (also when absent) sends the request
+    // to `redirect.destination`; 'replace' rewrites part of its own URL.
+    const REDIRECT_MODES = ['url', 'replace'];
+    // P6-7: a regex `from` of a Replace rule for all requests: Chrome's
+    // regexSubstitution has \1-\9, and three go around `from`
+    // (service_worker/dnr.js buildReplaceRule).
+    const REPLACE_GROUPS_MAX = 6;
+    // Lookarounds and backreferences: JavaScript has them, Chrome's RE2 does not.
+    const NOT_RE2_RE = /\(\?(?:=|!|<=|<!)|\\[1-9]|\\k</;
+
     // RFC 9110 field-name: a token. Anything else is rejected by `new
     // Headers()` in the page and by declarativeNetRequest in the browser.
     const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -231,12 +247,83 @@
     }
 
     /**
+     * P6-5: the regex body a URL condition runs, or null when it is not a
+     * regex: a /regex/ under 'auto' (the default), or the pattern itself
+     * under 'regex'.
+     */
+    function conditionRegexBody(match) {
+        if (!isPlainObject(match) || typeof match.url !== 'string' || match.url === '') return null;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        if (operator === 'regex') return match.url;
+        if (operator === 'auto' && isRegexPattern(match.url)) return match.url.slice(1, -1);
+        return null;
+    }
+
+    // RD-10: the engine's message for a regex, without its repeated prefix
+    // and the compiled source it quotes (with flags the user never typed).
+    function regexSyntaxReason(error, body, flags) {
+        const engine = String(error.message);
+        const echoed = `Invalid regular expression: /${body}/${flags}: `;
+        return engine.startsWith(echoed)
+            ? engine.slice(echoed.length)
+            : engine.replace(/^Invalid regular expression:\s*/, '').replace(/^\/.*\/[a-z]*:\s*/s, '');
+    }
+
+    /**
+     * P6-5: a pattern under an explicit URL key or operator, or with
+     * case-sensitive matching. Taken literally for its operator: a regex
+     * has no slashes around it, and '*' is text for equals and contains.
+     */
+    function validateKeyedPattern(pattern, key, operator, caseSensitive) {
+        const regex = operator === 'regex' || (operator === 'auto' && isRegexPattern(pattern));
+        if (regex) {
+            const body = operator === 'regex' ? pattern : pattern.slice(1, -1);
+            const shown = operator === 'regex' ? `"${body}"` : pattern;
+            if (body.length === 0) return { isValid: false, error: 'Regex pattern cannot be empty' };
+            const flags = caseSensitive ? '' : 'i';
+            try {
+                new RegExp(body, flags);
+            } catch (error) {
+                return { isValid: false, error: `Invalid regex ${shown}: ${regexSyntaxReason(error, body, flags)}` };
+            }
+            const matcher = getMatcher();
+            if (matcher && matcher.isCatastrophicRegex && matcher.isCatastrophicRegex(body)) {
+                return {
+                    isValid: false,
+                    error: 'This regex can backtrack catastrophically and would freeze the page. Simplify it — nested or ambiguous repetition like (a|a)+ is the usual cause.'
+                };
+            }
+            return { isValid: true, kind: 'regex' };
+        }
+        if (operator === 'auto' && pattern === '/') {
+            return { isValid: false, error: 'Pattern cannot be a lone "/"' }; // Q-10
+        }
+        if (key === 'host') {
+            if (/[/?#@\\]/.test(pattern)) {
+                return { isValid: false, error: `A host never contains "/", "?", "#" or "@", so "${shownText(pattern)}" can never match. Enter just the host name, like api.example.com, or choose Match URL.` };
+            }
+            if (!pattern.startsWith('[') && pattern.includes(':')) {
+                return { isValid: false, error: `The host is compared without its port, so "${shownText(pattern)}" can never match. Remove the ":" and what follows, or choose Match URL to include the port.` };
+            }
+        }
+        if (key === 'path' && /[?#]/.test(pattern)) {
+            return { isValid: false, error: `A path never contains "?" or "#" (the query string and fragment are not part of it), so "${shownText(pattern)}" can never match. Remove them, or choose Match URL to include the query.` };
+        }
+        const resolved = operator === 'auto' ? (pattern.includes('*') ? 'wildcard' : 'substring') : operator;
+        return { isValid: true, kind: resolved };
+    }
+
+    /**
      * Validate a URL pattern. The /regex/ form is recognised FIRST — before
      * looking for '*' — because a regex may itself contain '*'. The matcher
      * has made that distinction since Q-3; this validator did not, and waved
      * regexes containing '*' through as wildcards.
+     *
+     * P6-5: `condition` ({ key, operator, caseSensitive }, each optional)
+     * judges the pattern as the rule's urlKey, urlOperator and
+     * caseSensitive say. Without it, or with the defaults, as before.
      */
-    function validateUrlPattern(pattern) {
+    function validateUrlPattern(pattern, condition) {
         if (pattern === undefined || pattern === null || pattern === '') {
             return { isValid: false, error: 'Pattern is required' };
         }
@@ -248,6 +335,23 @@
         }
         if (pattern.length > LIMITS.URL_MAX) {
             return { isValid: false, error: `Pattern is too long (max ${LIMITS.URL_MAX} characters)` };
+        }
+
+        const key = condition && condition.key !== undefined ? condition.key : 'url';
+        const operator = condition && condition.operator !== undefined ? condition.operator : 'auto';
+        const caseSensitive = !!(condition && condition.caseSensitive === true);
+        if (key !== 'url' || operator !== 'auto' || caseSensitive) {
+            // PER-49's flag hint is for the /regex/ form, which only 'auto' reads.
+            if (operator === 'auto') {
+                const flaggedAuto = REGEX_FLAGGED_RE.exec(pattern);
+                if (flaggedAuto && REGEX_SYNTAX_RE.test(flaggedAuto[1])) {
+                    return {
+                        isValid: false,
+                        error: `Regex flags aren't supported — use the Case sensitive option instead. Remove "${flaggedAuto[2]}" after the closing slash (/${flaggedAuto[1]}/).`
+                    };
+                }
+            }
+            return validateKeyedPattern(pattern, key, operator, caseSensitive);
         }
 
         const flagged = REGEX_FLAGGED_RE.exec(pattern);
@@ -795,10 +899,26 @@
         const allRequests = (type === 'redirect' || type === 'block') && rule.appliesTo === 'all';
 
         const match = rule.match;
+        // P6-5: how match.url is compared. A field with a bad value is
+        // refused, and the pattern is then judged as the defaults read it.
+        let condition;
+        if (isPlainObject(match)) {
+            const keyOk = match.urlKey === undefined || URL_KEYS.includes(match.urlKey);
+            const operatorOk = match.urlOperator === undefined || URL_OPERATORS.includes(match.urlOperator);
+            const caseOk = match.caseSensitive === undefined || typeof match.caseSensitive === 'boolean';
+            if (!keyOk) errors.push(`URL key must be "url", "host" or "path", not ${describeValue(match.urlKey)}`);
+            if (!operatorOk) {
+                errors.push(`URL operator must be "auto", "equals", "contains", "wildcard" or "regex", not ${describeValue(match.urlOperator)}`);
+            }
+            if (!caseOk) errors.push('Case sensitive ("caseSensitive") must be true or false');
+            if (keyOk && operatorOk && caseOk) {
+                condition = { key: match.urlKey, operator: match.urlOperator, caseSensitive: match.caseSensitive };
+            }
+        }
         if (!isPlainObject(match) || !match.url) {
             errors.push('URL pattern is required');
         } else {
-            const url = validateUrlPattern(match.url);
+            const url = validateUrlPattern(match.url, condition);
             if (!url.isValid) errors.push(`Invalid URL pattern: ${url.error}`);
         }
 
@@ -930,7 +1050,19 @@
             }
         } else if (type === 'delay') {
             validateDelay(rule.delayMs, LIMITS.DELAY_MS_MIN, LIMITS.DELAY_MS_MAX, errors);
+        } else if (type === 'redirect' && isPlainObject(rule.redirect) && rule.redirect.mode !== undefined
+            && rule.redirect.mode !== 'url') {
+            // P6-7: Replace String, or an unknown mode.
+            if (rule.redirect.mode === 'replace') {
+                validateReplace(rule, match, allRequests, errors);
+            } else {
+                errors.push(`Redirect mode must be "url" (send the request to a destination) or "replace" (replace part of its URL), not ${describeValue(rule.redirect.mode)}`);
+            }
         } else if (type === 'redirect') {
+            // P6-7: replace settings belong to a Replace redirect.
+            if (isPlainObject(rule.redirect) && rule.redirect.replace !== undefined) {
+                errors.push('Replace settings (redirect.replace) only apply to a redirect in "replace" mode. Remove them, or set redirect.mode to "replace".');
+            }
             const destination = rule.redirect && rule.redirect.destination;
             const destinationError = validateRedirectDestination(destination);
             if (destinationError) errors.push(destinationError);
@@ -944,16 +1076,17 @@
             // /regex/ with capture groups. A wildcard has none, so the page
             // was sent to the literal text "$1" (or every path collapsed to
             // one URL), with no warning. Stated at save time instead.
+            // P6-5: or under the Regex operator, on the URL, host or path.
             if (typeof destination === 'string' && /\$[1-9]/.test(destination)
                 && isPlainObject(match) && typeof match.url === 'string' && match.url !== ''
-                && !isRegexPattern(match.url)) {
-                errors.push('The redirect destination uses $1-$9, which only work with a /regex/ URL pattern. Wildcards (*) don\'t capture, so the page would be sent to the literal text "$1". Use a pattern like /\\/api\\/(.*)/, or remove the $ placeholders.');
+                && conditionRegexBody(match) === null) {
+                errors.push('The redirect destination uses $1-$9, which only work with a /regex/ URL pattern (or the Regex operator). Wildcards (*) don\'t capture, so the page would be sent to the literal text "$1". Use a pattern like /\\/api\\/(.*)/, or remove the $ placeholders.');
             }
         } else if (type === 'headers') {
             if (rule.headersMod === undefined || rule.headersMod === null) {
                 errors.push('At least one request or response header operation is required');
             } else {
-                errors.push(...validateHeadersMod(rule.headersMod, isPlainObject(match) ? match.url : undefined).errors);
+                errors.push(...validateHeadersMod(rule.headersMod, isPlainObject(match) ? hostNamingPattern(match) : undefined).errors);
             }
         } else if (type === 'queryparams') {
             errors.push(...validateQueryParams(rule.queryParams || {}).errors);
@@ -1011,8 +1144,13 @@
         // warned about: it is run against that encoded form, where such text
         // never occurs.
         const warnings = [];
-        const pattern = isPlainObject(match) && typeof match.url === 'string' ? match.url : null;
-        const literalNonAscii = pattern !== null && isRegexPattern(pattern) && /[^\x00-\x7f]/.test(pattern.slice(1, -1));
+        // P6-5: the regex the condition runs, however it was given (a
+        // /regex/, or the Regex operator), in the /regex/ form.
+        const regexBody = conditionRegexBody(match);
+        const urlKey = isPlainObject(match) && match.urlKey !== undefined ? match.urlKey : 'url';
+        const pattern = regexBody !== null ? '/' + regexBody + '/'
+            : (isPlainObject(match) && typeof match.url === 'string' ? match.url : null);
+        const literalNonAscii = regexBody !== null && /[^\x00-\x7f]/.test(regexBody);
         if (literalNonAscii) {
             const advice = nonAsciiRegexAdvice(pattern);
             if (dnrBacked || allRequests) {
@@ -1030,7 +1168,7 @@
         // header or query-parameter rule would then do nothing at all, so it
         // is refused with the fix; a rule for all requests still works on the
         // page's own relative fetch/XHR calls, so it is warned about.
-        if ((dnrBacked || allRequests) && pattern !== null) {
+        if ((dnrBacked || allRequests) && pattern !== null && regexBody !== null && urlKey === 'url') {
             const matcher = getMatcher();
             if (matcher && typeof matcher.regexAnchoredAtPath === 'function' && matcher.regexAnchoredAtPath(pattern)) {
                 const fix = 'Remove the ^, or start the pattern with ^https?:\\/\\/[^\\/]+\\/ to allow any host.';
@@ -1042,6 +1180,31 @@
                         + 'so a regular expression starting with ^/ only ever matches fetch and XHR calls the page writes as a relative URL. ' + fix);
                 }
             }
+        }
+
+        // P6-5: Chrome runs a regexFilter on the whole URL, and a network
+        // rule's URL is always absolute, so two conditions cannot be
+        // expressed there. Refused, with the reason, as RB-1 refuses ^/.
+        if ((dnrBacked || allRequests) && isPlainObject(match) && typeof match.url === 'string' && match.url !== '') {
+            const what = dnrBacked ? 'header and query-parameter rules'
+                : 'rules that apply to all requests (untick "all requests" to keep it for fetch and XHR)';
+            if (regexBody !== null && (urlKey === 'host' || urlKey === 'path')) {
+                errors.push(`URL pattern: Chrome's network rules run a regular expression on the whole URL, so a regular expression on the ${urlKey} alone cannot be used for ${what}. `
+                    + `Choose Equals, Contains or Wildcard for the ${urlKey}, or match the URL with a regular expression such as `
+                    + (urlKey === 'host' ? '^https?://api\\.example\\.com/' : '^https?://[^/]+/api/') + '.');
+            }
+            const pathOperator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+            const anchoredPath = pathOperator === 'equals' || pathOperator === 'wildcard'
+                || (pathOperator === 'auto' && regexBody === null && match.url.includes('*'));
+            if (urlKey === 'path' && anchoredPath && !match.url.startsWith('/') && !match.url.startsWith('*')) {
+                errors.push(`URL pattern: Chrome matches ${what} against full URLs, whose path always starts with "/", so the path "${shownText(match.url)}" never matches. Start it with / (or *).`);
+            }
+        }
+
+        // P6-5: under the Regex operator the pattern IS the expression, so
+        // slashes around it are text to match, not delimiters.
+        if (isPlainObject(match) && match.urlOperator === 'regex' && isRegexPattern(match.url) && match.url.length > 2) {
+            warnings.push(`URL pattern: with the Regex operator the pattern is the regular expression itself, so the slashes around ${shownText(match.url)} must appear in the ${urlKey === 'url' ? 'URL' : urlKey}. Remove them, or choose Auto to read /.../ as a regex.`);
         }
 
         // RB-2: `warnings` only when there are some: they do not make a rule
@@ -1062,6 +1225,115 @@
             + 'Write that encoded form in the regex, or use a wildcard pattern (*' + ch + '*), which SpliceTap encodes for you.';
     }
 
+    /**
+     * PER-5 / P6-5: the pattern the credentialed-CORS check judges: a Host
+     * condition that equals a name or is a wildcard over one names that
+     * host, as "https://<host>/" would.
+     */
+    function hostNamingPattern(match) {
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        if (match.urlKey === 'host' && typeof match.url === 'string'
+            && (operator === 'equals' || operator === 'wildcard' || (operator === 'auto' && !isRegexPattern(match.url) && match.url.includes('*')))) {
+            return 'https://' + match.url + '/';
+        }
+        return match.url;
+    }
+
+    // P6-7: a URL condition every URL meets — the only one a Replace rule
+    // for all requests can have.
+    function matchesEveryUrl(match) {
+        const key = match.urlKey === undefined ? 'url' : match.urlKey;
+        const operator = match.urlOperator === undefined ? 'auto' : match.urlOperator;
+        return key === 'url' && (operator === 'auto' || operator === 'wildcard')
+            && typeof match.url === 'string' && /^\*+$/.test(match.url);
+    }
+
+    function captureGroups(body) {
+        try {
+            return new RegExp(body + '|').exec('').length - 1;
+        } catch (error) {
+            return 0;
+        }
+    }
+
+    /**
+     * P6-7: a Replace redirect, `redirect: { mode: 'replace', replace: {
+     * from, to, regex } }`. Every message opens "Replace from", "Replace to"
+     * or "Replace" so the editor puts it on its field; one about the URL
+     * pattern opens "URL pattern".
+     */
+    function validateReplace(rule, match, allRequests, errors) {
+        const redirect = rule.redirect;
+        if (redirect.destination !== undefined) {
+            errors.push('Replace: a redirect that replaces part of the URL has no destination. Remove "destination", or set the mode to "url".');
+        }
+        const replace = redirect.replace;
+        if (!isPlainObject(replace)) {
+            errors.push('Replace settings are required: {"from": "text to find", "to": "its replacement", "regex": false}');
+            return;
+        }
+        const regex = replace.regex === true;
+        if (replace.regex !== undefined && typeof replace.regex !== 'boolean') {
+            errors.push('Replace regex must be true or false');
+        }
+        const from = replace.from;
+        const caseSensitive = isPlainObject(match) && match.caseSensitive === true;
+        let fromOk = false;
+        if (typeof from !== 'string' || from === '') {
+            errors.push(`Replace from is required: the text (or regular expression) to replace, 1 to ${LIMITS.URL_MAX} characters`);
+        } else if (from.length > LIMITS.URL_MAX) {
+            errors.push(`Replace from is too long (max ${LIMITS.URL_MAX} characters)`);
+        } else if (regex) {
+            const flags = caseSensitive ? '' : 'i';
+            try {
+                new RegExp(from, flags);
+                fromOk = true;
+            } catch (error) {
+                errors.push(`Replace from is not a valid regular expression: ${regexSyntaxReason(error, from, flags)}`);
+            }
+            const matcher = getMatcher();
+            if (fromOk && matcher && matcher.isCatastrophicRegex && matcher.isCatastrophicRegex(from)) {
+                fromOk = false;
+                errors.push('Replace from: this regex can backtrack catastrophically and would freeze the page. Simplify it — nested or ambiguous repetition like (a|a)+ is the usual cause.');
+            }
+        } else {
+            fromOk = true;
+        }
+        if (typeof replace.to !== 'string') {
+            errors.push('Replace to must be text (it may be empty, to remove what From finds)');
+        } else if (replace.to.length > MAX_REDIRECT_LENGTH) {
+            errors.push(`Replace to is too long (max ${MAX_REDIRECT_LENGTH} characters)`);
+        } else if (/[\r\n]/.test(replace.to)) {
+            errors.push('Replace to cannot contain line breaks');
+        }
+
+        if (!allRequests || !fromOk) {
+            // In the page a regex From that spells non-ASCII text is run
+            // against the percent-encoded URL, where it never occurs (RB-2).
+            if (fromOk && regex && /[^\x00-\x7f]/.test(from)) {
+                errors.push(`Replace from: the regular expression spells non-ASCII text, but URLs are matched as the browser sends them, percent-encoded (é is %C3%A9). Write that form, or untick Regex: plain text is encoded for you.`);
+            }
+            return;
+        }
+        // For all requests the replacement is compiled for Chrome's network
+        // layer (service_worker/dnr.js buildReplaceRule).
+        if (isPlainObject(match) && typeof match.url === 'string' && match.url !== '' && !matchesEveryUrl(match)) {
+            errors.push('URL pattern: a Replace rule that applies to all requests must use * as its URL pattern. Chrome\'s network rules take one regular expression, and it is the one that finds the text to replace, so there is no room for a second URL condition. Put what identifies the URL into From (a regex From can name the host, like ^(https://cdn\\.example\\.com/.*?)v1), or untick "all requests" to keep this condition for fetch and XHR.');
+        }
+        if (regex) {
+            if (NOT_RE2_RE.test(from)) {
+                errors.push('Replace from: this regular expression uses a lookahead, lookbehind or backreference, which Chrome\'s network rules cannot run. Simplify it, or untick "all requests".');
+            }
+            const groups = captureGroups(from);
+            if (groups > REPLACE_GROUPS_MAX) {
+                errors.push(`Replace from has ${groups} capture groups; a rule that applies to all requests can have at most ${REPLACE_GROUPS_MAX}, because Chrome's network rules number groups up to 9 and three are used around From. Make the groups you do not refer to non-capturing, (?:…), or untick "all requests".`);
+            }
+            if (/[^\x00-\x7f]/.test(from)) {
+                errors.push('Replace from: the regular expression spells non-ASCII text, which Chrome\'s network rules refuse. URLs are matched percent-encoded (é is %C3%A9): write that form, or untick Regex: plain text is encoded for you.');
+            }
+        }
+    }
+
     const api = {
         validateRule,
         validateGroup,
@@ -1078,6 +1350,11 @@
         patternNamesHost,
         RULE_TYPES,
         CODE_INPUTS,
+        URL_KEYS, // P6-5
+        URL_OPERATORS,
+        REDIRECT_MODES, // P6-7
+        REPLACE_GROUPS_MAX,
+        conditionRegexBody,
         APPLIES_TO,
         RESOURCE_TYPES,
         PAYLOAD_OPERATORS,

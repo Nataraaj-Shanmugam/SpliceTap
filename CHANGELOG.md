@@ -102,6 +102,51 @@ All notable changes to SpliceTap are recorded here. The format follows
   (new message `getStorageUsage`, extension pages only). The storage layer no
   longer warns at 80% of 10 MB; it logs only past 100 MB
   (`LARGE_STORE_WARNING_BYTES`, a sanity line), and never refuses a save.
+- URL operators (P6-5): optional `match.urlKey` (`url`, `host` or `path`),
+  `match.urlOperator` (`auto`, `equals`, `contains`, `wildcard` or `regex`)
+  and `match.caseSensitive`, edited with the *Match* and operator selects and
+  the *Case sensitive* box beside the URL pattern; the placeholder and hint
+  follow the selection. The host is the host name without the port, the path
+  stops before the query string, and Equals on the URL compares whole
+  canonical URLs; URL and Path conditions also match a relative URL as the
+  page wrote it. Without the fields a rule matches exactly as before (Auto
+  reads the kind from the pattern). Header, query-parameter and all-request
+  rules compile the condition for Chrome (`urlFilter`, an anchored
+  `regexFilter`, `requestDomains` for Host Equals,
+  `isUrlFilterCaseSensitive`); a Host or Path regex, and a Path Equals or
+  Wildcard that does not start with `/`, are refused there with the reason,
+  and a host or path pattern that could never match is refused everywhere.
+  Try a URL and **Why not matched?** name the part and the operator
+  (`The host "a.test" does not equal "b.test".`), and the regex safety check
+  covers operator regexes too. The Requestly importer now maps Url, Host and
+  Path × Equals, Contains, Matches and Wildcard_Matches onto these fields,
+  case-sensitive as Requestly is (a regex with the `i` flag is not), instead
+  of rewriting them into one pattern; a host with a port, and a host or path
+  regex on a rule Chrome applies, keep the whole-URL rewrite. It also warns
+  when a page domain or page URL names a port (SpliceTap page domains match
+  every port) and when a static response has "serve without request" off
+  (SpliceTap answers without sending the request) (GAP-18).
+- Replace String (P6-7): a redirect with `redirect.mode: 'replace'` and
+  `redirect.replace: { from, to, regex }` ("Redirect: Replace part of the
+  URL" in the editor, with From, To and Regex fields) sends the request to
+  its own URL with the first `from` replaced by `to`; a regex `from` gives
+  `to` `$1`-`$9` and `$&`. Case-insensitive unless *Case sensitive* is
+  ticked. A URL it would not change is left to later rules; a result that is
+  not an http(s) URL passes through, and the log says why. In the page it
+  covers fetch, XHR and EventSource (the relay works the URL out and hands
+  the page `redirectTo`); with "all requests" Chrome rewrites scripts,
+  styles, images and pages through `regexSubstitution`, for a rule whose URL
+  pattern is `*` and whose regex `from` Chrome can run (no lookarounds or
+  backreferences, ASCII, at most 6 groups), all refused at save time with
+  the reason. Try a URL shows "Rewritten URL: …" and a "replace" check, the
+  network observer counts a Replace only where it rewrites, and a regex
+  `from` gets a ReDoS verdict like any other regex. The Requestly importer
+  converts Replace rules into these instead of per-scheme regex redirects:
+  an empty condition, or one `from` implies, becomes a plain Replace for all
+  requests; a URL "contains"/"equals" that includes `from` becomes a regex
+  `from` matching the condition; any other condition is kept, on fetch and
+  XHR, with a warning. A scheme change and `$1` in a plain `to` are no longer
+  skipped.
 
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never

@@ -253,11 +253,25 @@
 
     const regexPattern = (body, groups) => ({ pattern: '/' + body + '/', groups: groups || 0 });
 
-    // Case: SpliceTap matches URLs case-insensitively, Requestly's operators
-    // are case-sensitive. That is a documented, global difference; warning on
-    // every mixed-case id in a URL would bury the warnings that matter.
+    // P6-5: Requestly's key and operator become SpliceTap's urlKey and
+    // urlOperator, taken literally, and its matching is case-sensitive, so the
+    // rule is too (caseSensitive), except for a regex with the i flag.
+    // `fields` are the match fields the pattern goes with.
+    const CASE_SENSITIVE = { caseSensitive: true };
+    const keyed = (key, operator, pattern, groups, cased) => ({
+        pattern,
+        groups: groups || 0,
+        fields: Object.assign(key === 'url' ? {} : { urlKey: key }, { urlOperator: operator }, cased === false ? {} : CASE_SENSITIVE)
+    });
+    // A pattern that is still rewritten onto the whole URL (see conditionPattern).
+    const onUrl = (cond) => (cond.skip || cond.fields ? cond : Object.assign(cond, { fields: CASE_SENSITIVE }));
 
-    function userRegexPattern(value, kind, opts, notes) {
+    // Requestly's wildcard: the value as a regex, anchored, * as (.*), with
+    // ? . - escaped and every other regex character left active.
+    const wildcardBody = (value, star) => '^' + value.replace(/([?.-])/g, '\\$1').replace(/\*/g, star || '(.*)') + '$';
+    const starCount = (value) => (value.match(/\*/g) || []).length;
+
+    function parsedRegex(value, opts) {
         const parsed = parseRegexValue(value);
         if (!parsed) return { skip: `The regular expression "${shorten(value)}" is not written as /pattern/.` };
         try {
@@ -268,39 +282,53 @@
         if (opts.network && NOT_RE2_RE.test(parsed.body)) {
             return { skip: 'The regular expression uses a lookahead, lookbehind or backreference, which Chrome\'s network layer cannot evaluate, and this rule is applied there.' };
         }
-        if (parsed.flags) {
-            notes.push(`Regex flags "${parsed.flags}" were dropped: SpliceTap matches case-insensitively and has no flags.`);
-        }
+        return parsed;
+    }
+
+    function regexFlagNotes(flags, notes) {
+        const dropped = unique(flags.replace(/i/g, '').split('')).join('');
+        if (dropped) notes.push(`Regex flags "${dropped}" were dropped: SpliceTap has no regex flags (the i flag is its Case sensitive option, unticked).`);
+    }
+
+    // Only for what SpliceTap cannot hold as a key and operator: a host or
+    // path regex on a rule Chrome's network layer applies (Chrome runs a
+    // regex on the whole URL), and a host value with a port (SpliceTap's
+    // host has none).
+    function userRegexPattern(value, kind, opts, notes) {
+        const parsed = parsedRegex(value, opts);
+        if (parsed.skip) return parsed;
+        regexFlagNotes(parsed.flags, notes);
         let body = parsed.body;
         if (kind !== 'url') {
             body = embedComponentRegex(parsed.body, kind);
             if (!body) return { skip: `The ${kind} regular expression mixes anchors with alternatives, which cannot be moved onto the whole URL.` };
             notes.push(`The ${kind} pattern was rewritten to look only at the URL's ${kind}; check it still matches what you expect.`);
         }
-        return regexPattern(body, groupCount(parsed.body));
+        return Object.assign(regexPattern(body, groupCount(parsed.body)), parsed.flags.includes('i') ? { fields: {} } : {});
     }
 
-    function wildcardPattern(value, kind, opts, notes) {
-        const special = WILDCARD_REGEX_CHARS_RE.test(value);
-        if (special) {
-            notes.push('The wildcard contains regex characters; Requestly evaluates them as a regular expression, and so does this import.');
-        }
-        if (kind === 'url') {
-            // $1-$9 in a redirect destination only work with a /regex/ pattern.
-            const native = value.includes('*') && !special && !opts.needsRegex && !(value.startsWith('/') && value.endsWith('/'));
-            if (native) return { pattern: value, groups: 0 };
-            const body = value.replace(/([?.-])/g, '\\$1').replace(/\*/g, '(.*)');
-            return regexPattern('^' + body + '$', (value.match(/\*/g) || []).length);
-        }
-        if (kind === 'path' && !/^[/*]/.test(value)) {
-            return { skip: 'A path condition has to start with "/" (or a wildcard); Requestly would never match this one.' };
-        }
+    function wildcardPattern(value, kind) {
         const star = kind === 'host' ? '([^\\/?#]*)' : '([^?#]*)';
         const body = value.replace(/([?.-])/g, '\\$1').replace(/\*/g, star);
-        const groups = (value.match(/\*/g) || []).length;
         return regexPattern(kind === 'host'
             ? '^https?:\\/\\/' + body + '(?:[\\/?#]|$)'
-            : '^https?:\\/\\/[^\\/?#]*' + body + '(?:[?#]|$)', groups);
+            : '^https?:\\/\\/[^\\/?#]*' + body + '(?:[?#]|$)', starCount(value));
+    }
+
+    function componentPattern(key, op, value) {
+        if (key === 'host') {
+            const host = escapeRegex(value);
+            return regexPattern(op === 'equals'
+                ? '^https?:\\/\\/' + host + '(?:[\\/?#]|$)'
+                : '^https?:\\/\\/[^\\/?#]*' + host);
+        }
+        if (op === 'equals') {
+            const tail = value === '/' ? '\\/?' : escapeRegex(value);
+            return regexPattern('^https?:\\/\\/[^\\/?#]*' + tail + '(?:[?#]|$)');
+        }
+        return regexPattern(value.charAt(0) === '/'
+            ? '^https?:\\/\\/[^?#]*' + escapeRegex(value)
+            : '^https?:\\/\\/[^\\/?#]*\\/[^?#]*' + escapeRegex(value));
     }
 
     function conditionPattern(source, opts, notes) {
@@ -313,30 +341,49 @@
             notes.push('The URL condition is empty, so this rule matches every request.');
             return { pattern: '*', groups: 0 };
         }
-        if (op === 'matches') return userRegexPattern(value, key, opts, notes);
-        if (op === 'wildcard') return wildcardPattern(value, key, opts, notes);
+        if (key === 'host' && (op === 'equals' || op === 'contains') && /[/?#]/.test(value)) {
+            return { skip: 'A host condition cannot contain "/", "?" or "#".' };
+        }
+        if (key === 'path' && op === 'equals' && value.charAt(0) !== '/') {
+            return { skip: 'A path condition has to start with "/"; a URL path never equals this, so Requestly would never match it.' };
+        }
+        if (key === 'path' && op === 'wildcard' && !/^[/*]/.test(value)) {
+            return { skip: 'A path condition has to start with "/" (or a wildcard); Requestly would never match this one.' };
+        }
+        const special = op === 'wildcard' && WILDCARD_REGEX_CHARS_RE.test(value);
+        if (special) {
+            notes.push('The wildcard contains regex characters; Requestly evaluates them as a regular expression, and so does this import.');
+        }
+        // A regex is what the rule needs for $1-$9 (a redirect destination),
+        // and for a wildcard Requestly reads as one.
+        const regex = op === 'matches' || special || opts.needsRegex;
 
-        if (key === 'url') {
-            if (op === 'equals') return regexPattern('^' + escapeRegex(value) + '$');
-            if (!value.includes('*') && !opts.needsRegex) return { pattern: '*' + value + '*', groups: 0 };
-            return regexPattern(escapeRegex(value));
+        // Requestly's host includes a non-default port; SpliceTap's never
+        // does, so a host value with a port is matched on the whole URL.
+        if (key === 'host' && op !== 'matches' && value.includes(':')) {
+            notes.push('The host condition names a port, and SpliceTap compares the host without it, so this condition is matched on the whole URL instead.');
+            return onUrl(op === 'wildcard' ? wildcardPattern(value, key) : componentPattern(key, op, value));
+        }
+        // Chrome's network layer runs a regex on the whole URL only.
+        if (key !== 'url' && regex && opts.network) {
+            if (op === 'matches') return onUrl(userRegexPattern(value, key, opts, notes));
+            return onUrl(op === 'wildcard' ? wildcardPattern(value, key) : componentPattern(key, op, value));
         }
         if (key === 'host') {
-            if (/[/?#]/.test(value)) return { skip: 'A host condition cannot contain "/", "?" or "#".' };
-            const host = escapeRegex(value);
-            return regexPattern(op === 'equals'
-                ? '^https?:\\/\\/' + host + '(?:[\\/?#]|$)'
-                : '^https?:\\/\\/[^\\/?#]*' + host);
+            notes.push('SpliceTap compares the host without its port, so this condition also matches the same host on any port; Requestly\'s host includes a port other than the default.');
         }
-        // path
-        if (op === 'equals') {
-            if (value.charAt(0) !== '/') return { skip: 'A path condition has to start with "/"; a URL path never equals this, so Requestly would never match it.' };
-            const tail = value === '/' ? '\\/?' : escapeRegex(value);
-            return regexPattern('^https?:\\/\\/[^\\/?#]*' + tail + '(?:[?#]|$)');
+
+        if (op === 'matches') {
+            const parsed = parsedRegex(value, opts);
+            if (parsed.skip) return parsed;
+            regexFlagNotes(parsed.flags, notes);
+            return keyed(key, 'regex', parsed.body, groupCount(parsed.body), !parsed.flags.includes('i'));
         }
-        return regexPattern(value.charAt(0) === '/'
-            ? '^https?:\\/\\/[^?#]*' + escapeRegex(value)
-            : '^https?:\\/\\/[^\\/?#]*\\/[^?#]*' + escapeRegex(value));
+        if (op === 'wildcard') {
+            return regex ? keyed(key, 'regex', wildcardBody(value), starCount(value)) : keyed(key, 'wildcard', value);
+        }
+        if (op === 'equals') return regex ? keyed(key, 'regex', '^' + escapeRegex(value) + '$') : keyed(key, 'equals', value);
+        return regex ? keyed(key, 'regex', escapeRegex(value)) : keyed(key, 'contains', value);
     }
 
     // ------------------------------------------------------------- filters
@@ -367,14 +414,30 @@
         return HOST_RE.test(s) && s.length <= 253 ? s : null;
     }
 
+    // GAP-18: the port a page domain or page URL names, which a SpliceTap
+    // page domain cannot hold.
+    function portOfValue(value) {
+        const s = text(value).trim().replace(/^[a-z*][a-z0-9+.*-]*:\/\//i, '').split(/[/?#]/)[0].replace(/^[^@]*@/, '');
+        const m = /:(\d+)$/.exec(s);
+        return m ? m[1] : null;
+    }
+
     function collectPageDomains(f, notes) {
         const domains = [];
+        const portNote = (value, host) => {
+            const port = portOfValue(value);
+            if (port) {
+                notes.push(`The page domain "${shorten(text(value))}" names port ${port}, which SpliceTap page domains cannot hold, so this rule applies on "${host}" on every port.`);
+            }
+        };
         if (Array.isArray(f.pageDomains) && f.pageDomains.length > 0) {
             // pageDomains wins over pageUrl, as in Requestly's own migration.
             f.pageDomains.forEach((d) => {
                 const host = domainFromValue(d);
-                if (host) domains.push(host);
-                else notes.push(`Page domain "${shorten(text(d))}" was dropped: it is not a plain host name.`);
+                if (host) {
+                    domains.push(host);
+                    portNote(d, host);
+                } else notes.push(`Page domain "${shorten(text(d))}" was dropped: it is not a plain host name.`);
             });
             if (domains.length === 0) notes.push('The page-domain filter was dropped, so this rule applies on every page.');
         } else if (isObj(f.pageUrl) && text(f.pageUrl.value) !== '') {
@@ -383,6 +446,7 @@
             const host = operator === 'matches' ? null : domainFromValue(value);
             if (host) {
                 domains.push(host);
+                portNote(value, host);
                 const afterScheme = value.trim().replace(/^[a-z*][a-z0-9+.*-]*:\/\//i, '');
                 const tail = afterScheme.slice(afterScheme.split(/[/?#]/)[0].length);
                 if (tail && tail !== '/' && tail !== '/*') {
@@ -503,11 +567,13 @@
         }
         let url;
         let groups = 0;
+        let fields = {};
         if (spec.url !== null) {
             const cond = conditionPattern(source, { network: scope !== 'page', needsRegex: !!spec.needsRegex }, notes);
             if (cond.skip) return cond;
             url = cond.pattern;
             groups = cond.groups;
+            fields = cond.fields || {};
         }
         const applied = applyFilters(filters, payloadFilter, scope, notes);
         if (applied.skip) return applied;
@@ -517,6 +583,7 @@
         }
         const match = {};
         if (url !== undefined) match.url = url;
+        Object.assign(match, fields); // P6-5: urlKey, urlOperator, caseSensitive
         match.method = applied.method;
         Object.assign(match, applied.extra);
         return { match, scope, groups };
@@ -815,6 +882,11 @@
             } }] };
         }
         if (status.none) env.notes.push('No status code is set: Requestly keeps the server\'s status; SpliceTap answers 200.');
+        // GAP-18: Requestly then still sends the request, and serves this in
+        // place of the server's answer; a SpliceTap mock never sends it.
+        if (r.serveWithoutRequest === false) {
+            env.notes.push('Requestly sends this request to the server and serves this response in place of its answer ("serve without request" is off); SpliceTap answers without sending the request.');
+        }
         const response = {
             mode: 'static',
             statusCode: status.code || 200,
@@ -843,12 +915,21 @@
         return { rules: [{ type: 'requestBody', match: m.match, requestBody: { mode: 'static', body: text(r.value) } }] };
     }
 
-    // Replace: the URL is rewritten by swapping `from` for `to`. A SpliceTap
-    // redirect destination has to start with a full URL, so the scheme is
-    // pinned in the regex and the destination (one rule per scheme when the
-    // condition does not name one). Supported: an empty condition, or a URL
-    // Contains/Equals condition that includes the `from` text (what Requestly's
-    // own converter handles first); the rest cannot be combined faithfully.
+    // P6-7: Requestly's Replace is SpliceTap's: a redirect in 'replace'
+    // mode, which swaps the first `from` in the URL for `to`,
+    // case-sensitively as Requestly does. To reach every resource type
+    // (appliesTo 'all') the rule's URL condition has to be '*' (Chrome takes
+    // one regular expression, the one around `from`), so the condition is
+    // folded in: dropped when `from` implies it (an empty condition, or a URL
+    // "contains" that `from` contains), or, when it includes `from` (a URL
+    // "contains" or "equals"), written as a regex `from` that matches the
+    // condition, with each `from` inside it replaced (what Requestly's own
+    // converter does). Any other condition stays the rule's own, and the
+    // rule applies to fetch and XHR, where both can be checked.
+    //
+    // A regex `from` for every resource type may have six groups
+    // (rule-schema.js REPLACE_GROUPS_MAX), one more than the repeats.
+    const REPLACE_REPEATS_MAX = 5;
     function buildReplace(pair, record, env) {
         const from = text(pair.from);
         const to = text(pair.to);
@@ -856,70 +937,65 @@
         if (from.length >= 3 && from.startsWith('/') && from.endsWith('/')) {
             return { skip: 'The text to replace is wrapped in slashes, which Requestly\'s browser extension reads as a regular expression and other Requestly versions as plain text.' };
         }
-        if (/\$\d/.test(to)) return { skip: 'The replacement text contains $ followed by a digit, which SpliceTap would read as a capture reference.' };
-        const lowerFrom = from.toLowerCase();
-        if (lowerFrom.includes('://') || 'https://'.startsWith(lowerFrom) || 'http://'.startsWith(lowerFrom)) {
-            return { skip: 'The replacement changes the URL scheme, which SpliceTap cannot express.' };
+        // String.replace reads these in `to` even when `from` is plain text;
+        // SpliceTap's plain Replace inserts `to` as written.
+        if (/\$[$&`']/.test(to)) {
+            return { skip: 'The replacement text contains $$, $&, $` or $\', which Requestly\'s browser extension may read as a special replacement pattern; SpliceTap would insert it as written.' };
         }
         const source = isObj(pair.source) ? pair.source : {};
         const value = text(source.value);
         const key = normalizeKey(source.key);
         const op = normalizeOperator(source.operator);
-        let schemes = ['http', 'https'];
-        let regexFor;
-        let parts = 1;
+        const replace = { from, to };
+        let folded = null;
 
         if (value === '') {
             env.notes.push('The URL condition is empty, so this rule applies to every request whose URL contains the replaced text.');
-            regexFor = (scheme) => `^${scheme}:\\/\\/(.*?)${escapeRegex(from)}(.*)`;
-        } else if (key === 'url' && (op === 'equals' || op === 'contains') && value.includes(from)) {
-            let v = value;
-            const withScheme = /^(https?):\/\//i.exec(value);
-            if (withScheme) {
-                schemes = [withScheme[1].toLowerCase()];
-                v = value.slice(withScheme[0].length);
-            } else if (op === 'equals') {
+            folded = replace;
+        } else if (key === 'url' && op === 'contains' && from.includes(value)) {
+            folded = replace;
+        } else if (key === 'url' && (op === 'equals' || op === 'contains') && value.includes(from) && !/[^\x20-\x7e]/.test(value)) {
+            if (op === 'equals' && !/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
                 return { skip: 'An "equals" condition without a scheme can never match a full URL.' };
-            } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
-                return { skip: 'Only http and https URLs can be rewritten.' };
             }
-            if (!v.includes(from)) return { skip: 'The replacement changes the URL scheme, which SpliceTap cannot express.' };
-            const pieces = v.split(from);
-            parts = pieces.length;
-            if (parts > 9) return { skip: 'The text to replace appears in the condition more than 8 times.' };
-            const last = parts - 1;
-            regexFor = (scheme) => {
-                const groups = pieces.map((p, i) => {
-                    let g = escapeRegex(p);
-                    if (i === 0 && op === 'contains' && !withScheme) g = '.*?' + g;
-                    if (i === last && op === 'contains') g += '.*';
-                    return `(${g})`;
-                });
-                return `^${scheme}:\\/\\/` + groups.join(escapeRegex(from)) + (op === 'equals' ? '$' : '');
+            // `to` goes between the groups around each `from`, where $1-$9
+            // would name them; Requestly inserts those as written.
+            if (/\$\d/.test(to)) return { skip: 'The replacement text contains $ followed by a digit, which SpliceTap would read as a capture reference.' };
+            // The text around each `from` is a group, and `to` is written
+            // between them; a condition with a scheme starts the URL.
+            const pieces = value.split(from);
+            if (pieces.length - 1 > REPLACE_REPEATS_MAX) {
+                return { skip: `The text to replace appears in the condition more than ${REPLACE_REPEATS_MAX} times.` };
+            }
+            const anchored = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+            const last = pieces.length - 1;
+            const groups = pieces.map((piece, i) => {
+                let g = escapeRegex(piece);
+                if (i === 0 && op === 'contains' && !anchored) g = '.*?' + g;
+                if (i === last && op === 'contains') g += '.*';
+                return `(${g})`;
+            });
+            folded = {
+                from: '^' + groups.join(escapeRegex(from)) + '$',
+                to: pieces.map((piece, i) => '$' + (i + 1)).join(to),
+                regex: true
             };
-        } else {
-            return { skip: 'SpliceTap cannot combine this Replace rule\'s URL condition with the text it replaces. It can import a Replace rule with an empty condition, or a URL "contains"/"equals" condition that includes the replaced text.' };
         }
 
-        const m = prepareMatch(pair, env, { scope: 'all', url: null });
-        if (m.skip) return m;
-        const groupTotal = value === '' ? 2 : parts;
-        const rules = schemes.map((scheme) => {
-            let destination = `${scheme}://$1`;
-            for (let i = 2; i <= groupTotal; i++) destination += `${to}$${i}`;
-            if (value === '') destination = `${scheme}://$1${to}$2`;
-            return {
-                type: 'redirect',
-                appliesTo: m.scope,
-                nameSuffix: schemes.length > 1 ? ` (${scheme})` : '',
-                match: Object.assign({ url: `/${regexFor(scheme)}/` }, m.match),
-                redirect: { destination }
-            };
-        });
-        if (schemes.length > 1) {
-            env.notes.push('Imported as one rule per scheme (http and https), because a SpliceTap redirect destination has to start with a full URL.');
+        if (folded !== null) {
+            const m = prepareMatch(pair, env, { scope: 'all', url: null });
+            if (m.skip) return m;
+            const match = Object.assign({ url: '*' }, m.match, { caseSensitive: true });
+            return { rules: [{ type: 'redirect', appliesTo: m.scope, match, redirect: { mode: 'replace', replace: folded } }] };
         }
-        return { rules };
+
+        const m = prepareMatch(pair, env, { scope: 'page' });
+        if (m.skip) return m;
+        env.notes.push('Chrome\'s network layer takes a Replace rule as one regular expression around the replaced text, with no room for this URL condition, so the rule applies to fetch and XHR requests only.');
+        if (m.match.caseSensitive !== true) {
+            env.notes.push('The condition\'s regular expression ignores case, so the text to replace is found whatever its case too; Requestly finds it only as written.');
+        }
+        return { rules: [{ type: 'redirect', appliesTo: m.scope, match: m.match, redirect: { mode: 'replace', replace } }] };
     }
 
     const BUILDERS = {
