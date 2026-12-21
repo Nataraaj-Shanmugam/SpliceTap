@@ -4,13 +4,13 @@
  * This script runs in the MAIN world (same context as the page).
  * It monkey-patches window.fetch and XMLHttpRequest to intercept requests.
  *
- * Matching / placeholder / patch logic lives in the shared UMD modules
+ * Placeholder and patch logic lives in the shared UMD modules
  * (src/placeholders.js -> window.SpliceTapPlaceholders,
- *  src/matcher.js      -> window.SpliceTapMatcher,
- *  src/patch.js        -> window.SpliceTapPatch), which must be loaded
- * BEFORE this script (see manifest content_scripts order, G3). This file
- * no longer contains any local copy of that logic. It takes those three
- * globals into its closure on load and deletes them (PER-2).
+ *  src/patch.js        -> window.SpliceTapPatch), which come before this
+ * file in content/main-world.bundle.js (scripts/build-bundles.js). It takes
+ * those globals into its closure on load and deletes them (PER-2). Rule
+ * matching is not done here at all: the relay answers (SWS-1), so this
+ * world does not load src/matcher.js (REL-7).
  *
  * State transport note (P-13 / S-4 / C-5 / Q-14): state sync from
  * content/content.js (ISOLATED world) arrives via a namespaced CustomEvent
@@ -18,7 +18,7 @@
  * at the top of content/content.js for why.
  */
 
-(function () {
+(function spliceTapInterceptor() {
     // PER-2: take the shared modules into this closure, then remove their
     // globals. The page shares this realm, and these functions receive every
     // rule: the request path used to look them up on `window` per request, so
@@ -26,19 +26,21 @@
     // the whole rule set, mock bodies included, on its next fetch. This runs
     // at document_start, before any page script, and before the double-
     // injection guard so a second load's globals are removed as well.
-    const sharedMatcher = window.SpliceTapMatcher;
     const sharedPlaceholders = window.SpliceTapPlaceholders;
     const sharedPatch = window.SpliceTapPatch;
-    try { delete window.SpliceTapMatcher; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPlaceholders; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPatch; } catch (e) { /* non-configurable: leave it */ }
 
-    const findMatchingRule = sharedMatcher && sharedMatcher.findMatchingRule;
-    const findMatchingRequestBodyRule = sharedMatcher && sharedMatcher.findMatchingRequestBodyRule;
-    const matchUrl = sharedMatcher && sharedMatcher.matchUrl;
-    const isCatastrophicRegex = sharedMatcher && sharedMatcher.isCatastrophicRegex;
+    // SWS-1 / REL-7: rule matching happens in the relay (src/rule-oracle.js,
+    // ISOLATED world), and so does the ReDoS check: an answered rule with a
+    // /regex/ pattern carries `regexSafe`. This world has no matcher.
     const processDynamicResponse = sharedPlaceholders && sharedPlaceholders.processDynamicResponse;
+    const processDynamicResponseToString = sharedPlaceholders && sharedPlaceholders.processDynamicResponseToString; // RD-2
     const jsonMergePatch = sharedPatch && sharedPatch.jsonMergePatch;
+    // RC-11: the merge applied to the body's text, so what it does not
+    // touch keeps its source text (big integers, 1e400, -0, formatting).
+    const jsonMergePatchText = sharedPatch && sharedPatch.jsonMergePatchText;
+    const isJsonMimeEssence = sharedPatch && sharedPatch.isJsonMimeEssence; // RC-10
     const isPatchApplicable = sharedPatch && sharedPatch.isPatchApplicable;
     const reasonPhrase = (sharedPatch && sharedPatch.reasonPhrase) || (() => ''); // B2-F8
 
@@ -52,6 +54,7 @@
     const isArray = Array.isArray;
     const NativeURL = URL;
     const NativeRequest = Request;
+    const NativeHeaders = Headers; // RC-4: re-issued XHR headers
     const reflectApply = Reflect.apply;
     const reflectConstruct = Reflect.construct;
     const reflectDeleteProperty = Reflect.deleteProperty;
@@ -59,11 +62,10 @@
     const defineProperty = Object.defineProperty;
     const getPrototypeOf = Object.getPrototypeOf;
     const setPrototypeOf = Object.setPrototypeOf;
-    // F4: code responses compile with these. A page that replaced the
-    // AsyncFunction constructor or EvalError would otherwise be handed each
-    // rule's code, or decide how its failure is reported.
-    const AsyncFunction = getPrototypeOf(async function () {}).constructor;
-    const NativeEvalError = EvalError;
+    const NativeMap = Map;
+    const mapGet = Map.prototype.get;
+    const mapSet = Map.prototype.set;
+    const mapDelete = Map.prototype.delete;
     const NativeWeakMap = WeakMap;
     const weakMapGet = WeakMap.prototype.get;
     const weakMapSet = WeakMap.prototype.set;
@@ -84,11 +86,9 @@
     const stringSlice = String.prototype.slice;
     const stringTrim = String.prototype.trim;
     const stringToLowerCase = String.prototype.toLowerCase;
-    const stringToUpperCase = String.prototype.toUpperCase;
     const regexpExec = RegExp.prototype.exec;
     const NativeRegExp = RegExp;
     const SymbolIterator = Symbol.iterator;
-    const encodeURIComponentNative = encodeURIComponent;
     const eventDispatch = document.dispatchEvent; // EventTarget.prototype's, before any page script
     const NativeCustomEvent = CustomEvent;
     const customEventDetail = (Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail') || {}).get;
@@ -117,7 +117,6 @@
     const slice = (text, start, end) => reflectApply(stringSlice, text, [start, end]);
     const trim = (text) => reflectApply(stringTrim, text, []);
     const lower = (text) => reflectApply(stringToLowerCase, text, []);
-    const upper = (text) => reflectApply(stringToUpperCase, text, []);
     const matches = (regex, text) => reflectApply(regexpExec, regex, [text]) !== null;
     /** list.indexOf(value) !== -1, without Array.prototype. */
     function contains(list, value) {
@@ -192,19 +191,88 @@
     // XMLHttpRequest.prototype — an inherited read-only property blocks the
     // assignment — so every override was skipped and nothing was mocked.
     function defineOwn(target, name, value) {
+        if (typeof value === 'function') maskNative(value, name);
         defineProperty(target, name, { __proto__: null, value, writable: true, enumerable: false, configurable: true });
     }
 
-    // Protect against double injection. Non-enumerable so a page scanning
-    // `Object.keys(window)` / `for...in` doesn't trivially discover it (S-9).
-    if (window.__SPLICETAP_INITIALIZED__) return;
-    try {
-        Object.defineProperty(window, '__SPLICETAP_INITIALIZED__', {
-            value: true, enumerable: false, configurable: true
-        });
-    } catch (e) {
-        window.__SPLICETAP_INITIALIZED__ = true;
+    // SWS-6: no window flag. A page can read `window.__SPLICETAP_INITIALIZED__`
+    // (or any property this file leaves on a shared object) to detect the
+    // extension. Chrome injects the main-world bundle once per frame, so a
+    // second load in one realm does not happen in practice; the one guard
+    // that remains is the registry below, a binding in this scope.
+
+    // SWS-6: the functions this file installs read as native from
+    // Function.prototype.toString (`function fetch() { [native code] }`).
+    // The registry is a WeakMap in this closure; the replacement toString is
+    // itself registered, so asking it about itself reads native too.
+    const functionToString = Function.prototype.toString;
+    const nativeSources = new NativeWeakMap();
+    function maskNative(fn, name) {
+        try {
+            reflectApply(weakMapSet, nativeSources, [fn, 'function ' + (name === undefined ? fn.name : name) + '() { [native code] }']);
+        } catch (e) { /* leave it */ }
+        return fn;
     }
+
+    // RA-6: the registry is per realm, and every frame has its own copy of
+    // this file. A frame's toString asked about another frame's wrapper
+    // (`frame.contentWindow.Function.prototype.toString.call(top.fetch)`)
+    // found nothing in its registry and printed the source. Every realm's
+    // copy has the same source text, so a function from another realm whose
+    // source is part of this file's own is one of ours, and reads native.
+    // Same-realm functions are only ever judged by the registry (this realm's
+    // own functions are all registered), so a page's own functions cost one
+    // prototype comparison. What stays out of reach: a realm this file never
+    // ran in — a same-origin document Chrome injects no content script into
+    // (for instance a frame or popup whose URL no manifest pattern matches)
+    // — keeps its untouched toString and can still print a wrapper's source.
+    const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    const thisRealmFunctionProtos = [Function.prototype];
+    try {
+        thisRealmFunctionProtos[1] = getPrototypeOf(async function () { /* probe */ });
+        thisRealmFunctionProtos[2] = getPrototypeOf(function* () { /* probe */ });
+        thisRealmFunctionProtos[3] = getPrototypeOf(async function* () { /* probe */ });
+    } catch (e) { /* older engine: plain functions only */ }
+    const foreignVerdicts = new NativeWeakMap();
+    let ownSource = null;
+    const MIN_OWN_SOURCE = 24;
+    function maskedForeign(fn, source) {
+        // Native, bound and proxied functions already read as native.
+        const length = source.length;
+        if (length < MIN_OWN_SOURCE || indexOf(source, '[native code]') !== -1) return source;
+        // Not a proxy (that reads as native), so this runs no page code.
+        if (contains(thisRealmFunctionProtos, getPrototypeOf(fn))) return source;
+        const known = reflectApply(weakMapGet, foreignVerdicts, [fn]);
+        if (known !== undefined) return known === '' ? source : known;
+        if (ownSource === null) {
+            try { ownSource = reflectApply(functionToString, spliceTapInterceptor, []); } catch (e) { ownSource = ''; }
+        }
+        let verdict = '';
+        if (indexOf(ownSource, source) !== -1) {
+            const named = reflectApply(objectGetOwnPropertyDescriptor, null, [fn, 'name']);
+            const name = named && typeof named.value === 'string' ? named.value : '';
+            verdict = 'function ' + name + '() { [native code] }';
+        }
+        try { reflectApply(weakMapSet, foreignVerdicts, [fn, verdict]); } catch (e) { /* leave it */ }
+        return verdict === '' ? source : verdict;
+    }
+
+    // Method syntax: like the native one, it has no `prototype` and cannot
+    // be constructed (a plain function expression would give both away).
+    const maskedToString = ({
+        toString() {
+            const masked = reflectApply(weakMapGet, nativeSources, [this]);
+            if (masked !== undefined) return masked;
+            const source = reflectApply(functionToString, this, []);
+            return maskedForeign(this, source);
+        }
+    }).toString;
+    maskNative(maskedToString);
+    try {
+        defineProperty(Function.prototype, 'toString', {
+            __proto__: null, value: maskedToString, writable: true, enumerable: false, configurable: true
+        });
+    } catch (e) { /* a frozen Function.prototype: functions keep their source */ }
 
     // SEC-2: these were fixed, guessable names. Because a MAIN-world script
     // shares the page's realm, ANY page script — or any third-party iframe on
@@ -230,6 +298,8 @@
     let CAPTURE_EVENT = null;
     let PING_EVENT = null;
     let DEACTIVATE_EVENT = null;
+    let QUERY_EVENT = null;  // SWS-1: "which rule decides this request?"
+    let ANSWER_EVENT = null; // SWS-1: the relay's synchronous answer
 
     // PER-32: set once the relay reports that its extension is gone (reloaded,
     // updated or removed). Sticky: nothing can bring this frame's relay back.
@@ -243,7 +313,9 @@
     // State
     let tmState = {
         active: true,
-        rules: [],
+        // SWS-1: whether the relay holds any enabled interceptor rule. The
+        // rules themselves stay in the relay; see askRelay().
+        hasRules: false,
         settings: {},
         // Derived flags, recomputed whenever rules are synced (perf: avoid
         // rescanning/reallocating on every single request — P-1/P-3/P-10/P-16).
@@ -268,10 +340,63 @@
     function markStateApplied() {
         if (stateApplied) return;
         stateApplied = true;
+        releaseHolds();
+    }
+
+    function releaseHolds() {
         const waiters = stateWaiters;
         stateWaiters = [];
         for (let i = 0; i < waiters.length; i++) waiters[i]();
     }
+
+    // RA-1: a frame removed from its page (the "clean realm" pattern: a
+    // throw-away about:blank iframe whose fetch or XMLHttpRequest a library
+    // keeps) never gets a first state — its relay went with it — and its
+    // timers never fire, EARLY_HOLD_MS's included, so a call made through it
+    // waited forever. A call from such a realm is not held: it goes straight
+    // to the native function (fetch bound to the parent resolves; XHR throws
+    // that the document is detached, as without SpliceTap). A removed frame's
+    // document has no window any more; pagehide (fired in the frame as it is
+    // removed, and on every navigation away) releases what is already held.
+    const documentDefaultView = (() => {
+        try {
+            // Off globalThis: eslint's browser globals do not list Document.
+            const descriptor = Object.getOwnPropertyDescriptor(globalThis.Document.prototype, 'defaultView');
+            return descriptor && typeof descriptor.get === 'function' ? descriptor.get : null;
+        } catch (e) {
+            return null;
+        }
+    })();
+    let pageHidden = false;
+
+    function realmDetached() {
+        if (!documentDefaultView) return false;
+        try {
+            return reflectApply(documentDefaultView, document, []) === null;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** RA-1: may a call made now wait for the first state? */
+    function mayHold() {
+        return !pageHidden && !realmDetached();
+    }
+
+    try {
+        const windowAddListener = typeof window.addEventListener === 'function' ? window.addEventListener : null;
+        if (windowAddListener) {
+            reflectApply(windowAddListener, window, ['pagehide', (event) => {
+                if (event && event.persisted === true) return; // into the back/forward cache: it comes back
+                pageHidden = true;
+                releaseHolds();
+            }, { __proto__: null, capture: true }]);
+        }
+    } catch (e) { /* no window events: nothing to release */ }
+
+    // RA-1: the hold's timer, as this realm had it before any page script.
+    const holdTimeout = typeof setTimeout === 'function' ? setTimeout : null;
+    const holdClearTimeout = typeof clearTimeout === 'function' ? clearTimeout : null;
 
     /**
      * EARLY: resolves when the first state is applied or EARLY_HOLD_MS pass;
@@ -284,34 +409,33 @@
                 return;
             }
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             let settled = false;
             let timer = null;
+            const stopTimer = () => { if (timer !== null && holdClearTimeout) holdClearTimeout(timer); };
             const onAbort = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
-                reject(abortError());
+                stopTimer();
+                reject(abortError(signal));
             };
             const finish = () => {
                 if (settled) return;
                 settled = true;
-                clearTimeout(timer);
+                stopTimer();
                 if (signal) signal.removeEventListener('abort', onAbort);
                 resolve();
             };
-            timer = setTimeout(finish, EARLY_HOLD_MS);
+            if (holdTimeout) timer = holdTimeout(finish, EARLY_HOLD_MS);
             stateWaiters[stateWaiters.length] = finish;
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
     }
 
-    // PER-66: how many matching calls each rule with a call filter has seen,
-    // keyed by rule id, for this page's lifetime. Reset whenever the rule
-    // set changes (onSyncState). In this closure only: never on the page.
-    let callCounts = objectCreate(null);
+    // PER-66: call counts for rules with a call filter are kept by the relay's
+    // oracle (src/rule-oracle.js), which resets them when the rule set changes.
 
     // Helper: Logging with debug mode check
     function log(msg, ...args) {
@@ -429,14 +553,13 @@
     // once and leave fetch/XHR unpatched rather than throwing.
     const spliceTapGlobalsReady = !!(
         typeof processDynamicResponse === 'function' &&
-        typeof findMatchingRule === 'function' &&
-        typeof matchUrl === 'function' &&
-        typeof jsonMergePatch === 'function'
+        typeof jsonMergePatch === 'function' &&
+        typeof jsonMergePatchText === 'function'
     );
 
     if (!spliceTapGlobalsReady) {
         console.error(
-            '[SpliceTap] Required globals (SpliceTapPlaceholders / SpliceTapMatcher / SpliceTapPatch) were not found. ' +
+            '[SpliceTap] Required globals (SpliceTapPlaceholders / SpliceTapPatch) were not found. ' +
             'fetch/XHR interception is disabled for this page load.'
         );
     }
@@ -668,21 +791,28 @@
      * scans, one per form, merged by list position. Equivalent, but a rule's
      * call counter, PER-66, must see each call once.)
      *
-     * `finder` (optional) is findMatchingRequestBodyRule for the F3 pass.
+     * `pass` (optional) is 'requestBody' for the F3 pass.
      *
      * PER-66: `counted` makes this scan the call's deciding one, which
      * counts the call for every call-filtered rule it reaches. Each request
      * has exactly one deciding scan per pass; XHR open()'s look-ahead is not
      * one.
+     *
+     * SWS-1: the scan runs in the relay (src/rule-oracle.js), which alone
+     * holds the rules; this realm receives the one rule that decides the
+     * request, copied into null-prototype objects (Contract B).
      */
-    function findRule(request, rawUrl, finder, counted) {
-        const find = finder || findMatchingRule;
-        return find(tmState.rules, matchRequest(request, rawUrl, counted));
+    function findRule(request, rawUrl, pass, counted) {
+        const query = matchRequest(request, rawUrl);
+        query.kind = pass === 'requestBody' ? 'requestBody' : 'match';
+        query.counted = counted === true;
+        const rule = askRelay(query);
+        return rule && typeof rule === 'object' ? toNullProto(rule, true) : null;
     }
 
     // Contract B: the request record the matcher reads, with no prototype.
     // B2-F7: with the frame's host, and fetch/XHR as the resource type.
-    function matchRequest(request, rawUrl, counted) {
+    function matchRequest(request, rawUrl) {
         const record = objectCreate(null);
         record.url = request.url;
         record.altUrl = rawUrl;
@@ -691,8 +821,35 @@
         record.bodyText = request.bodyText;
         record.pageHost = PAGE_HOST;
         record.resourceType = 'fetch-xhr';
-        if (counted) record.callCounts = callCounts; // PER-66
         return record;
+    }
+
+    // SWS-1: one synchronous round trip to the relay. dispatchEvent runs every
+    // listener before it returns, across worlds, so the relay's answer event
+    // has been handled by the time emit() returns. Only an answer carrying
+    // this query's sequence number, arriving while it is outstanding, counts.
+    let querySeq = 0;
+    let pendingSeq = -1;
+    let pendingAnswer = null;
+
+    function onAnswer(event) {
+        const detail = eventDetail(event);
+        if (pendingSeq < 0 || ownValue(detail, 'seq') !== pendingSeq) return;
+        pendingAnswer = ownValue(detail, 'result');
+        pendingSeq = -1;
+    }
+
+    function askRelay(query) {
+        if (!QUERY_EVENT || orphaned) return null;
+        querySeq++;
+        query.seq = querySeq;
+        pendingSeq = querySeq;
+        pendingAnswer = null;
+        emit(QUERY_EVENT, query);
+        const answer = pendingSeq === -1 ? pendingAnswer : null;
+        pendingSeq = -1;
+        pendingAnswer = null;
+        return answer === undefined ? null : answer;
     }
 
     /** PER-66: does this rule only apply to some of its calls? */
@@ -705,25 +862,31 @@
      * PER-10: is there an enabled rule above `target` whose URL and method
      * match, but whose header or GraphQL condition can only be judged once
      * the request's headers and body exist? XHR open() cannot tell whether
-     * such a rule wins, so it leaves the decision to send().
+     * such a rule wins, so it leaves the decision to send(). SWS-1: asked of
+     * the relay, which holds the rule order.
      */
     function conditionalRuleAhead(target, absUrl, rawUrl, method) {
-        const rules = tmState.rules;
-        for (let i = 0; i < rules.length && rules[i] !== target; i++) {
-            const rule = rules[i];
-            // F3: request-body rules are their own pass, not a contender.
-            if (!rule || !rule.enabled || rule.type === 'requestBody') continue;
-            const match = rule.match || EMPTY_RECORD;
-            // B2-F7: a payload condition needs the body as well. PER-66: and
-            // a call filter is decided by send()'s counted scan.
-            const conditional = (match.headers && objectKeys(match.headers).length > 0) ||
-                (match.graphql && match.graphql.operationName) || match.payload || hasCallFilter(rule);
-            if (!conditional) continue;
-            const ruleMethod = upper(String(match.method || '*'));
-            if (ruleMethod !== '*' && ruleMethod !== method) continue;
-            if (matchUrl(absUrl, match.url) || matchUrl(rawUrl, match.url)) return true;
-        }
-        return false;
+        const query = objectCreate(null);
+        query.kind = 'ahead';
+        query.targetId = target && typeof target.id === 'string' ? target.id : null;
+        query.url = absUrl;
+        query.altUrl = rawUrl;
+        query.method = method;
+        return askRelay(query) === true;
+    }
+
+    /**
+     * RA-2: does a rule whose URL and method match this request have a
+     * GraphQL or payload condition (so the body must be read)? Asked of the
+     * relay, which holds the rules.
+     */
+    function bodyConditionApplies(absUrl, rawUrl, method) {
+        const query = objectCreate(null);
+        query.kind = 'needsBody';
+        query.url = absUrl;
+        query.altUrl = rawUrl;
+        query.method = method;
+        return askRelay(query) === true;
     }
 
     /**
@@ -741,26 +904,27 @@
         return !orphaned;
     }
 
-    // PER-12: a header value must be a ByteString. A rule name with any
-    // character above U+00FF made `new Headers()` throw, and the fallback
-    // then dropped every header the mock set. Printable ASCII is sent as is;
-    // anything else is percent-encoded (decodeURIComponent restores it).
-    const PRINTABLE_ASCII = /^[\x20-\x7E]*$/;
-    function ruleMarker(name) {
-        const value = name === undefined || name === null ? '' : String(name);
-        if (matches(PRINTABLE_ASCII, value)) return value;
-        try {
-            return encodeURIComponentNative(value);
-        } catch (e) {
-            // A lone surrogate cannot be encoded.
-            let out = '';
-            for (let i = 0; i < value.length; i++) out += value[i] >= ' ' && value[i] <= '~' ? value[i] : '?';
-            return out;
+    // SWS-6: the response header names no rule — a page (or a third-party
+    // script) could read the rule names of every mocked call. It carries an
+    // opaque 8-hex-digit hash of the rule's id (FNV-1a), which still tells
+    // two rules apart; the rule name stays in the extension.
+    function ruleMarker(rule) {
+        const value = String(rule && rule.id !== undefined && rule.id !== null ? rule.id : (rule && rule.name));
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
         }
+        let out = (hash >>> 0).toString(16);
+        while (out.length < 8) out = '0' + out;
+        return out;
     }
 
     // Helper: an AbortError matching what native fetch throws (Q-13).
-    function abortError() {
+    // BUG-6: a signal that carries a reason (abort(reason), AbortSignal.timeout)
+    // rejects with exactly that reason, as native fetch does.
+    function abortError(signal) {
+        if (signal && signal.reason !== undefined) return signal.reason;
         try {
             return new DOMException('The user aborted a request.', 'AbortError');
         } catch (e) {
@@ -774,7 +938,7 @@
     function sleepAbortable(ms, signal) {
         return new Promise((resolve, reject) => {
             if (signal && signal.aborted) {
-                reject(abortError());
+                reject(abortError(signal));
                 return;
             }
             const timer = setTimeout(() => {
@@ -783,7 +947,7 @@
             }, ms);
             function onAbort() {
                 clearTimeout(timer);
-                reject(abortError());
+                reject(abortError(signal));
             }
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -800,7 +964,7 @@
         return {
             __proto__: null,
             mode: r.mode || 'static',
-            body: r.body !== undefined ? r.body : objectCreate(null),
+            body: preferBodyText(r), // RD-2
             patch: r.patch !== undefined ? r.patch : objectCreate(null),
             delay: r.delay || 0,
             statusCode: r.statusCode || 200,
@@ -812,7 +976,8 @@
             // so a rule captured from one is faithful with an empty string.
             statusText: r.statusText !== undefined ? r.statusText : ((r.statusCode || 200) === 200 ? 'OK' : ''),
             headers: r.headers,
-            code: typeof r.code === 'string' ? r.code : '', // F4
+            // F4 / SWS-4: the relay sends the code's key, never the code.
+            codeKey: typeof r.codeKey === 'string' ? r.codeKey : '',
             // B2-F8: patch mode's status override (200-599), or null to keep
             // the real response's status.
             patchStatus: Number.isInteger(r.patchStatus) && r.patchStatus >= 200 && r.patchStatus <= 599 ? r.patchStatus : null
@@ -830,6 +995,22 @@
         return out;
     }
 
+    // RD-2: prefer bodyText. chrome.storage sorts an object's keys, so a JSON
+    // body stored parsed comes back alphabetised; the rule also carries the
+    // text as it was typed, imported or captured (`response.bodyText`, which
+    // the schema keeps the same JSON as `body`), and that text is served.
+    // It reaches renderBody in a box only this closure can make, so its
+    // placeholders are still filled in JSON string context (QA-4). A rule
+    // without one is served from `body`, as before.
+    const BODY_TEXT = Symbol('bodyText');
+    function preferBodyText(r) {
+        const body = r.body !== undefined ? r.body : objectCreate(null);
+        if (typeof r.bodyText !== 'string' || body === null || typeof body !== 'object') return body;
+        const box = objectCreate(null);
+        box[BODY_TEXT] = r.bodyText;
+        return box;
+    }
+
     /**
      * A rule's mock body as response text. Contract B: serialised with the
      * captured JSON.stringify (a null-prototype body has no toJSON to look
@@ -837,6 +1018,11 @@
      * token — so a body without placeholders never reaches a String method.
      */
     function renderBody(body, details) {
+        if (body !== null && typeof body === 'object' && typeof body[BODY_TEXT] === 'string') { // RD-2
+            const source = body[BODY_TEXT];
+            if (indexOf(source, '{{') === -1 || typeof processDynamicResponseToString !== 'function') return source;
+            return processDynamicResponseToString(source, details, true);
+        }
         const text = typeof body === 'string' ? body : jsonStringify(body);
         if (typeof text !== 'string' || indexOf(text, '{{') === -1) return text === undefined ? '' : text;
         const processed = processDynamicResponse(body, details);
@@ -860,6 +1046,7 @@
     // `sourceUrl` is the absolute request URL and `rawUrl` the URL as the page
     // wrote it (PER-8): the regex is tried against the absolute form first,
     // then the raw one, mirroring how the rule was matched.
+    const REDIRECT_REGEX_URL_MAX = 8192; // src/matcher.js's MAX_REGEX_URL_LENGTH
     function computeRedirectUrl(sourceUrl, rule, rawUrl) {
         const destination = (rule.redirect && rule.redirect.destination) || sourceUrl; // Q-5: missing rule.redirect
         const pattern = rule.match && rule.match.url;
@@ -868,9 +1055,10 @@
             try {
                 // SEC-1: this compiled the raw body directly, bypassing the
                 // matcher's ReDoS guard entirely — so a pattern the matcher
-                // refused to run could still hang the page here. Reuse the same
-                // check rather than trusting that matchUrl already vetted it.
-                if (isCatastrophicRegex && isCatastrophicRegex(regexBody)) {
+                // refused to run could still hang the page here. REL-7: the
+                // relay ran the matcher's check and says so (`regexSafe`);
+                // anything else keeps the plain destination.
+                if (rule.regexSafe !== true) {
                     return destination;
                 }
                 // PER-9: the destination replaces the whole URL, with $1..$9
@@ -881,8 +1069,10 @@
                 // substitution is a loop, not String.replace (which looks up
                 // the page-replaceable RegExp.prototype[Symbol.replace]).
                 const regex = new NativeRegExp(regexBody, 'i');
-                const match = reflectApply(regexpExec, regex, [sourceUrl]) ||
-                    (rawUrl !== undefined && rawUrl !== sourceUrl ? reflectApply(regexpExec, regex, [rawUrl]) : null);
+                // SWS-7: not on a URL past the matcher's length cap.
+                const tryUrl = (u) => (typeof u === 'string' && u.length <= REDIRECT_REGEX_URL_MAX ? reflectApply(regexpExec, regex, [u]) : null);
+                const match = tryUrl(sourceUrl) ||
+                    (rawUrl !== undefined && rawUrl !== sourceUrl ? tryUrl(rawUrl) : null);
                 if (!match) return destination;
                 const text = String(destination);
                 let out = '';
@@ -937,20 +1127,55 @@
     // graphql-upload FormData convention (an "operations" field carrying the
     // JSON payload), and Request objects. Returns null (rather than throwing)
     // when the body can't be read as text.
+    //
+    // RA-2: an init's body is the body (a Request's own is not read in its
+    // place), and a body that is a stream is never waited on: a streaming
+    // upload (duplex: 'half') ends when the page closes it, and the request
+    // used to wait for that before it left. Unreadable: no body condition
+    // matches it.
     async function readBodyText(resource, config, isRequestObj) {
-        const raw = config && 'body' in config ? config.body : undefined;
-        if (typeof raw === 'string') return raw;
-        if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
-            return raw.toString();
+        const raw = config && typeof config === 'object' && 'body' in config ? config.body : undefined;
+        if (raw !== undefined && raw !== null) {
+            if (typeof raw === 'string') return raw;
+            if (typeof URLSearchParams !== 'undefined' && raw instanceof URLSearchParams) {
+                return raw.toString();
+            }
+            if (typeof FormData !== 'undefined' && raw instanceof FormData) {
+                const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
+                return typeof ops === 'string' ? ops : null;
+            }
+            return null;
         }
-        if (typeof FormData !== 'undefined' && raw instanceof FormData) {
-            const ops = typeof raw.get === 'function' ? raw.get('operations') : null;
-            return typeof ops === 'string' ? ops : null;
-        }
-        if (isRequestObj) {
-            return await resource.clone().text().catch(() => null);
-        }
+        if (isRequestObj) return readRequestText(resource);
         return null;
+    }
+
+    // RA-2: a Request built from a stream cannot be made 'no-cors' (Chrome
+    // refuses only that body), so this probe tells one apart without
+    // touching the stream; any other body is read from the probe, a copy.
+    const STREAM_PROBE = { __proto__: null, mode: 'no-cors', method: 'POST', cache: 'default' };
+    async function readRequestText(request) {
+        let probe;
+        try {
+            probe = new NativeRequest(request.clone(), STREAM_PROBE);
+        } catch (e) {
+            return null; // a stream (or an unusable Request): not waited on
+        }
+        try {
+            return await probe.text();
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // RC-1: a Request whose body a fetch() call took (as fetch does) -> the
+    // page's own Request, whose signal is the one the page aborts.
+    const takenRequests = new NativeWeakMap();
+
+    /** The page's own signal for a Request this file may have taken over. */
+    function requestSignal(request) {
+        const original = reflectApply(weakMapGet, takenRequests, [request]);
+        return (original || request).signal;
     }
 
     // PER-11: everything a Request carries, as a fetch init for a new URL.
@@ -967,7 +1192,7 @@
             referrerPolicy: request.referrerPolicy,
             integrity: request.integrity,
             keepalive: request.keepalive,
-            signal: request.signal
+            signal: requestSignal(request)
         };
         if (request.mode !== 'navigate') init.mode = request.mode;
         if (request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null) {
@@ -1003,6 +1228,43 @@
         return 'not text'; // an XHR Document, or anything else
     }
 
+    /**
+     * BUG-1: a body as it is now. Native fetch() and XHR send() serialise the
+     * body when they are called; a request the interceptor holds or delays
+     * leaves later, and must not pick up what the page did to the same
+     * FormData, URLSearchParams or buffer in the meantime. Strings, Blobs and
+     * streams cannot change and are passed as they are.
+     */
+    function snapshotBody(body) {
+        if (body === null || body === undefined || typeof body === 'string') return body;
+        try {
+            if (body instanceof NativeArrayBuffer) return reflectApply(arrayBufferSlice, body, [0]);
+            if (isArrayBufferView(body)) {
+                return new NativeUint8Array(reflectApply(arrayBufferSlice, body.buffer, [body.byteOffset, body.byteOffset + body.byteLength]));
+            }
+            if (NativeURLSearchParams && body instanceof NativeURLSearchParams) return new NativeURLSearchParams(body);
+            if (NativeFormData && body instanceof NativeFormData) {
+                const copy = new NativeFormData();
+                const entries = reflectApply(formDataEntries, body, []);
+                for (let step = entries.next(); !step.done; step = entries.next()) {
+                    const name = step.value[0];
+                    const value = step.value[1];
+                    if (NativeFile && value instanceof NativeFile) reflectApply(formDataAppend, copy, [name, value, value.name]);
+                    else reflectApply(formDataAppend, copy, [name, value]);
+                }
+                return copy;
+            }
+        } catch (e) {
+            // Not copyable as such: leave it to the native call to judge.
+        }
+        return body;
+    }
+    const arrayBufferSlice = NativeArrayBuffer.prototype.slice;
+    const NativeUint8Array = Uint8Array;
+    const NativeFile = typeof window.File === 'function' ? window.File : null;
+    const formDataEntries = NativeFormData ? NativeFormData.prototype.entries : null;
+    const formDataAppend = NativeFormData ? NativeFormData.prototype.append : null;
+
     /** UTF-8 text from bytes, or null when they are not valid UTF-8. */
     function decodeUtf8(bytes) {
         if (!NativeTextDecoder) return null;
@@ -1023,6 +1285,152 @@
             return typeof operations === 'string' ? operations : null;
         }
         return null;
+    }
+
+    // --- RC-3: an XHR body as XHR send() transmits it ---
+    //
+    // A request the XHR wrapper takes over is re-issued through fetch (patch
+    // mode, a code response that falls through, a mocked redirect's next
+    // hop). fetch's BodyInit is not XHR's: fetch has no Document body (it
+    // sent "[object XMLDocument]" as text/plain), and it streams a
+    // ReadableStream that XHR sends as the text "[object ReadableStream]".
+    // These helpers do what Chrome's send() does (measured on Chrome 158):
+    // an HTML document is serialised as HTML with text/html;charset=UTF-8,
+    // any other document with XMLSerializer and application/xml;charset=UTF-8
+    // (a bare `new Document()` gets no type); a Blob, buffer or FormData goes
+    // as it is; anything else becomes a string. For a string, Document or
+    // URLSearchParams body, a charset the page put in Content-Type is
+    // rewritten to UTF-8, since that is what the body is.
+    const NativeXMLSerializer = typeof window.XMLSerializer === 'function' ? window.XMLSerializer : null;
+    const xmlSerializeToString = NativeXMLSerializer ? NativeXMLSerializer.prototype.serializeToString : null;
+    function protoGetter(Ctor, name) {
+        const descriptor = typeof Ctor === 'function' && Ctor.prototype
+            ? Object.getOwnPropertyDescriptor(Ctor.prototype, name)
+            : null;
+        return descriptor && typeof descriptor.get === 'function' ? descriptor.get : null;
+    }
+    const nodeTypeGet = protoGetter(window.Node, 'nodeType');
+    const childNodesGet = protoGetter(window.Node, 'childNodes');
+    const documentContentTypeGet = protoGetter(window.Document, 'contentType');
+    const outerHTMLGet = protoGetter(window.Element, 'outerHTML');
+    const doctypeNameGet = protoGetter(window.DocumentType, 'name');
+    const characterDataGet = protoGetter(window.CharacterData, 'data');
+    const piTargetGet = protoGetter(window.ProcessingInstruction, 'target');
+    const objectToString = Object.prototype.toString;
+    const NODE_ELEMENT = 1;
+    const NODE_PI = 7;
+    const NODE_COMMENT = 8;
+    const NODE_DOCUMENT = 9;
+    const NODE_DOCTYPE = 10;
+
+    /** A DOM node's nodeType (of any realm), or 0 for anything else. */
+    function nodeTypeOf(value) {
+        if (!nodeTypeGet || value === null || typeof value !== 'object') return 0;
+        try {
+            return reflectApply(nodeTypeGet, value, []);
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    /** 'html' for an HTML document, 'xml' for an XMLDocument, '' for a bare Document. */
+    function documentKind(doc) {
+        try {
+            if (documentContentTypeGet && reflectApply(documentContentTypeGet, doc, []) === 'text/html') return 'html';
+        } catch (e) {
+            // Not readable: judged by its class below.
+        }
+        return reflectApply(objectToString, doc, []) === '[object XMLDocument]' ? 'xml' : '';
+    }
+
+    function serializeDocument(doc, kind) {
+        if (kind !== 'html') {
+            return xmlSerializeToString ? reflectApply(xmlSerializeToString, new NativeXMLSerializer(), [doc]) : '';
+        }
+        // The HTML serialisation of the document's children — doctype,
+        // comments and the root element — which is what XHR sends.
+        let out = '';
+        const children = reflectApply(childNodesGet, doc, []);
+        for (let i = 0; i < children.length; i++) {
+            const node = children[i];
+            const type = nodeTypeOf(node);
+            if (type === NODE_ELEMENT) out += reflectApply(outerHTMLGet, node, []);
+            else if (type === NODE_DOCTYPE) out += '<!DOCTYPE ' + reflectApply(doctypeNameGet, node, []) + '>';
+            else if (type === NODE_COMMENT) out += '<!--' + reflectApply(characterDataGet, node, []) + '-->';
+            else if (type === NODE_PI) out += '<?' + reflectApply(piTargetGet, node, []) + ' ' + reflectApply(characterDataGet, node, []) + '>';
+        }
+        return out;
+    }
+
+    /**
+     * RC-3: the body XHR send() extracts, for a request re-issued through
+     * fetch: a record with `body` (a fetch body with the same bytes, copied
+     * as it is now — BUG-1), `type` (the Content-Type send() sets when the
+     * page set none, or null) and `utf8` (send() rewrites the page's
+     * charset to UTF-8). Null when nothing is sent: no body, GET or HEAD.
+     * Throws where send() would (a Symbol cannot become a string).
+     */
+    function extractXhrBody(body, method) {
+        if (body === null || body === undefined || method === 'GET' || method === 'HEAD') return null;
+        const out = objectCreate(null);
+        out.type = null;
+        out.utf8 = false;
+        if (typeof body === 'string') {
+            out.body = body;
+            out.utf8 = true;
+            return out;
+        }
+        if (nodeTypeOf(body) === NODE_DOCUMENT) {
+            const kind = documentKind(body);
+            out.body = serializeDocument(body, kind);
+            out.type = kind === 'html' ? 'text/html;charset=UTF-8' : (kind === 'xml' ? 'application/xml;charset=UTF-8' : null);
+            out.utf8 = true;
+            return out;
+        }
+        const kind = bodyKind(body);
+        if (kind === 'bytes' || kind === 'FormData' || kind === 'Blob' || kind === 'URLSearchParams') {
+            out.body = snapshotBody(body);
+            out.utf8 = kind === 'URLSearchParams';
+            return out;
+        }
+        out.body = `${body}`;
+        out.utf8 = true;
+        return out;
+    }
+
+    // Chrome's send(): every charset parameter's value becomes UTF-8. The
+    // parameter must start a word (after ';' or whitespace, never at the
+    // start), and the header's spacing and quotes are kept.
+    const CHARSET_PARAM = '([\\x00-\\x20;])(charset[\\x00-\\x20]*=[\\x00-\\x20"\']*)([^\\x00-\\x20"\';]+)';
+    function withUtf8Charset(value) {
+        const regex = new NativeRegExp(CHARSET_PARAM, 'gi');
+        let out = '';
+        let last = 0;
+        for (let match = reflectApply(regexpExec, regex, [value]); match !== null; match = reflectApply(regexpExec, regex, [value])) {
+            const start = match.index + match[1].length + match[2].length;
+            out += slice(value, last, start) + 'UTF-8';
+            last = start + match[3].length;
+        }
+        return out + slice(value, last);
+    }
+
+    /** RC-4: a header value as XHR stores it: without leading or trailing HTTP whitespace. */
+    function trimHttpWhitespace(value) {
+        let start = 0;
+        let end = value.length;
+        const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+        while (start < end && space(value[start])) start++;
+        while (end > start && space(value[end - 1])) end--;
+        return slice(value, start, end);
+    }
+
+    // RC-5: the methods the Fetch standard normalises (upper-cases) when
+    // they match case-insensitively; any other method is sent as written.
+    const NORMALIZED_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+    const stringToUpperCase = String.prototype.toUpperCase;
+    function normalizeMethod(method) {
+        const upper = reflectApply(stringToUpperCase, method, []);
+        return contains(NORMALIZED_METHODS, upper) ? upper : method;
     }
 
     /** The body as text when it is text or bytes, else null — readable synchronously. */
@@ -1088,7 +1496,8 @@
             out.note = skipped;
             return out;
         }
-        out.body = jsonStringify(toNullProto(jsonMergePatch(data, patch)));
+        // RC-11: on the text, so what the patch does not touch is sent as written.
+        out.body = jsonMergePatchText(text, patch, true);
         out.changed = true;
         out.note = REQUEST_BODY_PATCHED;
         return out;
@@ -1226,12 +1635,16 @@
         const numericStatus = Number.isFinite(status) ? status : 200;
         const inRange = numericStatus >= 200 && numericStatus <= 599;
         const nullBody = bodyText === null || contains(NULL_BODY_STATUSES, numericStatus) || !inRange;
-        const constructStatus = inRange ? numericStatus : 200;
+        // RC-13: Chrome gives a real 204, 304 or HEAD response an empty
+        // body stream, not null. The Response constructor refuses any body
+        // with a null-body status, so such a mock is built as a 200 with
+        // an empty (typeless) body and reports its own status.
+        const constructStatus = inRange && !contains(NULL_BODY_STATUSES, numericStatus) ? numericStatus : 200;
         const headers = buildHeadersSafe(headersInit);
 
         let response;
         try {
-            response = new Response(nullBody ? null : bodyText, {
+            response = new Response(nullBody ? new NativeUint8Array(0) : bodyText, {
                 status: constructStatus,
                 statusText,
                 headers
@@ -1250,17 +1663,102 @@
 
     // Response.prototype.clone, captured: overrideResponse() reapplies its
     // properties to every clone through it.
+    const NativeResponse = Response;
     const nativeResponseClone = Response.prototype.clone;
 
+    // RC-12: values this file overrides on objects it hands the page (a
+    // mocked Response's url, status…) are read through the prototype's
+    // getter, from a WeakMap, so the objects carry no own properties —
+    // Object.getOwnPropertyNames(response) is [], as natively; it showed
+    // url, type and clone. A hook wraps whatever getter is current when it
+    // is first needed and reads native (masked) through toString.
+    const getOwnDescriptor = Object.getOwnPropertyDescriptor;
+
+    /** A getter named `get <name>`, without a prototype, as native ones are. */
+    function namedGetter(name, read) {
+        const holder = { __proto__: null, get [name]() { return read(this); } };
+        return reflectApply(getOwnDescriptor, null, [holder, name]).get;
+    }
+
+    /** Replace `proto`'s `name` getter by `make(current getter)`; false when it cannot be. */
+    function hookGetter(proto, name, make) {
+        try {
+            const descriptor = proto ? reflectApply(getOwnDescriptor, null, [proto, name]) : undefined;
+            if (!descriptor || typeof descriptor.get !== 'function' || !descriptor.configurable) return false;
+            const getter = maskNative(make(descriptor.get), 'get ' + name);
+            defineProperty(proto, name, {
+                __proto__: null, get: getter, set: descriptor.set, enumerable: descriptor.enumerable, configurable: true
+            });
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    const responseOverrides = new NativeWeakMap();
+    const responseHooks = objectCreate(null); // name → true (hooked) or false (cannot be)
+
+    function responseHook(name) {
+        if (responseHooks[name] === undefined) {
+            responseHooks[name] = hookGetter(NativeResponse.prototype, name, (current) => namedGetter(name, (self) => {
+                const props = reflectApply(weakMapGet, responseOverrides, [self]);
+                return props !== undefined && hasOwn(props, name) ? props[name] : reflectApply(current, self, []);
+            }));
+        }
+        return responseHooks[name];
+    }
+
+    let cloneHooked;
+    function responseCloneHook() {
+        if (cloneHooked === undefined) {
+            cloneHooked = false;
+            try {
+                const descriptor = reflectApply(getOwnDescriptor, null, [NativeResponse.prototype, 'clone']);
+                const current = descriptor && descriptor.value;
+                if (typeof current === 'function' && descriptor.configurable) {
+                    // Method syntax: no prototype, not constructible, as the native one.
+                    const clone = maskNative(({
+                        clone() {
+                            const copy = reflectApply(current, this, []);
+                            const props = reflectApply(weakMapGet, responseOverrides, [this]);
+                            if (props !== undefined) reflectApply(weakMapSet, responseOverrides, [copy, props]);
+                            return copy;
+                        }
+                    }).clone, 'clone');
+                    defineProperty(NativeResponse.prototype, 'clone', {
+                        __proto__: null, value: clone, writable: descriptor.writable, enumerable: descriptor.enumerable, configurable: true
+                    });
+                    cloneHooked = true;
+                }
+            } catch (e) {
+                cloneHooked = false;
+            }
+        }
+        return cloneHooked;
+    }
+
     /**
-     * Own-property overrides on a Response (url, status, ok, type,
-     * redirected). PER-42: clone() returned a plain clone, so a mocked
-     * response's clone lost its url (and the status of a 1xx/6xx mock); the
-     * overrides now carry over to every clone.
+     * Overrides on a Response (url, status, ok, type, redirected). PER-42:
+     * clone() returned a plain clone, so a mocked response's clone lost its
+     * url (and the status of a 1xx/6xx mock); the overrides now carry over
+     * to every clone. RC-12: kept in a WeakMap the prototype reads; own
+     * (non-enumerable) properties only where a prototype cannot be hooked.
      */
     function overrideResponse(response, props) {
         const names = objectKeys(props);
         if (names.length === 0) return response;
+        let hooked = responseCloneHook();
+        for (let i = 0; i < names.length; i++) {
+            if (!responseHook(names[i])) hooked = false;
+        }
+        if (hooked) {
+            // Added to what the response already overrides (a followed
+            // redirect marks a mock's response redirected).
+            const earlier = reflectApply(weakMapGet, responseOverrides, [response]);
+            reflectApply(weakMapSet, responseOverrides, [response,
+                earlier === undefined ? props : objectAssign(objectCreate(null), earlier, props)]);
+            return response;
+        }
         try {
             for (let i = 0; i < names.length; i++) {
                 defineProperty(response, names[i], { __proto__: null, value: props[names[i]], configurable: true });
@@ -1318,6 +1816,9 @@
     const MAX_REDIRECTS = 20;
     // Marks an init this file built to follow a mocked redirect, with the hop count.
     const REDIRECT_HOPS = typeof Symbol === 'function' ? Symbol('splicetapRedirectHops') : '__splicetapRedirectHops';
+    // RC-2: the inits this file builds to follow a mocked redirect, with
+    // their hop count (the snapshot of an init reads no symbol of it).
+    const redirectInitHops = new NativeWeakMap();
     // Headers that describe a request body, dropped when a redirect turns the request into a GET.
     const REQUEST_BODY_HEADERS = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 
@@ -1341,7 +1842,8 @@
             return Promise.reject(new TypeError('Failed to fetch'));
         }
 
-        const init = isRequestObj ? await requestInit(resource) : objectAssign({}, config || {});
+        // BUG-3: a Request's fields first, the page's init over them (as fetch does).
+        const init = isRequestObj ? copyRequestInit(await requestInit(resource), config || {}) : objectAssign({}, config || {});
         init.method = method;
         if ((status === 303 && method !== 'HEAD') || ((status === 301 || status === 302) && method === 'POST')) {
             init.method = 'GET';
@@ -1351,7 +1853,7 @@
             init.headers = headers;
         }
         init.redirect = 'follow';
-        init[REDIRECT_HOPS] = hops;
+        reflectApply(weakMapSet, redirectInitHops, [init, hops]);
 
         // Through this file's own fetch, not window.fetch: a page wrapper
         // around fetch would otherwise see one call twice.
@@ -1375,8 +1877,11 @@
         return out;
     }
 
+    // RC-10: a JSON MIME type as the WHATWG MIME Sniffing standard defines
+    // it — application/json, text/json, or a "+json" subtype. text/json
+    // responses were never patched.
     function isJsonMime(essence) {
-        return essence === 'application/json' || matches(/\+json$/, essence);
+        return isJsonMimeEssence(essence);
     }
 
     /**
@@ -1407,6 +1912,195 @@
         return essence === 'text/xml' || essence === 'application/xml' || matches(/\+xml$/, essence);
     }
 
+    // --- RC-6: XHR's text decoding ---
+    //
+    // A real response the XHR wrapper delivers (patch mode, a code
+    // response's fallthrough, a mocked redirect's network hop) is decoded as
+    // XHR decodes it: a byte order mark wins; then the overrideMimeType()
+    // charset, else the response's; then, for responseType '' and an XML
+    // type, the document's own XML declaration; else UTF-8. responseType
+    // 'json' is always UTF-8. It was a bare UTF-8 TextDecoder: latin-1 text
+    // came out as U+FFFD, and so did binary read through x-user-defined.
+
+    const MIME_TOKEN_CHARS = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+    const MIME_VALUE_CHARS = /^[\t\x20-\x7e\x80-\xff]*$/;
+    const isHttpSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+    /**
+     * A MIME type as WHATWG MIME Sniffing parses one: its essence and the
+     * first valid `charset` parameter (null for none), or null when the
+     * value is not a MIME type. `charset = x` (spaces) is no charset.
+     */
+    function parseMimeType(value) {
+        if (typeof value !== 'string') return null;
+        const text = trimHttpWhitespace(value);
+        const slash = indexOf(text, '/');
+        if (slash <= 0) return null;
+        const type = slice(text, 0, slash);
+        let pos = slash + 1;
+        while (pos < text.length && text[pos] !== ';') pos++;
+        const subtype = trimHttpWhitespace(slice(text, slash + 1, pos));
+        if (!matches(MIME_TOKEN_CHARS, type) || !matches(MIME_TOKEN_CHARS, subtype)) return null;
+        let charset = null;
+        while (pos < text.length) {
+            pos++; // past ';'
+            while (pos < text.length && isHttpSpace(text[pos])) pos++;
+            const nameStart = pos;
+            while (pos < text.length && text[pos] !== ';' && text[pos] !== '=') pos++;
+            const name = lower(slice(text, nameStart, pos));
+            if (pos >= text.length) break;
+            if (text[pos] === ';') continue;
+            pos++; // past '='
+            if (pos >= text.length) break;
+            let parameterValue = '';
+            if (text[pos] === '"') {
+                pos++;
+                while (pos < text.length && text[pos] !== '"') {
+                    if (text[pos] === '\\' && pos + 1 < text.length) pos++;
+                    parameterValue += text[pos];
+                    pos++;
+                }
+                while (pos < text.length && text[pos] !== ';') pos++;
+            } else {
+                const valueStart = pos;
+                while (pos < text.length && text[pos] !== ';') pos++;
+                parameterValue = trimHttpWhitespace(slice(text, valueStart, pos));
+                if (parameterValue === '') continue;
+            }
+            if (charset === null && name === 'charset' && matches(MIME_VALUE_CHARS, parameterValue)) {
+                charset = parameterValue;
+            }
+        }
+        return { __proto__: null, essence: lower(type) + '/' + lower(subtype), charset };
+    }
+
+    // Labels the Encoding Standard maps to its "replacement" encoding, which
+    // TextDecoder refuses: the whole body decodes to one U+FFFD.
+    const REPLACEMENT_LABELS = ['csiso2022kr', 'hz-gb-2312', 'iso-2022-cn', 'iso-2022-cn-ext', 'iso-2022-kr', 'replacement'];
+    const textDecoderDecode = NativeTextDecoder ? NativeTextDecoder.prototype.decode : null;
+    const textDecoderEncodingGet = protoGetter(NativeTextDecoder, 'encoding');
+    const stringFromCharCode = String.fromCharCode;
+    const STREAM_DECODE = { __proto__: null, stream: true };
+
+    /** The encoding a charset label names ('x-user-defined', 'replacement', or a TextDecoder name), or null. */
+    function encodingForLabel(label) {
+        if (typeof label !== 'string' || !NativeTextDecoder) return null;
+        const name = lower(trimHttpWhitespace(label));
+        if (name === 'x-user-defined') return name;
+        if (contains(REPLACEMENT_LABELS, name)) return 'replacement';
+        try {
+            const decoder = new NativeTextDecoder(name);
+            return textDecoderEncodingGet ? reflectApply(textDecoderEncodingGet, decoder, []) : name;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /** x-user-defined: ASCII as it is, 0x80-0xFF to U+F780-U+F7FF. */
+    function decodeUserDefined(bytes) {
+        let text = '';
+        const codes = [];
+        for (let i = 0; i < bytes.length; i++) {
+            const byte = bytes[i];
+            codes[codes.length] = byte < 0x80 ? byte : 0xf700 + byte;
+            if (codes.length === 4096) {
+                text += reflectApply(stringFromCharCode, null, codes);
+                codes.length = 0;
+            }
+        }
+        return codes.length ? text + reflectApply(stringFromCharCode, null, codes) : text;
+    }
+
+    /** The encoding an XML declaration at the start of `bytes` names, or null. */
+    function xmlDeclaredEncoding(bytes) {
+        const head = decodeUserDefined(bytes.length > 1024 ? new NativeUint8Array(bytes.buffer, bytes.byteOffset, 1024) : bytes);
+        const found = reflectApply(regexpExec, /^<\?xml\s[^>]*?\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')/, [head]);
+        if (!found) return null;
+        return encodingForLabel(found[1] !== undefined ? found[1] : found[2]);
+    }
+
+    /**
+     * A streaming decoder for an XHR response's bytes. `charset`: the
+     * overrideMimeType() or response charset label (null for none);
+     * `sniffXml`: responseType '' with an XML type, where the declaration
+     * names the encoding. `push(bytes)` returns the text those bytes end
+     * (it may hold back the first few until it has seen the BOM or the
+     * declaration); `end()` returns the rest.
+     */
+    function createXhrDecoder(charset, sniffXml, utf8Only) {
+        let encoding = null;
+        let decoder = null;
+        let held = null;
+        let replaced = false;
+        function choose(head, final) {
+            if (head.length < 3 && !final) return false;
+            let skip = 0;
+            const b0 = head[0];
+            const b1 = head[1];
+            if (b0 === 0xef && b1 === 0xbb && head[2] === 0xbf) { encoding = 'utf-8'; skip = 3; }
+            else if (!utf8Only && b0 === 0xfe && b1 === 0xff) { encoding = 'utf-16be'; skip = 2; }
+            else if (!utf8Only && b0 === 0xff && b1 === 0xfe) { encoding = 'utf-16le'; skip = 2; }
+            else if (utf8Only) encoding = 'utf-8';
+            else {
+                encoding = encodingForLabel(charset);
+                if (encoding === null && sniffXml) {
+                    if (!final && head.length < 1024 && indexOf(decodeUserDefined(head), '>') === -1) {
+                        encoding = null;
+                        return false;
+                    }
+                    encoding = xmlDeclaredEncoding(head);
+                }
+                if (encoding === null) encoding = 'utf-8';
+            }
+            if (encoding !== 'x-user-defined' && encoding !== 'replacement') {
+                decoder = new NativeTextDecoder(encoding, { __proto__: null, ignoreBOM: true });
+            }
+            held = skip ? new NativeUint8Array(head.buffer, head.byteOffset + skip, head.length - skip) : head;
+            return true;
+        }
+        function run(bytes, final) {
+            if (encoding === 'x-user-defined') return decodeUserDefined(bytes);
+            if (encoding === 'replacement') {
+                if (replaced || bytes.length === 0) return '';
+                replaced = true;
+                return '�';
+            }
+            return final
+                ? reflectApply(textDecoderDecode, decoder, [bytes])
+                : reflectApply(textDecoderDecode, decoder, [bytes, STREAM_DECODE]);
+        }
+        function join(a, b) {
+            if (!a || a.length === 0) return b;
+            const out = new NativeUint8Array(a.length + b.length);
+            out.set(a, 0);
+            out.set(b, a.length);
+            return out;
+        }
+        return {
+            __proto__: null,
+            push(chunk) {
+                const bytes = new NativeUint8Array(chunk.buffer || chunk, chunk.byteOffset || 0, chunk.byteLength);
+                if (encoding === null) {
+                    held = join(held, bytes);
+                    if (!choose(held, false)) return '';
+                    const first = held;
+                    held = null;
+                    return run(first, false);
+                }
+                return run(bytes, false);
+            },
+            end() {
+                if (encoding === null) {
+                    choose(held || new NativeUint8Array(0), true);
+                    const first = held;
+                    held = null;
+                    return run(first, true);
+                }
+                return run(new NativeUint8Array(0), true);
+            }
+        };
+    }
+
     /** A header's value from a plain header object, by name in any letter case. */
     function headerValue(headers, name) {
         if (!headers) return undefined;
@@ -1433,10 +2127,107 @@
             if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
                 return new TextEncoder().encode(body.toString()).byteLength;
             }
+            if (NativeFormData && body instanceof NativeFormData) return multipartByteLength(body);
         } catch (e) {
             // Unknown size: reported as 0.
         }
         return 0;
+    }
+
+    // RC-7: the size of a FormData as Chrome encodes it (multipart/form-data
+    // with a 38-character boundary): per entry a delimiter line, the
+    // Content-Disposition (name escaped, newlines normalised to CRLF; a file
+    // adds its filename and Content-Type), a blank line, the value (CRLF
+    // newlines) and CRLF; then the closing delimiter. Uploads of a FormData
+    // reported 0 bytes.
+    const MULTIPART_BOUNDARY_LENGTH = 38; // '----WebKitFormBoundary' + 16
+    const DELIMITER_LENGTH = 2 + MULTIPART_BOUNDARY_LENGTH + 2; // '--' boundary CRLF
+
+    /** Bytes `text` gains when each lone CR or LF becomes CRLF. */
+    function loneNewlines(text) {
+        let count = 0;
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '\r') {
+                if (text[i + 1] === '\n') i++;
+                else count++;
+            } else if (c === '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** UTF-8 length of a multipart header value: '"', CR and LF become %22, %0D, %0A. */
+    function escapedLength(text) {
+        let extra = 0;
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '"' || c === '\r' || c === '\n') extra += 2;
+        }
+        return utf8ByteLength(text) + extra;
+    }
+
+    function multipartByteLength(formData) {
+        let total = 0;
+        const entries = reflectApply(formDataEntries, formData, []);
+        for (let step = entries.next(); !step.done; step = entries.next()) {
+            const name = step.value[0];
+            const value = step.value[1];
+            // The name's newlines are normalised (one CRLF each), then escaped (%0D%0A).
+            const nameLength = escapedLength(name) + loneNewlines(name) * 3;
+            total += DELIMITER_LENGTH + 39 /* 'Content-Disposition: form-data; name=""' */ + nameLength;
+            if (typeof value === 'string') {
+                total += 4 + utf8ByteLength(value) + loneNewlines(value);
+            } else {
+                const type = value.type === '' ? 'application/octet-stream' : value.type;
+                total += 13 /* '; filename=""' */ + escapedLength(value.name) + 2 + 14 /* 'Content-Type: ' */ + utf8ByteLength(type) + 4 + value.size;
+            }
+            total += 2;
+        }
+        return total + 2 + MULTIPART_BOUNDARY_LENGTH + 4; // '--' boundary '--' CRLF
+    }
+
+    /** UTF-8 bytes of `text` (lone surrogates as U+FFFD), or null without TextEncoder. */
+    function utf8Bytes(text) {
+        try {
+            return new TextEncoder().encode(text);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function utf8ByteLength(text) {
+        const bytes = utf8Bytes(text);
+        return bytes ? bytes.byteLength : text.length;
+    }
+
+    /**
+     * RC-7: the length XHR expects a body to have — Content-Length, but
+     * only when the body is not content-encoded: Chrome's loaded counts
+     * decoded bytes, so an encoded body's length is not computable (0).
+     */
+    function expectedLengthOf(contentLength, contentEncoding) {
+        if (contentEncoding !== null && contentEncoding !== undefined && `${contentEncoding}` !== '') return 0;
+        if (contentLength === null || contentLength === undefined) return 0;
+        const text = trimHttpWhitespace(`${contentLength}`);
+        return matches(/^[0-9]+$/, text) ? Number(text) : 0;
+    }
+
+    function realExpectedLength(response) {
+        return expectedLengthOf(response.headers.get('content-length'), response.headers.get('content-encoding'));
+    }
+
+    /**
+     * A mock's expected length: its own Content-Length header when it sets
+     * one, else its body's length (it is a complete body, as a server with
+     * a Content-Length sends); none when it claims a Content-Encoding.
+     */
+    function mockExpectedLength(headers, bytes) {
+        const encoding = headerValue(headers, 'content-encoding');
+        const length = headerValue(headers, 'content-length');
+        if (length === undefined || length === null) return expectedLengthOf(bytes, encoding);
+        return expectedLengthOf(length, encoding);
     }
 
     // PER-47: DOMParser's input is a Trusted Types sink, so on a page that
@@ -1455,10 +2246,6 @@
     const ttCreatePolicy = trustedTypesFactory && trustedTypesFactory.createPolicy;
     const ttCreateHTML = window.TrustedTypePolicy ? window.TrustedTypePolicy.prototype.createHTML : null;
     let ttPolicy; // undefined: not tried yet; null: the page refused it
-    // F4: trustedTypes.defaultPolicy, read through the captured getter.
-    const ttDefaultPolicy = trustedTypesFactory
-        ? (Object.getOwnPropertyDescriptor(getPrototypeOf(trustedTypesFactory), 'defaultPolicy') || EMPTY_RECORD).get
-        : null;
 
     /** The parser input for `text`, or null when this page will not accept one. */
     function parserInput(text) {
@@ -1478,15 +2265,16 @@
     /**
      * PER-40: the Document an XHR exposes for an HTML or XML response, or
      * null for any other type, as natively. Never a string (PER-47).
+     * RC-8: `url` (the response's URL) is the document's URL.
      */
-    function buildDocument(text, essence) {
+    function buildDocument(text, essence, url) {
         const html = essence === 'text/html';
         if (!html && !isXmlMime(essence)) return null;
         const type = contains(DOM_PARSER_TYPES, essence) ? essence : 'application/xml';
         const input = parserInput(text);
         if (input !== null && domParse) {
             try {
-                return reflectApply(domParse, new NativeDOMParser(), [input, type]);
+                return withDocumentUrl(reflectApply(domParse, new NativeDOMParser(), [input, type]), url);
             } catch (e) {
                 // Fall through to the sink-free document.
             }
@@ -1494,30 +2282,105 @@
         try {
             const doc = document.implementation.createHTMLDocument('');
             doc.body.textContent = text;
-            return doc;
+            return withDocumentUrl(doc, url);
         } catch (e) {
             return null;
         }
     }
 
+    // RC-8: a document built for an XHR response reports the response's
+    // URL — doc.URL, doc.documentURI, and every node's baseURI (against
+    // the first <base href> of an HTML document) — through the Document
+    // and Node prototypes' getters, which read a WeakMap; hooked on first
+    // use, as Response's are (RC-12). It had the page's URL (DOMParser's).
+    // No API sets a document's URL, so what elements resolve internally
+    // (a.href, img.src, form.action…) still uses the page's.
+    const xhrDocumentUrls = new NativeWeakMap();
+    const DOCUMENT_URL_GETTERS = ['URL', 'documentURI'];
+    const ownerDocumentGet = protoGetter(window.Node, 'ownerDocument');
+    const documentQuerySelector = window.Document && window.Document.prototype
+        ? window.Document.prototype.querySelector
+        : null;
+    const elementGetAttribute = window.Element && window.Element.prototype
+        ? window.Element.prototype.getAttribute
+        : null;
+    let documentUrlHooked = false;
+
+    function withDocumentUrl(doc, url) {
+        if (!doc || typeof url !== 'string' || url === '') return doc;
+        reflectApply(weakMapSet, xhrDocumentUrls, [doc, url]);
+        if (!documentUrlHooked) {
+            documentUrlHooked = true;
+            const documentProto = window.Document && window.Document.prototype;
+            for (let i = 0; i < DOCUMENT_URL_GETTERS.length; i++) {
+                const name = DOCUMENT_URL_GETTERS[i];
+                hookGetter(documentProto, name, (current) => namedGetter(name, (self) => {
+                    const own = reflectApply(weakMapGet, xhrDocumentUrls, [self]);
+                    return own !== undefined ? own : reflectApply(current, self, []);
+                }));
+            }
+            hookGetter(window.Node && window.Node.prototype, 'baseURI', (current) => namedGetter('baseURI', (self) => {
+                const base = responseBaseUrl(self);
+                return base !== null ? base : reflectApply(current, self, []);
+            }));
+        }
+        return doc;
+    }
+
+    /** RC-8: a node's base URL when its document was built for a response, else null. */
+    function responseBaseUrl(node) {
+        const type = nodeTypeOf(node);
+        if (type === 0) return null;
+        let doc = node;
+        if (type !== NODE_DOCUMENT) {
+            try {
+                doc = ownerDocumentGet ? reflectApply(ownerDocumentGet, node, []) : null;
+            } catch (e) {
+                return null;
+            }
+        }
+        const url = doc ? reflectApply(weakMapGet, xhrDocumentUrls, [doc]) : undefined;
+        if (url === undefined) return null;
+        if (documentKind(doc) === 'html' && documentQuerySelector && elementGetAttribute) {
+            try {
+                const base = reflectApply(documentQuerySelector, doc, ['base[href]']);
+                if (base) return new NativeURL(reflectApply(elementGetAttribute, base, ['href']), url).href;
+            } catch (e) {
+                // An unparseable base: the document's URL.
+            }
+        }
+        return url;
+    }
+
     // --- F4: code responses ---
     //
     // A mock with response.mode 'code' runs the rule's code — the body of an
-    // async function of `request` — in this page, and serves what it returns
-    // through the same response builders as a static mock. It runs only
-    // while Settings allow it; otherwise, and whenever it cannot run, the
-    // request goes to the network with a note in the log.
+    // async function of `request` — and serves what it returns through the
+    // same response builders as a static mock. It runs only while Settings
+    // allow it; otherwise, and whenever it cannot run, the request goes to the
+    // network with a note in the log.
+    //
+    // SWS-4: the code no longer runs here. It used to be compiled in the page
+    // with the AsyncFunction constructor; it now runs as a user script in the
+    // USER_SCRIPT world (src/code-bridge.js, registered by the background
+    // through Chrome's User Scripts API), and this frame asks it for a run
+    // over the document. Nothing is compiled in the page.
 
     const CODE_OFF_NOTE = 'Code responses are turned off in Settings';
-    const CODE_CSP_NOTE = "Blocked by this page's Content-Security-Policy";
+    // Chrome 120-137 has no per-extension switch: Developer mode allows user
+    // scripts. Before 135 a page open when it was turned on needs a reload
+    // (no userScripts.execute to reach it).
+    const CODE_UNAVAILABLE_NOTE = "Code responses need Chrome's \u201cAllow User Scripts\u201d for SpliceTap (chrome://extensions \u2192 SpliceTap \u2192 Details; Developer mode before Chrome 138). Before Chrome 135, reload pages that were open when you turned it on";
+    const CODE_STALE_NOTE = 'This code response changed after the page loaded; reload the page to use it';
     const CODE_THREW_NOTE = 'Code response threw: ';
+    const CODE_INVALID_NOTE = CODE_THREW_NOTE + 'SyntaxError: the code does not parse; open the rule to fix it';
     const CODE_MESSAGE_MAX = 150;
     const ENVELOPE_KEYS = ['status', 'headers', 'body'];
 
-    // rule (a synced copy, replaced on every sync) -> its compiled function,
-    // or a {note} record when it cannot run.
-    const compiledCode = new NativeWeakMap();
-    let evalBlocked = false;
+    const CODE_PING_EVENT = '__splicetap_code_ping__';
+    const CODE_RUN_EVENT = '__splicetap_code_run__';
+    const CODE_RESULT_EVENT = '__splicetap_code_result__';
+    const CODE_RUN_TIMEOUT_MS = 30000;
 
     function noteRecord(note) {
         const record = objectCreate(null);
@@ -1535,54 +2398,51 @@
         return CODE_THREW_NOTE + slice(message, 0, CODE_MESSAGE_MAX);
     }
 
-    /**
-     * Can this page compile code at all? Probed with an empty function, so
-     * a refusal reports nothing of the rule: a CSP violation report and the
-     * page's securitypolicyviolation listeners get the source's first
-     * characters as `sample`. A Trusted Types default policy would be handed
-     * the source to approve, so a page with one is treated as refusing too.
-     * Both only ever tighten over a document's life, so a refusal is final.
-     */
-    function evalAllowed() {
-        if (evalBlocked) return false;
-        try {
-            if (ttDefaultPolicy && reflectApply(ttDefaultPolicy, trustedTypesFactory, []) !== null) {
-                evalBlocked = true;
-                return false;
-            }
-            reflectConstruct(AsyncFunction, []);
-            return true;
-        } catch (e) {
-            evalBlocked = true;
-            return false;
-        }
+    /** Is the bridge in this document? It cancels the ping, synchronously. */
+    function bridgePresent() {
+        const ping = new NativeCustomEvent(CODE_PING_EVENT, { __proto__: null, cancelable: true });
+        return reflectApply(eventDispatch, document, [ping]) === false;
+    }
+
+    // seq -> resolve, for runs the bridge has not answered yet.
+    const codeRuns = new NativeMap();
+    let codeSeq = 0;
+    document.addEventListener(CODE_RESULT_EVENT, (event) => {
+        const detail = eventDetail(event);
+        const seq = ownValue(detail, 'seq');
+        const resolve = reflectApply(mapGet, codeRuns, [seq]);
+        if (typeof resolve !== 'function') return;
+        reflectApply(mapDelete, codeRuns, [seq]);
+        resolve(toNullProto(detail));
+    }, true);
+
+    /** One run of the rule's code in the bridge: resolves the bridge's answer record. */
+    function bridgeRun(rule, key, request) {
+        return new Promise((resolve) => {
+            const seq = ++codeSeq;
+            const timer = setTimeout(() => {
+                reflectApply(mapDelete, codeRuns, [seq]);
+                resolve(noteRecord('Code response did not answer within 30 s'));
+            }, CODE_RUN_TIMEOUT_MS);
+            reflectApply(mapSet, codeRuns, [seq, (answer) => { clearTimeout(timer); resolve(answer); }]);
+            const ask = objectCreate(null);
+            ask.seq = seq;
+            ask.ruleId = rule && typeof rule.id === 'string' ? rule.id : '';
+            ask.key = key;
+            ask.request = request;
+            emit(CODE_RUN_EVENT, ask);
+        });
     }
 
     /**
-     * The rule's code as an async function of `request`, compiled once per
-     * synced rule — or a {note} record: code responses are off, the page's
-     * CSP forbids compiling, or the code does not parse.
-     *
-     * Strict mode, so the page cannot reach the function, or its source,
-     * through `caller`, `arguments.callee` or a stack trace's
-     * CallSite.getFunction().
+     * The rule's code as an async function of `request` that runs it in the
+     * bridge — or a {note} record: code responses are off, or the bridge is
+     * not in this page (the user has not allowed user scripts).
      */
-    function codeFunction(rule, code) {
+    function codeFunction(rule, key) {
         if (!tmState.settings || tmState.settings.allowCodeResponses !== true) return noteRecord(CODE_OFF_NOTE);
-        const cached = reflectApply(weakMapGet, compiledCode, [rule]);
-        if (cached) return cached;
-        let compiled;
-        if (!evalAllowed()) {
-            compiled = noteRecord(CODE_CSP_NOTE);
-        } else {
-            try {
-                compiled = reflectConstruct(AsyncFunction, ['request', '"use strict";' + code]);
-            } catch (error) {
-                compiled = noteRecord(error instanceof NativeEvalError ? CODE_CSP_NOTE : codeThrewNote(error));
-            }
-        }
-        reflectApply(weakMapSet, compiledCode, [rule, compiled]);
-        return compiled;
+        if (!bridgePresent()) return noteRecord(CODE_UNAVAILABLE_NOTE);
+        return (request) => bridgeRun(rule, key, request);
     }
 
     /** A request body as text for code: text, bytes (UTF-8), URLSearchParams or a Blob; else null. */
@@ -1686,7 +2546,7 @@
         out.statusText = status === 200 ? 'OK' : '';
         out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
         out.headers['x-splicetap'] = 'true';
-        out.headers['x-splicetap-rule'] = ruleMarker(rule.name);
+        out.headers['x-splicetap-rule'] = ruleMarker(rule);
         out.text = typeof text === 'string' ? text : '';
         return out;
     }
@@ -1697,7 +2557,12 @@
      */
     async function runCode(fn, request, rule) {
         try {
-            return codeResponse(await fn(request), rule);
+            const answer = await fn(request);
+            if (ownValue(answer, 'note') !== undefined) return answer;
+            if (ownValue(answer, 'missing') === true) return noteRecord(CODE_STALE_NOTE);
+            if (ownValue(answer, 'invalid') === true) return noteRecord(CODE_INVALID_NOTE);
+            if (ownValue(answer, 'ok') !== true) return noteRecord(CODE_THREW_NOTE + slice(`${ownValue(answer, 'error')}`, 0, CODE_MESSAGE_MAX));
+            return codeResponse(ownValue(answer, 'value'), rule);
         } catch (error) {
             return noteRecord(codeThrewNote(error));
         }
@@ -1715,23 +2580,201 @@
         // the common "installed but nothing to do" case. Chaos mode has no
         // rule dependency, so it must still gate this bail (correctness).
         // PER-7: named and sized like the native fetch (name 'fetch', length 1).
-        spliceTapFetch = function fetch(...args) {
-            if (!stateApplied) return heldFetch(this, args); // EARLY
-            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
-                return originalFetch.apply(this, args);
+        // SWS-6: method syntax, so it has no `prototype` and `new fetch()`
+        // throws, as the native one.
+        spliceTapFetch = ({
+            fetch(...args) {
+                if (!stateApplied) {
+                    if (!mayHold()) return reflectApply(originalFetch, this, args); // RA-1
+                    const held = snapshotFetchArgs(this, args); // EARLY
+                    return isArray(held) ? heldFetch(this, held) : held;
+                }
+                if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
+                    return originalFetch.apply(this, args);
+                }
+                const call = snapshotFetchArgs(this, args);
+                return isArray(call) ? reflectApply(handleInterceptedFetch, this, [Date.now(), call, false]) : call;
             }
-            return reflectApply(handleInterceptedFetch, this, [Date.now(), args, false]);
-        };
+        }).fetch;
+
+        // BUG-1: the request as it is at the call. Native fetch() copies the
+        // init — its headers and body — before it returns; the interceptor
+        // may wait (for the first state, a body read, a delay) before the
+        // request leaves, and used to send whatever the page's shared init
+        // object held by then.
+        //
+        // RC-2: which members are read is the browser's business, not a list
+        // here: a fixed list dropped every member it lacked
+        // (targetAddressSpace, privateToken, browsingTopics,
+        // adAuctionHeaders, sharedStorageWritable, and whatever comes next),
+        // so Chrome never saw them. The init is read once, by the browser's
+        // own Request constructor through a recording proxy; what it read is
+        // what the copy holds, and what is passed on.
+        //
+        // RC-1: fetch() never throws: arguments that constructor refuses go to
+        // the native fetch with what was read (a member whose getter threw
+        // throws again), so the page gets the browser's own rejection, with
+        // the browser's own message.
+        const requestGetter = (name) => (objectGetOwnPropertyDescriptor(NativeRequest.prototype, name) || EMPTY_RECORD).get;
+        const requestUrlOf = requestGetter('url');
+        const requestMethodOf = requestGetter('method');
+        const requestHeadersOf = requestGetter('headers');
+        const requestBodyOf = requestGetter('body');
+        const requestBodyUsed = requestGetter('bodyUsed');
+        const requestClone = NativeRequest.prototype.clone;
+        const NativeProxy = Proxy;
+        const reflectGet = Reflect.get;
+
+        /** A Request object of this realm's (a brand check, not instanceof: no page code runs). */
+        function isRequestObject(value) {
+            if (value === null || typeof value !== 'object' || !requestUrlOf) return false;
+            try {
+                reflectApply(requestUrlOf, value, []);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        /** A Request whose body native fetch() would take, unread and unused. */
+        function hasUnusedBody(request) {
+            try {
+                return !reflectApply(requestBodyUsed, request, []) &&
+                    (!requestBodyOf || reflectApply(requestBodyOf, request, []) !== null);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        /**
+         * The call's arguments as they are now ([resource, init, ...rest]),
+         * or — when fetch() itself must answer — its promise.
+         */
+        function snapshotFetchArgs(thisArg, args) {
+            try {
+                return snapshotFetchCall(thisArg, args);
+            } catch (e) {
+                // Not expected: leave the call to the browser.
+                return reflectApply(originalFetch, thisArg, args);
+            }
+        }
+
+        function snapshotFetchCall(thisArg, args) {
+            const input = args[0];
+            const init = args[1];
+            const inputIsRequest = isRequestObject(input);
+            let resource = input;
+            if (!inputIsRequest) {
+                if (args.length === 0 || typeof input === 'symbol') return reflectApply(originalFetch, thisArg, args);
+                // Converted once, as fetch does: a URL object changed after
+                // the call does not change the request.
+                try {
+                    resource = `${input}`;
+                } catch (error) {
+                    return Promise.reject(error);
+                }
+            }
+            const out = [resource];
+            for (let i = 1; i < args.length; i++) out[i] = args[i];
+            if (init === undefined || init === null) {
+                // A Request's body is the call's: taken now, as fetch() does
+                // (request.bodyUsed is true once it returns).
+                if (inputIsRequest && hasUnusedBody(input)) out[0] = takeRequest(input);
+                return out;
+            }
+            if (typeof init !== 'object' && typeof init !== 'function') {
+                return reflectApply(originalFetch, thisArg, [resource, init]); // not a RequestInit: the browser says so
+            }
+
+            const reads = objectCreate(null);
+            const keys = [];
+            let failedKey = null;
+            let failure;
+            const recorder = new NativeProxy(init, {
+                __proto__: null,
+                get(target, key) {
+                    let value;
+                    try {
+                        value = reflectGet(target, key);
+                    } catch (error) {
+                        if (typeof key === 'string') {
+                            failedKey = key;
+                            failure = error;
+                        }
+                        throw error;
+                    }
+                    if (typeof key !== 'string') return value;
+                    if (!hasOwn(reads, key)) keys[keys.length] = key;
+                    reads[key] = value;
+                    // The body is copied below, not here: a stream would be
+                    // taken, and an object's toString would run twice.
+                    return key === 'body' ? undefined : value;
+                }
+            });
+            const takesInputBody = inputIsRequest && hasUnusedBody(input);
+            let checked;
+            try {
+                // A Request whose body is not the call's to take is checked
+                // through a clone, so the check takes nothing.
+                const checkInput = inputIsRequest ? (takesInputBody ? reflectApply(requestClone, input, []) : input) : resolveUrl(resource);
+                checked = new NativeRequest(checkInput, recorder);
+            } catch (error) {
+                return replayToNative(thisArg, inputIsRequest ? input : resource, keys, reads, failedKey, failure);
+            }
+
+            const copy = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) {
+                const value = reads[keys[i]];
+                if (value !== undefined) copy[keys[i]] = value;
+            }
+            if (copy.method !== undefined && requestMethodOf) copy.method = reflectApply(requestMethodOf, checked, []);
+            // The headers as the constructor read them (the page's own
+            // object, record or list is not read again).
+            if (copy.headers !== undefined && requestHeadersOf) copy.headers = reflectApply(requestHeadersOf, checked, []);
+            if (copy.body !== undefined) copy.body = snapshotBody(copy.body);
+            const hops = reflectApply(weakMapGet, redirectInitHops, [init]);
+            if (hops !== undefined) copy[REDIRECT_HOPS] = hops;
+            out[1] = copy;
+            if (takesInputBody && (copy.body === undefined || copy.body === null)) {
+                out[0] = takeRequest(input); // the input's body is the call's (see above)
+            }
+            return out;
+        }
+
+        /** The page's Request, its body taken by a copy (bodyUsed is now true, as natively). */
+        function takeRequest(request) {
+            const taken = new NativeRequest(request);
+            reflectApply(weakMapSet, takenRequests, [taken, request]);
+            return taken;
+        }
+
+        /**
+         * RC-1: what fetch() answers for arguments the Request constructor
+         * refused: the same members, read once already, given to the native
+         * fetch — its rejection, its message.
+         */
+        function replayToNative(thisArg, input, keys, reads, failedKey, failure) {
+            const replay = objectCreate(null);
+            for (let i = 0; i < keys.length; i++) replay[keys[i]] = reads[keys[i]];
+            if (failedKey !== null) {
+                const thrown = failure;
+                defineProperty(replay, failedKey, {
+                    __proto__: null, enumerable: true, configurable: true, get() { throw thrown; }
+                });
+            }
+            return reflectApply(originalFetch, thisArg, [input, replay]);
+        }
         defineProperty(spliceTapFetch, 'length', { __proto__: null, value: 1 });
+        maskNative(spliceTapFetch);
         window.fetch = spliceTapFetch;
 
         /** EARLY: a fetch made before the first state, held for it. */
         async function heldFetch(thisArg, args) {
             const startedAt = Date.now();
             const init = args[1];
-            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? args[0].signal : null);
+            const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? requestSignal(args[0]) : null);
             await holdForState(signal);
-            if (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed())) {
+            if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
                 return reflectApply(originalFetch, thisArg, args);
             }
             return reflectApply(handleInterceptedFetch, thisArg, [startedAt, args, true]);
@@ -1754,9 +2797,9 @@
 
             // Q-13: honor AbortController/signal on the mock/patch paths (the
             // real originalFetch calls below already honor it themselves).
-            const signal = (config && config.signal) || (isRequestObj ? resource.signal : null);
+            const signal = (config && config.signal) || (isRequestObj ? requestSignal(resource) : null);
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // 1. Chaos Mode Check — network requests only (PER-48).
@@ -1777,8 +2820,10 @@
             // 3. Body text: only read it if some enabled rule needs graphql
             //    matching (perf: avoid consuming/reading the body otherwise).
             //    B2-F7: or has a payload condition.
+            // RA-2: and only when such a rule's URL and method match this
+            // request — a rule for one endpoint made every fetch wait.
             let bodyText = null;
-            if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+            if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                 bodyText = await readBodyText(resource, config, isRequestObj);
                 if (bodyText === null) {
                     log('A rule matches on the request body, but this request body could not be read as text', { url, method });
@@ -1791,7 +2836,7 @@
             let bodyRule = null;
             let bodyNote = null;
             if (tmState._hasRequestBodyRules && method !== 'GET' && method !== 'HEAD' && !(config && config[REDIRECT_HOPS])) {
-                const candidate = findRule({ url, method, headers, bodyText }, rawUrl, findMatchingRequestBodyRule, true);
+                const candidate = findRule({ url, method, headers, bodyText }, rawUrl, 'requestBody', true);
                 const rewritten = candidate && relayAlive()
                     ? await rewriteFetchBody(candidate, resource, config, isRequestObj, url, method)
                     : null;
@@ -1805,7 +2850,7 @@
                         config = args[1];
                         isRequestObj = false;
                         if (tmState._anyRuleUsesHeaders) headers = collectRequestHeaders(resource, config, false);
-                        if (tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) {
+                        if ((tmState._anyRuleUsesGraphQL || tmState._anyRuleUsesPayload) && bodyConditionApplies(url, rawUrl, method)) {
                             bodyText = await readBodyText(resource, config, false);
                         }
                     }
@@ -1903,9 +2948,13 @@
                     return withServedStatus(real, cfg, served);
                 }
 
+                // RC-11: the text, as .json() would decode it (UTF-8), so the
+                // merge can keep what it does not touch byte for byte.
+                let realText;
                 let data;
                 try {
-                    data = await real.clone().json();
+                    realText = await real.clone().text();
+                    data = jsonParse(realText);
                 } catch (e) {
                     log('Patch mode: real response is not valid JSON, returning it unmodified', e);
                     logInterception(rule, url, method, served.status, timing({ note: PATCH_NOT_JSON_NOTE }));
@@ -1920,18 +2969,18 @@
                     logInterception(rule, url, method, served.status, timing({ note: skipped }));
                     return withServedStatus(real, cfg, served);
                 }
-                const merged = jsonMergePatch(data, patchPayload);
+                const mergedText = jsonMergePatchText(realText, patchPayload, true);
 
                 if (cfg.delay > 0) {
                     await sleepAbortable(cfg.delay, signal);
                 }
                 if (signal && signal.aborted) {
-                    return Promise.reject(abortError());
+                    return Promise.reject(abortError(signal));
                 }
 
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched ${method} ${url} (Rule: ${rule.name})`);
                 logInterception(rule, url, method, served.status, timing());
@@ -1939,7 +2988,7 @@
                 // Q-28: a freshly constructed Response can't carry url,
                 // redirected or type, but patch mode is "the real response,
                 // plus a merge" — restore them from the real response.
-                return buildMockResponse(jsonStringify(toNullProto(merged)), served.status, served.statusText, mergedHeaders,
+                return buildMockResponse(mergedText, served.status, served.statusText, mergedHeaders,
                     { url: real.url, redirected: real.redirected, type: real.type });
             }
 
@@ -1950,7 +2999,7 @@
             let headerObj;
             let codeText = null;
             if (cfg.mode === 'code') {
-                const fn = codeFunction(rule, cfg.code);
+                const fn = codeFunction(rule, cfg.codeKey);
                 const produced = typeof fn === 'function'
                     ? await runCode(fn, codeRequest(url, method, collectRequestHeaders(resource, config, isRequestObj),
                         await fetchBodyTextForCode(resource, config, isRequestObj, method)), rule)
@@ -1972,7 +3021,7 @@
                 await sleepAbortable(cfg.delay, signal);
             }
             if (signal && signal.aborted) {
-                return Promise.reject(abortError());
+                return Promise.reject(abortError(signal));
             }
 
             // PER-42: a 3xx mock follows the request's redirect mode, as a
@@ -2001,7 +3050,7 @@
             }
 
             headerObj['x-splicetap'] = 'true';
-            headerObj['x-splicetap-rule'] = ruleMarker(rule.name);
+            headerObj['x-splicetap-rule'] = ruleMarker(rule);
 
             logInterception(rule, url, method, status, timing());
 
@@ -2035,13 +3084,15 @@
             // mode has no rule dependency, so it must still gate this bail.
             // EARLY: before the first state every instance is taken over, so
             // its send() can wait for it.
-            if (stateApplied && (!tmState.active || (tmState.rules.length === 0 && !isChaosModeActive() && !isCaptureArmed()))) {
+            if (stateApplied && (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed()))) {
                 return xhr;
             }
+            if (!stateApplied && realmDetached()) return xhr; // RA-1: nothing will ever answer here
             interceptXHR(xhr);
             return xhr;
         };
 
+        maskNative(XMLHttpRequestWrapper);
         installXHRWrapper(XMLHttpRequestWrapper);
     }
 
@@ -2070,6 +3121,9 @@
         window.XMLHttpRequest = Wrapper;
     }
 
+    // RA-3: EventTarget.prototype.addEventListener, before any page script.
+    const xhrEventTargetAdd = typeof globalThis.EventTarget === 'function' ? globalThis.EventTarget.prototype.addEventListener : null;
+
     /** Take over one XHR instance: every override is an own property (PER-43). */
     function interceptXHR(xhr) {
         // Request tracking
@@ -2090,7 +3144,7 @@
         let patchAbort = null;   // QA-6: AbortController for patch mode's real request
         let headersTimer = null;
         let mockTimeout = null;
-        let progressInterval = null;
+        let chunkTimer = null; // RC-7: the next part of a delayed mock's body
         let timeoutTimer = null; // PER-17
         let mockResponseHeaders = null; // Q-7: headers exposed via getResponseHeader(All)?
         let sendStart = 0;
@@ -2114,12 +3168,33 @@
         // EARLY: send() is waiting for the first state (holding), since
         // heldSince; `held` marks the request it then sent.
         let holding = false;
+        // BUG-12: true once `loadstart` has been fired for the current request.
+        let startFired = false;
+        // RA-3: that loadstart was fired by a held send(); the native send()'s
+        // own, if the request leaves through it, is a duplicate.
+        let heldStart = false;
         let heldSince = 0;
+        // BUG-1: send() was called and the native object may not know it yet
+        // (held, delayed or answered here): setRequestHeader() now throws, as
+        // it natively does once send() has been called.
+        let sendFlag = false;
         let held = false;
         // PER-42: the body a taken-over request sends, and the mocked
         // redirects it has followed.
         let requestBody = null;
         let redirectHops = 0;
+        // RC-7: the response body's progress, as Chrome reports it — bytes
+        // received, the expected length (Content-Length when not
+        // content-encoded; null until a flow sets it), and the 50 ms
+        // progress throttle (XMLHttpRequestProgressEventThrottle).
+        let receivedBytes = 0;
+        let expectedBytes = null;
+        let progressThrottle = null;
+        let progressDeferred = false;
+        let progressSent = false;
+        // RC-6: what overrideMimeType() set ({ essence, charset }), or null.
+        // Kept across open(), as the native override is.
+        let overrideMime = null;
 
         /** EARLY: a log outcome with elapsedMs from send() when the request was held. */
         function xhrTiming(fields) {
@@ -2133,19 +3208,20 @@
         const originalSetRequestHeader = xhr.setRequestHeader;
         const originalGetResponseHeader = xhr.getResponseHeader;
         const originalGetAllResponseHeaders = xhr.getAllResponseHeaders;
+        const originalOverrideMimeType = xhr.overrideMimeType;
 
         // Build the header set exposed to the page for a mocked response —
         // user headers (defaulted) plus the x-splicetap markers (Q-7).
         function buildMockHeaders(userHeaders, rule) {
             const merged = withDefaultContentType(userHeaders);
             merged['x-splicetap'] = 'true';
-            merged['x-splicetap-rule'] = ruleMarker(rule.name); // PER-12: same value as fetch
+            merged['x-splicetap-rule'] = ruleMarker(rule); // PER-12: same value as fetch
             return merged;
         }
 
-        /** A read-only own property standing in for the native one (PER-15 records it). */
+        /** A read-only own property standing in for the native one (PER-15 records it); RC-12: not enumerable, so Object.keys(xhr) and JSON.stringify(xhr) see none. */
         function setState(name, value) {
-            defineProperty(xhr, name, { __proto__: null, value, writable: false, enumerable: true, configurable: true });
+            defineProperty(xhr, name, { __proto__: null, value, writable: false, enumerable: false, configurable: true });
             overridden[name] = true;
         }
 
@@ -2163,7 +3239,9 @@
         function clearTimers() {
             if (headersTimer) { clearTimeout(headersTimer); headersTimer = null; }
             if (mockTimeout) { clearTimeout(mockTimeout); mockTimeout = null; }
-            if (progressInterval) { clearInterval(progressInterval); progressInterval = null; }
+            if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
+            // A deferred progress event survives: DONE flushes it (RC-7).
+            if (progressThrottle) { clearTimeout(progressThrottle); progressThrottle = null; }
             if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
         }
 
@@ -2217,10 +3295,10 @@
         // loadend before the response's headers arrive. Mocks fired none of
         // them, so upload progress UIs stayed at 0%. GET and HEAD send no
         // body, and a synchronous request reports no upload, as natively.
-        function startUpload(body) {
-            uploadPending = requestIsAsync && body !== null && body !== undefined &&
-                requestMethod !== 'GET' && requestMethod !== 'HEAD';
-            uploadTotal = uploadPending ? bodyByteLength(body) : 0;
+        // `extracted`: the body as send() extracts it (RC-3), null for none.
+        function startUpload(extracted) {
+            uploadPending = requestIsAsync && extracted !== null;
+            uploadTotal = uploadPending ? bodyByteLength(extracted.body) : 0;
             const upload = uploadPending && uploadTarget();
             if (upload) fireProgress(upload, 'loadstart', 0, uploadTotal, true);
         }
@@ -2268,6 +3346,66 @@
             }
         }
 
+        // RC-7: progress as Chrome reports it. Each part of the body that
+        // arrives moves to LOADING (the first) and fires `progress` —
+        // at most one per 50 ms: a part inside that window is deferred to
+        // its end, with readystatechange (LOADING) fired again before it,
+        // and DONE flushes one still deferred (readyState 4) before its
+        // readystatechange. `loaded` counts bytes; `total` is the expected
+        // length while `loaded` is within it, else 0 (not computable). A
+        // response with no body never reaches LOADING.
+        function fireBodyProgress(type) {
+            const expected = expectedBytes || 0;
+            const computable = expected > 0 && receivedBytes <= expected;
+            fireProgress(xhr, type, receivedBytes, computable ? expected : 0, computable);
+        }
+
+        function dispatchBodyProgress() {
+            if (xhr.readyState === 3 && progressSent) {
+                const gen = generation;
+                xhr.dispatchEvent(new Event('readystatechange'));
+                if (gen !== generation || mockDone || xhr.readyState !== 3) return;
+            }
+            progressSent = true;
+            fireBodyProgress('progress');
+        }
+
+        function armProgressThrottle() {
+            progressThrottle = later(() => {
+                progressThrottle = null;
+                if (!progressDeferred || mockDone) return;
+                progressDeferred = false;
+                dispatchBodyProgress();
+                if (!mockDone) armProgressThrottle();
+            }, 50);
+        }
+
+        /** `count` more bytes of the body arrived (the text state already includes them). */
+        function receiveBytes(count) {
+            receivedBytes += count;
+            if (!requestIsAsync) return;
+            if (xhr.readyState < 3) {
+                const gen = generation;
+                setState('readyState', 3);
+                xhr.dispatchEvent(new Event('readystatechange'));
+                if (gen !== generation || mockDone) return;
+            }
+            if (progressThrottle) {
+                progressDeferred = true;
+                return;
+            }
+            dispatchBodyProgress();
+            if (!mockDone) armProgressThrottle();
+        }
+
+        /** The text a textual responseType shows while LOADING. */
+        function setLoadingText(text) {
+            const responseType = xhr.responseType || '';
+            if (responseType !== '' && responseType !== 'text') return;
+            setState('responseText', text);
+            setState('response', text);
+        }
+
         /**
          * Take the request over from the native XHR. A real XHR fires
          * `loadstart` from inside send() (async requests only), and every
@@ -2283,11 +3421,20 @@
          * it. One late loadstart is better than two.
          */
         function takeOver(body) {
+            // RC-3: extracted now, as send() does: a Document serialised, a
+            // stream or object stringified, a mutable body copied. Every
+            // later re-issue (patch, code fallthrough, a redirect hop) and
+            // the upload's size use this. A body send() refuses throws here,
+            // before anything has changed.
+            const extracted = extractXhrBody(body, requestMethod);
             isMocked = true;
-            requestBody = body === undefined ? null : body;
+            requestBody = extracted;
             if (!requestIsAsync) return;
-            fireProgress(xhr, 'loadstart', 0, 0, false);
-            startUpload(body);
+            if (!startFired) { // RA-3: a send() held for the first state announced it already
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
+            startUpload(extracted);
         }
 
         /**
@@ -2299,7 +3446,16 @@
          */
         function failRequest(type) {
             clearTimers();
+            // BUG-12: a request held (before the first state, or by a delay
+            // rule) and failed before it left has not yet announced its
+            // start; the spec fires loadstart from send(), before any abort,
+            // timeout or error.
+            if (requestIsAsync && !startFired) {
+                startFired = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
             mockDone = true;
+            progressDeferred = false; // RC-7: an error drops a deferred progress event
             mockResponseHeaders = objectCreate(null);
             const responseType = xhr.responseType || '';
             if (overridden.responseText) setState('responseText', '');
@@ -2346,13 +3502,16 @@
             let pageValue = limit;
             const budget = (value) => (value > 0 ? Math.max(1, value - elapsed) : value);
             reflectApply(setter, xhr, [budget(limit)]);
-            defineProperty(xhr, 'timeout', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
-                enumerable: true,
+                enumerable: false, // RC-12
                 get() { return pageValue; },
                 set(value) { pageValue = value; reflectApply(setter, xhr, [budget(value)]); }
-            });
+            };
+            maskNative(accessor.get, 'get timeout'); // RA-5
+            maskNative(accessor.set, 'set timeout');
+            defineProperty(xhr, 'timeout', accessor);
             overridden.timeout = true;
             restoreTimeout = () => reflectApply(setter, xhr, [pageValue]);
         }
@@ -2360,7 +3519,7 @@
         // PER-40: responseXML, as natively — for responseType 'document' the
         // response itself; for '' an XML response parsed on first read (HTML
         // is only parsed for 'document'); otherwise null.
-        function defineResponseXML(responseType, responseText, essence, documentValue) {
+        function defineResponseXML(responseType, responseText, essence, documentValue, documentUrl) {
             if (responseType === 'document') {
                 setState('responseXML', documentValue);
                 return;
@@ -2371,19 +3530,48 @@
             }
             let parsed;
             let built = false;
-            defineProperty(xhr, 'responseXML', {
+            const accessor = {
                 __proto__: null,
                 configurable: true,
-                enumerable: true,
+                enumerable: false, // RC-12
                 get() {
                     if (!built) {
                         built = true;
-                        parsed = buildDocument(responseText, essence);
+                        parsed = buildDocument(responseText, essence, documentUrl);
                     }
                     return parsed;
                 }
-            });
+            };
+            maskNative(accessor.get, 'get responseXML'); // RA-5
+            defineProperty(xhr, 'responseXML', accessor);
             overridden.responseXML = true;
+        }
+
+        /** RC-6: the response's type, as overrideMimeType() left it ('' for none). */
+        function finalEssence(headers) {
+            return overrideMime ? overrideMime.essence : mimeEssence(headerValue(headers, 'content-type'));
+        }
+
+        /**
+         * RC-6: a decoder for a real response with this Content-Type, as XHR
+         * decodes for the current responseType and overrideMimeType().
+         */
+        function responseDecoder(contentType) {
+            const responseType = xhr.responseType || '';
+            if (responseType === 'json') return createXhrDecoder(null, false, true);
+            const response = parseMimeType(contentType);
+            const charset = overrideMime && overrideMime.charset !== null
+                ? overrideMime.charset
+                : (response ? response.charset : null);
+            // Without a (valid) Content-Type, XHR takes the response as text/xml.
+            const essence = overrideMime ? overrideMime.essence : (response ? response.essence : 'text/xml');
+            const sniffXml = (responseType === '' || responseType === 'document') && isXmlMime(essence);
+            return createXhrDecoder(charset, sniffXml, false);
+        }
+
+        function decodeResponse(buffer, contentType) {
+            const decoder = responseDecoder(contentType);
+            return decoder.push(new NativeUint8Array(buffer)) + decoder.end();
         }
 
         // `rawBody` (optional): the response's own bytes, for a real
@@ -2393,21 +3581,35 @@
         function finishMock(responseText, status, statusText, headers, rawBody, responseUrl) {
             if (isAborted || mockDone) return;
             clearTimers();
+            const gen = generation;
             try {
                 completeUpload();
-                advanceTo(3, status, statusText, headers);
+                advanceTo(2, status, statusText, headers);
+                if (gen !== generation || mockDone) return;
                 // Real responses report the URL that was fetched; a mock
                 // left it empty. (fetch mocks already set response.url.)
+                let documentUrl = '';
                 try {
-                    setState('responseURL', responseUrl || new NativeURL(requestAbsUrl).href);
+                    documentUrl = responseUrl || new NativeURL(requestAbsUrl).href;
+                    setState('responseURL', documentUrl);
                 } catch (e) {
                     // unparseable URL — leave responseURL as the browser has it
                 }
                 mockResponseHeaders = headers || {};
 
+                // RC-7: what has not arrived yet arrives now, in one part:
+                // LOADING and a progress event (not for an empty body).
+                const bytes = rawBody ? rawBody.byteLength : utf8ByteLength(responseText);
+                if (expectedBytes === null) expectedBytes = mockExpectedLength(headers, bytes);
+                if (bytes > receivedBytes) {
+                    setLoadingText(responseText);
+                    receiveBytes(bytes - receivedBytes);
+                    if (gen !== generation || mockDone) return;
+                }
+
                 // Q-7: respect responseType instead of always returning text.
                 const responseType = xhr.responseType || '';
-                const essence = mimeEssence(headerValue(headers, 'content-type'));
+                const essence = finalEssence(headers);
                 let responseValue = responseText;
                 if (responseType === 'json') {
                     try {
@@ -2425,20 +3627,21 @@
                     }
                 } else if (responseType === 'blob' && typeof Blob !== 'undefined') {
                     try {
-                        responseValue = new Blob([rawBody || responseText], { type: essence });
+                        // RC-6: Chrome's type for a response with none is text/xml.
+                        responseValue = new Blob([rawBody || responseText], { type: essence || 'text/xml' });
                     } catch (e) {
                         // keep text fallback
                     }
                 } else if (responseType === 'document') {
                     // QA-7 / PER-40 / PER-47: a Document for HTML or XML,
                     // null for anything else — never the text.
-                    responseValue = buildDocument(responseText, essence);
+                    responseValue = buildDocument(responseText, essence, documentUrl);
                 }
 
                 setState('responseText', responseText);
                 setState('response', responseValue);
                 if (responseType === '' || responseType === 'document') {
-                    defineResponseXML(responseType, responseText, essence, responseValue);
+                    defineResponseXML(responseType, responseText, essence, responseValue, documentUrl);
                 }
                 setState('status', status);
                 setState('statusText', statusText);
@@ -2447,9 +3650,17 @@
                 // handler is the silent after-completion kind.
                 mockDone = true;
 
+                // RC-7: a progress event the throttle still holds fires
+                // now, at DONE, before its readystatechange.
+                if (progressThrottle) { clearTimeout(progressThrottle); progressThrottle = null; }
+                if (progressDeferred && requestIsAsync) {
+                    progressDeferred = false;
+                    fireBodyProgress('progress');
+                    if (gen !== generation) return;
+                }
                 xhr.dispatchEvent(new Event('readystatechange'));
-                fireProgress(xhr, 'load', responseText.length, responseText.length, true);
-                fireProgress(xhr, 'loadend', responseText.length, responseText.length, true);
+                fireBodyProgress('load');
+                fireBodyProgress('loadend');
             } catch (error) {
                 console.error('Error processing mock response:', error);
                 if (!mockDone) failRequest('error');
@@ -2475,8 +3686,6 @@
 
         // The timers that deliver a built response (static mocks, F4 code).
         function scheduleMockDelivery(responseText, status, statusText, headers, delay) {
-            const totalBytes = responseText.length;
-
             // PER-42: a 3xx with a Location is followed, as a real one is —
             // invisibly: readyState stays OPENED until the final response.
             const location = redirectLocation(status, headers);
@@ -2492,37 +3701,51 @@
                 return;
             }
 
-            // The upload finishes, then HEADERS_RECEIVED and LOADING, on a
-            // later task — as a real response's do, never inside send().
+            const wait = delay > 10 ? delay : 10;
+            const encoded = utf8Bytes(responseText);
+            const bytes = encoded ? encoded.byteLength : responseText.length;
+            expectedBytes = mockExpectedLength(headers, bytes);
+
+            // The upload finishes, then HEADERS_RECEIVED, on a later task —
+            // as a real response's do, never inside send().
             headersTimer = later(() => {
                 headersTimer = null;
                 completeUpload();
-                advanceTo(3, status, statusText, headers);
-
-                if (delay > 50) {
-                    // Genuinely delayed mocks: emit a few incremental progress
-                    // ticks sized to the real body so percentage-based UIs see
-                    // real, non-fictitious movement.
-                    let bytesLoaded = 0;
-                    const stepSize = (totalBytes / 5) || 1;
-                    progressInterval = setInterval(() => {
-                        bytesLoaded = Math.min(bytesLoaded + stepSize, totalBytes);
-                        fireProgress(xhr, 'progress', bytesLoaded, totalBytes, true);
-                    }, 50);
-                }
+                advanceTo(2, status, statusText, headers);
             }, 0);
+
+            // RC-7: a delayed mock's body arrives over the delay, in four
+            // parts of whole bytes (the fifth is delivered with DONE), each
+            // reported as a native part is: LOADING with the text so far
+            // and a progress event, never the same total twice. A mock
+            // with no delay arrives in one part.
+            if (delay > 50 && requestIsAsync && encoded && bytes > 1) {
+                const PARTS = 5;
+                let part = 1;
+                const prefixDecoder = NativeTextDecoder ? new NativeTextDecoder() : null;
+                let shown = '';
+                const nextPart = () => {
+                    chunkTimer = null;
+                    if (mockDone || isAborted) return;
+                    const loaded = Math.floor(bytes * part / PARTS);
+                    if (loaded > receivedBytes && loaded < bytes && xhr.readyState >= 2) {
+                        if (prefixDecoder) {
+                            shown += reflectApply(textDecoderDecode, prefixDecoder,
+                                [new NativeUint8Array(encoded.buffer, receivedBytes, loaded - receivedBytes), STREAM_DECODE]);
+                        }
+                        setLoadingText(shown);
+                        receiveBytes(loaded - receivedBytes);
+                    }
+                    part++;
+                    if (part < PARTS) chunkTimer = later(nextPart, wait / PARTS);
+                };
+                chunkTimer = later(nextPart, wait / PARTS);
+            }
 
             mockTimeout = later(() => {
                 mockTimeout = null;
-                if (progressInterval) {
-                    clearInterval(progressInterval);
-                    progressInterval = null;
-                }
-                // Always land on a 100%-loaded progress event right before
-                // delivery, whether or not the interval above ran.
-                fireProgress(xhr, 'progress', totalBytes, totalBytes, true);
                 finishMock(responseText, status, statusText, headers);
-            }, delay > 10 ? delay : 10);
+            }, wait);
         }
 
         /**
@@ -2582,7 +3805,7 @@
             if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
 
             const rule = findRule({
-                url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(requestBody)
+                url: target, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(requestBody ? requestBody.body : null)
             }, target, null, true);
             if (!rule || !relayAlive()) {
                 hopToNetwork();
@@ -2613,13 +3836,13 @@
             }
             const cfg = getResponseConfig(rule);
             if (cfg.mode === 'patch') {
-                runPatchFlow(rule, requestBody);
+                runPatchFlow(rule);
                 return;
             }
             if (cfg.mode === 'code') {
-                const fn = codeFunction(rule, cfg.code);
+                const fn = codeFunction(rule, cfg.codeKey);
                 if (typeof fn === 'function') {
-                    runCodeFlow(rule, fn, requestBody);
+                    runCodeFlow(rule, fn);
                 } else {
                     logAtLoadend(rule, target, requestMethod, { __proto__: null, startedAt: sendStart, note: fn.note });
                     hopToNetwork();
@@ -2708,10 +3931,35 @@
             const stale = () => gen !== generation || mockDone;
             armTimeout();
             (async () => {
-                const real = await fetchForXHR(requestBody, stale);
+                const real = await fetchForXHR(stale);
                 if (!real || stale()) return;
                 await deliverStreaming(real, responseHeaderRecord(real), stale);
             })();
+        }
+
+        /**
+         * RC-3 / RC-4: the request headers a re-issued request sends, as
+         * XHR's author request headers: setRequestHeader() calls in order, a
+         * repeated name combined ("first, second" — the record kept only the
+         * last value), without those a redirect's GET conversion dropped;
+         * then the Content-Type send() derives from the body.
+         */
+        function headersForFetch(extracted) {
+            const headers = new NativeHeaders();
+            for (let i = 0; i < requestHeaderList.length; i++) {
+                const entry = requestHeaderList[i];
+                if (!hasOwn(requestHeaders, lower(String(entry[0])))) continue;
+                headers.append(entry[0], entry[1]);
+            }
+            if (extracted) {
+                const type = headers.get('content-type');
+                if (type === null) {
+                    if (extracted.type) headers.set('Content-Type', extracted.type);
+                } else if (extracted.utf8) {
+                    headers.set('Content-Type', withUtf8Charset(type));
+                }
+            }
+            return headers;
         }
 
         /**
@@ -2723,19 +3971,22 @@
          * patch failure used to fall back to originalSend(), so a non-JSON
          * or empty response (text, a 204) reached the server twice.
          */
-        async function fetchForXHR(body, stale) {
+        async function fetchForXHR(stale) {
             try {
                 // S-7/Q-18: map withCredentials instead of hard-coding
                 // 'include'. QA-6: with a signal, so xhr.abort() cancels
                 // the request itself, not just its delivery. No prototype:
                 // fetch reads the members an init lacks through it (F3's
-                // body may be rule data).
+                // body may be rule data). RC-3: the body send() extracted
+                // (none once a redirect made the request a GET); RC-4: every
+                // header value the page set.
+                const extracted = requestMethod === 'GET' || requestMethod === 'HEAD' ? null : requestBody;
                 patchAbort = new AbortController();
                 return await originalFetch(requestUrl, {
                     __proto__: null,
                     method: requestMethod,
-                    headers: requestHeaders,
-                    body: body ?? undefined,
+                    headers: headersForFetch(extracted),
+                    body: extracted ? extracted.body : undefined,
                     credentials: xhr.withCredentials ? 'include' : 'same-origin',
                     signal: patchAbort.signal
                 });
@@ -2756,14 +4007,14 @@
         }
 
         // Patch mode: one real request through fetch, merged and delivered.
-        function runPatchFlow(rule, body) {
+        function runPatchFlow(rule) {
             const cfg = getResponseConfig(rule);
             const gen = generation;
             const stale = () => gen !== generation || mockDone;
             armTimeout();
 
             (async () => {
-                const real = await fetchForXHR(body, stale);
+                const real = await fetchForXHR(stale);
                 if (!real || stale()) return;
 
                 const realHeaders = responseHeaderRecord(real);
@@ -2790,7 +4041,7 @@
                 if (stale()) return;
                 patchAbort = null;
 
-                const realText = new TextDecoder().decode(rawBody);
+                const realText = decodeResponse(rawBody, real.headers.get('content-type')); // RC-6
                 let mergedText;
                 try {
                     const data = jsonParse(realText);
@@ -2800,15 +4051,17 @@
                     const skipped = patchSkipReason(data, patchPayload);
                     if (skipped) {
                         logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: skipped }));
+                        expectedBytes = realExpectedLength(real);
                         finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                         return;
                     }
-                    mergedText = jsonStringify(toNullProto(jsonMergePatch(data, patchPayload)));
+                    mergedText = jsonMergePatchText(realText, patchPayload, true); // RC-11
                 } catch (error) {
                     // Not JSON (or nothing to merge into): deliver the real
                     // response unchanged, as fetch does.
                     log('XHR patch mode: real response is not valid JSON, delivering it unmodified', error);
                     logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming({ note: PATCH_NOT_JSON_NOTE }));
+                    expectedBytes = realExpectedLength(real);
                     finishMock(realText, served.status, served.statusText, realHeaders, rawBody, real.url);
                     return;
                 }
@@ -2816,13 +4069,17 @@
                 // PER-41: without the real body's length and encoding.
                 const mergedHeaders = patchedHeaders(real.headers);
                 mergedHeaders['x-splicetap'] = 'true';
-                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule.name);
+                mergedHeaders['x-splicetap-rule'] = ruleMarker(rule);
 
                 log(`Patched XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name})`);
                 logInterception(rule, requestAbsUrl, requestMethod, served.status, xhrTiming());
 
-                finishMock(mergedText, served.status, cfg.patchStatus !== null ? served.statusText : (real.statusText || 'OK'),
-                    mergedHeaders, undefined, real.url);
+                // RC-9: the real reason phrase as it is — '' over HTTP/2 —
+                // as the fetch path serves it (it was `|| 'OK'`).
+                // RC-7: a length was announced for the real body: the
+                // patched one's is reported instead (no length, none).
+                expectedBytes = realExpectedLength(real) > 0 ? utf8ByteLength(mergedText) : 0;
+                finishMock(mergedText, served.status, served.statusText, mergedHeaders, undefined, real.url);
             })();
         }
 
@@ -2832,21 +4089,22 @@
          * that throws hands the request to the network through fetch, as
          * patch mode does — the native send() would announce it twice.
          */
-        function runCodeFlow(rule, fn, body) {
+        function runCodeFlow(rule, fn) {
             const cfg = getResponseConfig(rule);
             const gen = generation;
             const stale = () => gen !== generation || mockDone;
             armTimeout();
 
             (async () => {
-                const request = codeRequest(requestAbsUrl, requestMethod, requestHeaders, await bodyTextForCode(body));
+                const request = codeRequest(requestAbsUrl, requestMethod, requestHeaders,
+                    await bodyTextForCode(requestBody ? requestBody.body : null));
                 const produced = await runCode(fn, request, rule);
                 if (stale()) return;
 
                 if (produced.note !== undefined) {
                     log(`Code response not served for XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name}): ${produced.note}`);
                     logAtLoadend(rule, requestAbsUrl, requestMethod, { __proto__: null, startedAt: sendStart, note: produced.note });
-                    const real = await fetchForXHR(body, stale);
+                    const real = await fetchForXHR(stale);
                     if (!real || stale()) return;
                     await deliverStreaming(real, responseHeaderRecord(real), stale);
                     return;
@@ -2871,15 +4129,15 @@
             const statusText = served ? served.statusText : real.statusText;
             completeUpload();
             advanceTo(2, status, statusText, headers);
-            const responseType = xhr.responseType || '';
-            const textual = responseType === '' || responseType === 'text';
-            const total = Number(real.headers.get('content-length')) || 0;
+            // RC-7: Content-Length is the expected length only when the body
+            // is not content-encoded (it counts encoded bytes; loaded does not).
+            expectedBytes = realExpectedLength(real);
             const chunks = [];
             let loaded = 0;
             let text = '';
             if (real.body) {
                 const reader = real.body.getReader();
-                const decoder = new TextDecoder();
+                const decoder = responseDecoder(real.headers.get('content-type')); // RC-6
                 for (;;) {
                     let step;
                     try {
@@ -2895,15 +4153,15 @@
                     if (step.done) break;
                     chunks.push(step.value);
                     loaded += step.value.byteLength;
-                    text += decoder.decode(step.value, { stream: true });
-                    advanceTo(3, status, statusText, headers);
-                    if (textual) {
-                        setState('responseText', text);
-                        setState('response', text);
+                    text += decoder.push(step.value);
+                    setLoadingText(text);
+                    receiveBytes(step.value.byteLength);
+                    if (stale()) {
+                        reader.cancel().catch(() => {});
+                        return;
                     }
-                    fireProgress(xhr, 'progress', loaded, total, total > 0);
                 }
-                text += decoder.decode();
+                text += decoder.end();
             }
             patchAbort = null;
             const raw = new Uint8Array(loaded);
@@ -2913,6 +4171,22 @@
                 offset += chunks[i].byteLength;
             }
             finishMock(text, status, statusText, headers, raw.buffer, real.url);
+        }
+
+        // RA-3: a send() held for the first state fires loadstart from inside
+        // send(), as natively; when the request then leaves through the
+        // native send(), that one's own loadstart is the second, and is
+        // stopped here. This listener is the object's first (the page has
+        // had no chance to add one), so no page listener sees the duplicate.
+        // Not on xhr.upload: a listener there makes a cross-origin request
+        // preflighted.
+        if (!stateApplied && xhrEventTargetAdd) {
+            reflectApply(xhrEventTargetAdd, xhr, ['loadstart', function onNativeLoadstart(event) {
+                if (heldStart && event.isTrusted) {
+                    heldStart = false;
+                    event.stopImmediatePropagation();
+                }
+            }]);
         }
 
         // Override open
@@ -2933,12 +4207,22 @@
             pendingRedirect = null;
             logEpoch++;
             holding = false; // EARLY: a held send() of the last request stands down (generation)
+            startFired = false;
+            heldStart = false;
+            sendFlag = false;
             heldSince = 0;
             held = false;
             requestBody = null;
             redirectHops = 0;
+            receivedBytes = 0;
+            expectedBytes = null;
+            progressDeferred = false;
+            progressSent = false;
 
-            requestMethod = String(method).toUpperCase();
+            // RC-5: normalised as XHR's open() does — only DELETE, GET, HEAD,
+            // OPTIONS, POST and PUT are upper-cased; open('patch') sends
+            // "patch" (it was sent as PATCH, which hid the app's bug).
+            requestMethod = normalizeMethod(String(method));
             requestUrl = url instanceof NativeURL ? url.href : String(url);
             requestAbsUrl = resolveUrl(requestUrl);
             sourceUrl = requestUrl;
@@ -3049,6 +4333,18 @@
             return reflectApply(originalGetResponseHeader, this, arguments);
         });
 
+        // RC-6: overrideMimeType() is recorded, so a response this wrapper
+        // delivers is decoded (and typed) by it, as a native one is.
+        defineOwn(xhr, 'overrideMimeType', function overrideMimeType(mime) {
+            if (isMocked && overridden.readyState && (xhr.readyState === 3 || xhr.readyState === 4)) {
+                throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.",
+                    'InvalidStateError');
+            }
+            const result = reflectApply(originalOverrideMimeType, this, arguments);
+            overrideMime = parseMimeType(String(mime)) || { __proto__: null, essence: 'application/octet-stream', charset: null };
+            return result;
+        });
+
         defineOwn(xhr, 'getAllResponseHeaders', function getAllResponseHeaders() {
             if (isMocked && mockResponseHeaders) {
                 const keys = objectKeys(mockResponseHeaders);
@@ -3091,8 +4387,21 @@
                 let current = 0;
                 try { current = xhr.timeout; } catch (e) { /* no timeout */ }
                 passTimeoutBudget(current, Date.now() - heldSince);
-                reflectApply(sendOverride, xhr, args);
+                try {
+                    reflectApply(sendOverride, xhr, args);
+                } catch (error) {
+                    // RA-1: released because the frame was removed — its
+                    // document is gone, and so is anyone to tell.
+                    if (!realmDetached()) throw error;
+                }
             });
+            // RA-3: loadstart from inside send(), as natively, though the
+            // request waits (an upload's loadstart comes when it leaves).
+            if (gen === generation && holding && !startFired) {
+                startFired = true;
+                heldStart = true;
+                fireProgress(xhr, 'loadstart', 0, 0, false);
+            }
         }
 
         // Override send — this is where matching now happens (headers + body are only known here)
@@ -3103,11 +4412,18 @@
                 throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.",
                     'InvalidStateError');
             }
+            // RA-1: a removed frame's (or a page going away) cannot wait.
+            if (!stateApplied && heldSince === 0 && !mayHold()) {
+                sendFlag = true;
+                return reflectApply(originalSend, this, arguments);
+            }
             // EARLY: synchronous XHR cannot wait, and passes through.
             if (!stateApplied && requestIsAsync && heldSince === 0) {
-                holdSend(arguments.length > 0 ? [body] : []);
+                sendFlag = true;
+                holdSend(arguments.length > 0 ? [snapshotBody(body)] : []); // BUG-1
                 return undefined;
             }
+            sendFlag = true;
             const resumedFrom = heldSince;
             heldSince = 0;
             held = resumedFrom > 0;
@@ -3139,7 +4455,7 @@
             if (tmState._hasRequestBodyRules && requestMethod !== 'GET' && requestMethod !== 'HEAD') {
                 const bodyRule = findRule({
                     url: sourceAbsUrl, method: requestMethod, headers: requestHeaders, bodyText: xhrBodyText(body)
-                }, sourceUrl, findMatchingRequestBodyRule, true);
+                }, sourceUrl, 'requestBody', true);
                 const rewritten = bodyRule && relayAlive()
                     ? rewriteRequestBody(bodyRule, body, { __proto__: null, url: sourceAbsUrl, method: requestMethod })
                     : null;
@@ -3305,13 +4621,14 @@
                     timeoutTimer = later(() => { timeoutTimer = null; failRequest('timeout'); }, limit);
                     return undefined;
                 }
+                const delayedBody = snapshotBody(body); // BUG-1: as it was at send()
                 mockTimeout = later(() => {
                     mockTimeout = null;
                     isMocked = false; // hand off to the real network request
                     let current = 0;
                     try { current = xhr.timeout; } catch (e) { /* no timeout */ }
                     passTimeoutBudget(current, Date.now() - sendStart);
-                    reflectApply(originalSend, xhr, [body]);
+                    reflectApply(originalSend, xhr, [delayedBody]);
                 }, rule.delayMs);
                 return undefined;
             }
@@ -3321,21 +4638,21 @@
 
                 if (cfg.mode === 'patch') {
                     takeOver(body);
-                    runPatchFlow(rule, body);
+                    runPatchFlow(rule);
                     return undefined;
                 }
 
                 // F4: off in Settings, or refused by the page's CSP, is
                 // known now — the native send() takes the request as is.
                 if (cfg.mode === 'code') {
-                    const fn = codeFunction(rule, cfg.code);
+                    const fn = codeFunction(rule, cfg.codeKey);
                     if (typeof fn !== 'function') {
                         log(`Code response not served for XHR ${requestMethod} ${requestUrl} (Rule: ${rule.name}): ${fn.note}`);
                         logAtLoadend(rule, requestAbsUrl, requestMethod, { __proto__: null, startedAt: sendStart, note: fn.note });
                         return reflectApply(originalSend, this, sendArgs);
                     }
                     takeOver(body);
-                    runCodeFlow(rule, fn, body);
+                    runCodeFlow(rule, fn);
                     return undefined;
                 }
 
@@ -3358,9 +4675,20 @@
         // Override setRequestHeader — record it AND always call through so
         // headers still reach the network for the passthrough case.
         defineOwn(xhr, 'setRequestHeader', function setRequestHeader(name, value) {
-            requestHeaders[String(name).toLowerCase()] = value;
-            requestHeaderList.push([name, value]);
-            return reflectApply(originalSetRequestHeader, this, arguments);
+            if (sendFlag) {
+                throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.",
+                    'InvalidStateError');
+            }
+            // The native call first: a name or value it refuses throws
+            // before anything is recorded.
+            const result = reflectApply(originalSetRequestHeader, this, arguments);
+            // RC-4: a repeated name combines ("first, second"), as XHR's
+            // author request headers do; the record kept only the last.
+            const key = lower(String(name));
+            const text = trimHttpWhitespace(String(value));
+            requestHeaders[key] = hasOwn(requestHeaders, key) ? requestHeaders[key] + ', ' + text : text;
+            requestHeaderList[requestHeaderList.length] = [name, value];
+            return result;
         });
     }
 
@@ -3409,11 +4737,12 @@
                     'this DOM object constructor cannot be called as a function.');
             }
             const args = arguments;
-            if (stateApplied && (!tmState.active || tmState.rules.length === 0)) {
+            if (stateApplied && (!tmState.active || !tmState.hasRules)) {
                 return reflectConstruct(NativeEventSource, args, new.target);
             }
             return openEventSource(args, new.target);
         };
+        maskNative(EventSourceWrapper); // RA-5
         installEventSourceWrapper(EventSourceWrapper);
     }
 
@@ -3439,7 +4768,7 @@
 
     /** The first interceptor rule for an EventSource URL (the counted scan, PER-66), or null. */
     function eventSourceRule(absUrl, rawUrl) {
-        if (!tmState.active || tmState.rules.length === 0) return null;
+        if (!tmState.active || !tmState.hasRules) return null;
         const rule = findRule({ url: absUrl, method: 'GET', headers: EMPTY_HEADERS, bodyText: null }, rawUrl, null, true);
         return rule && relayAlive() ? rule : null;
     }
@@ -3464,6 +4793,7 @@
             return reflectConstruct(NativeEventSource, args, newTarget);
         }
 
+        if (!stateApplied && !mayHold()) return reflectConstruct(NativeEventSource, args, newTarget); // RA-1
         if (!stateApplied) {
             // EARLY: CONNECTING on a stand-in until the first state (or
             // EARLY_HOLD_MS); then the rule now present, or the real stream.
@@ -3585,48 +4915,144 @@
         }
         facade.close = close;
 
-        const hidden = (value) => ({ __proto__: null, value, writable: false, enumerable: false, configurable: true });
-        defineProperty(target, 'url', hidden(absUrl));
-        defineProperty(target, 'withCredentials', hidden(withCredentials));
-        defineProperty(target, 'readyState', { __proto__: null, get: readyState, enumerable: false, configurable: true });
-        defineOwn(target, 'close', close);
-        // Listeners for any event type are re-dispatched from the real
-        // connection, which names its own types (`event: update`).
-        defineOwn(target, 'addEventListener', function addEventListener(type) {
-            if (arguments.length > 0) forward(type);
-            return reflectApply(eventTargetAdd, this, arguments);
-        });
-        defineHandler(target, 'open', forward);
-        defineHandler(target, 'message', forward);
-        defineHandler(target, 'error', forward);
+        // RA-3: the stand-in has no own properties: EventSource.prototype's
+        // own members answer for it (see installFacadeHooks), so
+        // EventSource.prototype.close.call(es), the readyState getter and
+        // Object.getOwnPropertyNames(es) behave as on a native one.
+        facade.url = absUrl;
+        facade.withCredentials = withCredentials;
+        facade.readyState = readyState;
+        facade.forward = forward;
+        facade.handlers = objectCreate(null);
+        facadeHandlers(facade);
+        installFacadeHooks();
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            if (contains(prototypeHandlers, type)) continue;
+            // A runtime whose EventSource.prototype lacks the attribute (not Chrome): an own one.
+            defineProperty(target, 'on' + type, {
+                __proto__: null,
+                enumerable: false,
+                configurable: true,
+                get() { return facade.getHandler(type); },
+                set(value) { facade.setHandler(type, value); }
+            });
+        }
+        reflectApply(weakMapSet, eventSourceFacades, [target, facade]);
         return facade;
     }
 
+    // RA-3: stand-in EventSource -> its facade.
+    const eventSourceFacades = new NativeWeakMap();
+    let facadeHooksInstalled = false;
+    const ES_HANDLER_TYPES = ['open', 'message', 'error'];
+
     /**
-     * An `on<type>` event handler attribute: its listener is registered when
-     * it is first set, and calls whatever handler is current, as natively.
+     * RA-3: EventSource.prototype's own accessors and close() answer for a
+     * stand-in as for a native object: each one serves a stand-in from its
+     * facade and anything else through the native member. Installed the
+     * first time a stand-in is made (a page that never opens an EventSource
+     * early or under a rule keeps the native prototype untouched).
+     * addEventListener on the prototype learns which event types a stand-in
+     * must re-dispatch from its real connection; for anything else it is
+     * EventTarget.prototype's, looked up at each call as inheritance would.
      */
-    function defineHandler(target, type, forward) {
-        let handler = null;
-        let registered = false;
-        function invoke(event) {
-            if (typeof handler === 'function') return reflectApply(handler, target, [event]);
-            return undefined;
-        }
-        defineProperty(target, 'on' + type, {
+    function installFacadeHooks() {
+        if (facadeHooksInstalled) return;
+        facadeHooksInstalled = true;
+        const proto = NativeEventSource.prototype;
+        const facadeOf = (object) => reflectApply(weakMapGet, eventSourceFacades, [object]);
+        const define = (name, descriptor) => {
+            try {
+                defineProperty(proto, name, descriptor);
+            } catch (e) { /* a frozen prototype: its stand-ins keep the native members */ }
+        };
+        const nativeDescriptor = (name) => objectGetOwnPropertyDescriptor(proto, name) || EMPTY_RECORD;
+
+        const getters = {
             __proto__: null,
-            enumerable: false,
-            configurable: true,
-            get() { return handler; },
-            set(value) {
-                handler = typeof value === 'function' ? value : null;
-                if (handler && !registered) {
-                    registered = true;
-                    forward(type);
-                    reflectApply(eventTargetAdd, target, [type, invoke]);
-                }
+            get url() { const f = facadeOf(this); return f ? f.url : reflectApply(nativeUrlGet, this, []); },
+            get withCredentials() { const f = facadeOf(this); return f ? f.withCredentials : reflectApply(nativeWithCredentialsGet, this, []); },
+            get readyState() { const f = facadeOf(this); return f ? f.readyState() : reflectApply(nativeReadyStateGet, this, []); }
+        };
+        const nativeUrlGet = nativeDescriptor('url').get;
+        const nativeWithCredentialsGet = nativeDescriptor('withCredentials').get;
+        const nativeReadyStateGet = nativeDescriptor('readyState').get;
+        const names = ['url', 'withCredentials', 'readyState'];
+        for (let i = 0; i < names.length; i++) {
+            const original = nativeDescriptor(names[i]);
+            if (typeof original.get !== 'function') continue;
+            const get = objectGetOwnPropertyDescriptor(getters, names[i]).get;
+            maskNative(get, 'get ' + names[i]);
+            define(names[i], { __proto__: null, get, set: undefined, enumerable: original.enumerable, configurable: true });
+        }
+
+        const nativeClose = nativeEventSourceClose;
+        const methods = {
+            __proto__: null,
+            close() {
+                const f = facadeOf(this);
+                return f ? f.close() : reflectApply(nativeClose, this, []);
+            },
+            addEventListener(type, listener) {
+                const f = facadeOf(this);
+                if (f && arguments.length > 0) f.forward(type);
+                const inherited = NativeEventTarget.prototype.addEventListener;
+                return reflectApply(inherited, this, arguments);
             }
-        });
+        };
+        if (typeof nativeClose === 'function') {
+            maskNative(methods.close, 'close');
+            define('close', { __proto__: null, value: methods.close, writable: true, enumerable: nativeDescriptor('close').enumerable, configurable: true });
+        }
+        maskNative(methods.addEventListener, 'addEventListener');
+        define('addEventListener', { __proto__: null, value: methods.addEventListener, writable: true, enumerable: true, configurable: true });
+
+        for (let i = 0; i < ES_HANDLER_TYPES.length; i++) {
+            const type = ES_HANDLER_TYPES[i];
+            const name = 'on' + type;
+            const original = nativeDescriptor(name);
+            if (typeof original.get !== 'function' || typeof original.set !== 'function') continue;
+            const accessor = {
+                __proto__: null,
+                get() {
+                    const f = facadeOf(this);
+                    return f ? f.getHandler(type) : reflectApply(original.get, this, []);
+                },
+                set(value) {
+                    const f = facadeOf(this);
+                    if (f) f.setHandler(type, value);
+                    else reflectApply(original.set, this, [value]);
+                }
+            };
+            maskNative(accessor.get, 'get ' + name);
+            maskNative(accessor.set, 'set ' + name);
+            define(name, { __proto__: null, get: accessor.get, set: accessor.set, enumerable: original.enumerable, configurable: true });
+            prototypeHandlers[prototypeHandlers.length] = type;
+        }
+    }
+    const prototypeHandlers = [];
+
+    /**
+     * An `on<type>` event handler attribute of a stand-in: its listener is
+     * registered when it is first set, and calls whatever handler is
+     * current, as natively.
+     */
+    function facadeHandlers(facade) {
+        const registered = objectCreate(null);
+        facade.getHandler = (type) => (facade.handlers[type] === undefined ? null : facade.handlers[type]);
+        facade.setHandler = (type, value) => {
+            facade.handlers[type] = typeof value === 'function' || (value !== null && typeof value === 'object') ? value : null;
+            if (facade.handlers[type] !== null && !registered[type]) {
+                registered[type] = true;
+                facade.forward(type);
+                reflectApply(eventTargetAdd, facade.target, [type, function invoke(event) {
+                    const handler = facade.handlers[type];
+                    if (typeof handler === 'function') return reflectApply(handler, facade.target, [event]);
+                    return undefined;
+                }]);
+            }
+        };
     }
 
     /**
@@ -3742,7 +5168,7 @@
             return;
         }
         if (cfg.mode === 'code') {
-            const fn = codeFunction(rule, cfg.code);
+            const fn = codeFunction(rule, cfg.codeKey);
             if (typeof fn !== 'function') {
                 logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — ${fn.note}` }));
                 facade.connect(absUrl);
@@ -3818,83 +5244,28 @@
         }
         if (orphaned) return;
 
-        // Contract B: copied into null-prototype objects and arrays, read
-        // through own properties only. The rule list carries its own
-        // iterator for the matcher's for...of.
-        const rules = ownValue(payload, 'rules');
+        // SWS-1: the rules themselves stay with the relay (src/rule-oracle.js).
+        // This frame gets a summary — are there rules, which request parts
+        // must be read — and asks the relay per request. Contract B: read
+        // through own properties only.
         const settings = ownValue(payload, 'settings');
-        const previousRules = tmState.rules;
         tmState.active = ownValue(payload, 'active') !== false;
-        tmState.rules = toNullProto(isArray(rules) ? rules : [], true);
-        // PER-66: a changed rule set starts every call count again. A sync
-        // for anything else (a setting, capture, a hit count) keeps them.
-        if (!sameRuleSet(previousRules, tmState.rules)) callCounts = objectCreate(null);
+        tmState.hasRules = ownValue(payload, 'hasRules') === true;
         tmState.settings = settings && typeof settings === 'object' ? toNullProto(settings, true) : objectCreate(null);
-
-        // Recompute derived flags once per sync rather than per request.
-        // PER-2: index loops and captured built-ins, so no page-replaceable
-        // Array.prototype method is handed the rule list.
-        let usesHeaders = false;
-        let usesGraphQL = false;
-        let hasRedirect = false;
-        let hasRequestBody = false;
-        let usesPayload = false;
-        const synced = tmState.rules;
-        for (let i = 0; i < synced.length; i++) {
-            const r = synced[i];
-            if (!r || !r.enabled) continue;
-            if (r.match && r.match.headers && objectKeys(r.match.headers).length > 0) usesHeaders = true;
-            if (r.match && r.match.graphql && r.match.graphql.operationName) usesGraphQL = true;
-            if (r.match && r.match.payload) usesPayload = true; // B2-F7
-            if ((r.type || 'mock') === 'redirect') hasRedirect = true;
-            if (r.type === 'requestBody') hasRequestBody = true;
-        }
-        tmState._anyRuleUsesHeaders = usesHeaders;
-        tmState._anyRuleUsesGraphQL = usesGraphQL;
-        tmState._hasRedirectRules = hasRedirect;
-        tmState._hasRequestBodyRules = hasRequestBody && typeof findMatchingRequestBodyRule === 'function';
-        tmState._anyRuleUsesPayload = usesPayload;
+        tmState._anyRuleUsesHeaders = ownValue(payload, 'usesHeaders') === true;
+        tmState._anyRuleUsesGraphQL = ownValue(payload, 'usesGraphQL') === true;
+        tmState._hasRedirectRules = ownValue(payload, 'hasRedirect') === true;
+        tmState._hasRequestBodyRules = ownValue(payload, 'hasRequestBody') === true;
+        tmState._anyRuleUsesPayload = ownValue(payload, 'usesPayload') === true; // B2-F7
         markStateApplied(); // EARLY: release what was held, and hold nothing again
 
         if (tmState.settings.debugMode) {
             log('State synced:', {
                 active: tmState.active,
-                rulesCount: tmState.rules.length,
+                hasRules: tmState.hasRules,
                 settings: tmState.settings
             });
         }
-    }
-
-    /**
-     * PER-66: the same data, compared through own enumerable keys only (the
-     * synced copies are null-prototype). Recursion is bounded by the copy's
-     * own depth limit.
-     */
-    function sameData(a, b, ignoreKey) {
-        if (a === b) return true;
-        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
-        if (isArray(a) !== isArray(b)) return false;
-        const keysA = objectKeys(a);
-        const keysB = objectKeys(b);
-        let countA = 0;
-        let countB = 0;
-        for (let i = 0; i < keysB.length; i++) if (keysB[i] !== ignoreKey) countB++;
-        for (let i = 0; i < keysA.length; i++) {
-            const key = keysA[i];
-            if (key === ignoreKey) continue;
-            countA++;
-            if (!hasOwn(b, key) || !sameData(a[key], b[key])) return false;
-        }
-        return countA === countB;
-    }
-
-    /** PER-66: the same rules, in the same order, hit counts aside. */
-    function sameRuleSet(previous, next) {
-        if (!isArray(previous) || !isArray(next) || previous.length !== next.length) return false;
-        for (let i = 0; i < next.length; i++) {
-            if (!sameData(previous[i], next[i], 'hitCount')) return false;
-        }
-        return true;
     }
 
     // One-shot handshake: the relay hands over this frame's nonce, we bind the
@@ -3917,7 +5288,10 @@
         CAPTURE_EVENT = '__splicetap_capture__:' + nonce;
         PING_EVENT = '__splicetap_ping__:' + nonce;
         DEACTIVATE_EVENT = '__splicetap_deactivate__:' + nonce;
+        QUERY_EVENT = '__splicetap_query__:' + nonce;
+        ANSWER_EVENT = '__splicetap_answer__:' + nonce;
         document.addEventListener(SYNC_STATE_EVENT, onSyncState, true);
+        document.addEventListener(ANSWER_EVENT, onAnswer, true);
         document.addEventListener(DEACTIVATE_EVENT, onDeactivate, true);
     }
 
@@ -3927,15 +5301,15 @@
     function onDeactivate() {
         orphaned = true;
         tmState.active = false;
-        tmState.rules = [];
+        tmState.hasRules = false;
         tmState.settings = {};
         tmState._anyRuleUsesHeaders = false;
         tmState._anyRuleUsesGraphQL = false;
         tmState._hasRedirectRules = false;
         tmState._hasRequestBodyRules = false;
         tmState._anyRuleUsesPayload = false;
-        callCounts = objectCreate(null);
         document.removeEventListener(SYNC_STATE_EVENT, onSyncState, true);
+        if (ANSWER_EVENT) document.removeEventListener(ANSWER_EVENT, onAnswer, true);
         markStateApplied(); // EARLY: no state is coming; let held requests go
         log('Extension context gone; interception stopped for this page');
     }

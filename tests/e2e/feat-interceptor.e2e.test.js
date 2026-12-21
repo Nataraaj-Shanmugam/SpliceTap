@@ -1,7 +1,7 @@
 /**
  * Feature group G2, "interceptor", in a real browser: F3 request-body rules
  * (what the server actually receives) and F4 code responses (including a
- * page whose CSP forbids eval). Pages that echo request bodies come from a
+ * page whose CSP forbids eval, which no longer stops them: SWS-4). Pages that echo request bodies come from a
  * second local server, `aux`; the content scripts run on every origin.
  */
 
@@ -302,23 +302,31 @@ describe('feat-interceptor: request-body rules and code responses in a real brow
             expect(entries.map((e) => e.note)).toEqual(['Code responses are turned off in Settings', 'Code responses are turned off in Settings']);
         });
 
-        test('switching the setting on reaches an open page without a reload', async () => {
+        test('switching the setting on reaches an open page without a reload (Chrome 135+)', async () => {
             await setRules([codeRule('code-live', '*/api/code*', 'return { live: true };')], { code: false });
             await open();
             expect((await pageFetch(page, '/api/code')).body.real).toBe(true);
             await h.bg({ type: 'settingsUpdated', settings: { ...baseSettings, allowCodeResponses: true } });
+            // userScripts.execute, which reaches a page already open, is
+            // Chrome 135+; before it the page is reloaded, as the note says.
+            if (h.chromeMajor !== null && h.chromeMajor < 135) await page.reload({ waitUntil: 'load' });
             await waitFor(async () => (await pageFetch(page, '/api/code')).marker === 'true', { label: 'code on after the setting' });
         });
 
-        test('a page whose CSP forbids eval: passed through, noted, and the code never quoted', async () => {
+        test('a page whose CSP forbids eval: served, with no violation, and the code never in the page (SWS-4)', async () => {
+            // Before SWS-4 the code was compiled in the page, so a CSP without
+            // 'unsafe-eval' refused it. It now runs as a user script, outside
+            // the page's CSP, and the page receives only what it returns.
             const marker = 'SECRET_CODE_MARKER_42';
-            await setRules([codeRule('code-csp', '*/api/csp-code*', `const tag = "${marker}"; return { tag };`)], { code: true });
+            await setRules([codeRule('code-csp', '*/api/csp-code*', `const tag = "${marker}"; return { tag: tag.length };`)], { code: true });
             await open('/csp-page');
-            // From a page task, as page code would: DevTools lets eval
-            // through CSP for code on page.evaluate's own stack.
             const result = await page.evaluate(() => new Promise((resolve) => {
                 const samples = [];
+                const seen = [];
                 document.addEventListener('securitypolicyviolation', (e) => samples.push(String(e.sample)));
+                for (const type of ['__splicetap_code_run__', '__splicetap_code_result__']) {
+                    document.addEventListener(type, (e) => seen.push(JSON.stringify(e.detail)), true);
+                }
                 setTimeout(async () => {
                     const first = await (await fetch('/api/csp-code')).json();
                     const second = await (await fetch('/api/csp-code')).json();
@@ -328,20 +336,18 @@ describe('feat-interceptor: request-body rules and code responses in a real brow
                         xhr.open('GET', '/api/csp-code');
                         xhr.send();
                     });
-                    setTimeout(() => resolve({ first, second, third, samples }), 200);
+                    setTimeout(() => resolve({ first, second, third, samples, seen }), 200);
                 }, 0);
             }));
-            expect(result.first).toEqual(expect.objectContaining({ real: true }));
-            expect(result.second).toEqual(expect.objectContaining({ real: true }));
-            expect(result.third).toEqual(expect.objectContaining({ real: true }));
-            expect(result.samples.join(' ')).not.toContain(marker);
-            // One refusal (the probe), not one per request.
-            expect(result.samples.length).toBeLessThanOrEqual(1);
+            expect(result.first).toEqual({ tag: marker.length });
+            expect(result.second).toEqual({ tag: marker.length });
+            expect(result.third).toEqual({ tag: marker.length });
+            expect(result.samples).toEqual([]);
+            expect(result.seen.length).toBeGreaterThan(0);
+            expect(result.seen.join(' ')).not.toContain(marker);
             const entries = await logFor('code-csp', 3);
-            expect(entries.map((e) => e.note)).toEqual(Array(3).fill("Blocked by this page's Content-Security-Policy"));
-            // Chrome reports the refused probe in the console; nothing else.
-            expect(pageErrors().filter((e) => !/unsafe-eval|Content Security Policy|evaluate a string/i.test(e.text))).toEqual([]);
-            for (const e of pageErrors()) expect(e.text).not.toContain(marker);
+            expect(entries.every((e) => e.note === undefined || e.note === null || e.note === '')).toBe(true);
+            expect(pageErrors()).toEqual([]);
         });
 
         test('the code sees the body a request-body rule wrote', async () => {

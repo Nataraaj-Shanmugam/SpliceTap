@@ -3,6 +3,8 @@
 SpliceTap is a local development tool. It does not collect, transmit, sell,
 or share any data with the developer or any third party.
 
+Last updated: 4 December 2026
+
 ## What SpliceTap stores, and where
 
 Everything SpliceTap stores stays on your own device — in `chrome.storage`,
@@ -43,9 +45,26 @@ remote server:
   interception log — they live in session storage and are gone when the browser
   closes. You can clear them at any time from the same panel. Capture is off
   until you turn it on, and nothing captured is ever sent anywhere.
+- **Editor drafts** (`chrome.storage.session`) — if you close the rule editor
+  with unsaved changes, the half-edited rule is kept so it can be restored:
+  one draft per browser tab, each up to 200 KB, at most 20 drafts, and a draft
+  expires after 24 hours. Session storage clears when the browser closes, and
+  a draft is removed when you save or discard it.
 - **Theme cache** (`localStorage` of the extension's own pages) — only the
   word `light` or `dark`, so the popup and options page open in the right
   theme without a flash. Never shared with the web pages you visit.
+
+## Optional `webRequest` permission
+
+SpliceTap can ask Chrome for the optional `webRequest` permission, only when
+you switch on **Show header, query-param and all-request rules in the log** in the popup's settings.
+It is not granted at install and you can switch it off (which releases the
+permission) at any time. The observer only reads: it never blocks, delays or
+changes a request. It matches each request against your header, query-param
+and block/redirect rules so the DevTools panel and popup can show that a rule
+applied. What it stores is the same metadata as the interception log above
+(URL with sensitive parameters redacted, method, rule name and type, status),
+in session storage. It stores no headers, cookies or bodies.
 
 None of the above ever leaves your device. SpliceTap has no backend, no
 analytics SDK, and no telemetry — a repo-wide search confirms the only
@@ -54,6 +73,20 @@ network requests the extension code itself ever issues are the pass-through
 "patch" mode (to fetch the real response it then modifies) — never a request
 initiated independently by the extension to any SpliceTap-controlled server,
 because none exists.
+
+## Code responses
+
+Code responses (opt-in) run JavaScript you write through Chrome's User Scripts
+API; Chrome asks you to turn on 'Allow User Scripts' for SpliceTap. The code is
+stored locally, never fetched from or sent anywhere.
+
+## HAR export
+
+The DevTools panel can export the interception log as a HAR file. That file
+can include response bodies from any Capture you have recorded, and it is
+written only to a file you choose to save on your own device. Bodies in an
+exported file are not redacted, so treat it like any other recording of your
+traffic before you share it. Nothing is uploaded.
 
 ## What SpliceTap can see
 
@@ -71,20 +104,23 @@ and logs only the ones that match — with the same URL redaction as the rest of
 the log. It never sees request or response bodies through this permission,
 and switching the setting off gives the permission back.
 
-If you switch on **"Allow code responses"**, the JavaScript you write into a
-mock rule runs inside the page you are testing, with that page's access. It
-runs only where your rule matches, and only on your device.
+If you switch on **"Allow code responses"** (and Chrome's **Allow User
+Scripts** for SpliceTap), the JavaScript you write into a mock rule runs as a
+user script on the pages you test, with access to their DOM. The page cannot
+read the code. It runs only when your rule matches a request, and only on your
+device.
 
 ## Rule import and export
 
-Export (popup → Data → Export) writes a JSON file of your rules to your own
-downloads folder.
+Export (popup → Data → Export) writes a JSON file of your rules (and groups, if you have any) to your own downloads folder. It contains your rules' bodies, headers
+and any code responses in clear text.
 
 Import (popup → Data → Import) takes JSON you paste into the extension. There
 is no file picker: a Chrome popup closes as soon as an operating-system dialog
 takes focus, which would discard the import mid-flow.
 
-Both operations are entirely local. Pasted JSON is validated and applied on
+Import can also convert rule exports from Requestly, ModHeader, Charles and
+Resource Override that you paste in. Both operations are entirely local. Pasted JSON is validated and applied on
 your own device, and neither export nor import uploads anything anywhere.
 
 **Export HAR** (DevTools → SpliceTap panel) writes the interception log to a
@@ -100,8 +136,9 @@ All SpliceTap data lives on your device, so you control it completely:
 - Clear the interception log with **Clear** in the SpliceTap DevTools panel,
   and captured responses from the popup's **Data** tab.
 - Use **Reset** in the popup's **Data** tab to delete everything at once:
-  rules, settings, stats, the interception log, captured responses and the
-  theme cache. Reset also switches Capture off.
+  rules, groups, settings, stats, the interception log, captured responses,
+  editor drafts, rule edit history and the theme cache. Reset also switches
+  Capture off.
 - Uninstalling the extension removes everything Chrome has stored for it.
 
 ## Questions

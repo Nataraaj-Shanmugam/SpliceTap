@@ -216,7 +216,8 @@ describe('fix-interceptor: interception in a real browser', () => {
             return [res.status, res.headers.get('content-type'), res.headers.get('retry-after'), res.headers.get('x-splicetap'), res.headers.get('x-splicetap-rule')];
         });
 
-        expect(r).toEqual([429, 'text/plain', '30', 'true', encodeURIComponent(name)]);
+        expect(r.slice(0, 4)).toEqual([429, 'text/plain', '30', 'true']);
+        expect(r[4]).toMatch(/^[0-9a-f]{8}$/); // SWS-6: opaque, not the name
     });
 
     // ---- PER-13 ------------------------------------------------------------

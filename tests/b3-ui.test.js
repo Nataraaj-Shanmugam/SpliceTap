@@ -63,12 +63,38 @@ describe('B3-GROUPS: importing groups', () => {
 
     test('merge mode appends the groups that are new by id or name and keeps the rest', () => {
         const existing = [group('a', true, 'Auth'), group('b', false, 'Payments')];
-        const incoming = [group('a', false, 'renamed elsewhere'), group('z', true, 'payments'), group('n', true, 'New one')];
+        const incoming = [group('a', true, 'renamed elsewhere'), group('z', false, 'payments'), group('n', true, 'New one')];
         const plan = P.planGroupImport(existing, incoming, { merge: true });
         expect(plan.groups.map((g) => g.id)).toEqual(['a', 'b', 'n']);
         expect(plan.groups[0]).toEqual(existing[0]); // an existing group is never overwritten
         expect(plan.added).toBe(1);
         expect(plan.remap).toEqual({ z: 'b' }); // matched by name: its rules join the existing group
+    });
+
+    test('BUG-4: an incoming group never joins a same-named group in the other on/off state', () => {
+        const existing = [group('a', true, 'Auth'), group('b', false, 'Payments')];
+        const incoming = [group('x', false, 'auth'), group('y', true, 'Payments'), group('a', false, 'Other')];
+        const mint = (() => { let n = 0; return () => `minted${++n}`; })();
+        const plan = P.planGroupImport(existing, incoming, { merge: true, mint });
+        // Nothing is joined: every incoming group is its own, keeping its own state.
+        expect(plan.groups.slice(0, 2)).toEqual(existing);
+        expect(plan.groups.slice(2)).toEqual([
+            { id: 'x', name: 'auth (imported, off)', enabled: false },
+            { id: 'y', name: 'Payments (imported, on)', enabled: true },
+            { id: 'minted1', name: 'Other (imported, off)', enabled: false }
+        ]);
+        expect(plan.remap).toEqual({ a: 'minted1' });
+        expect(plan.separated.map((s) => s.into)).toEqual(['auth (imported, off)', 'Payments (imported, on)', 'Other (imported, off)']);
+        // So an off-group's rules cannot become live through the existing on group.
+        const carried = P.carryRuleGroup(rule('1', { groupId: 'x' }), plan.remap, plan.groups);
+        expect(P.isEffective(carried, plan.groups)).toBe(false);
+    });
+
+    test('BUG-4: an incoming group with the same state still joins', () => {
+        const plan = P.planGroupImport([group('a', false, 'Auth')], [group('x', false, 'AUTH')], { merge: true });
+        expect(plan.groups).toHaveLength(1);
+        expect(plan.remap).toEqual({ x: 'a' });
+        expect(plan.separated).toEqual([]);
     });
 
     test('replace mode takes the incoming groups as the whole set', () => {

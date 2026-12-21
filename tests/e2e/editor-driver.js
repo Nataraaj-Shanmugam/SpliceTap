@@ -15,8 +15,43 @@
  */
 
 const HOST_ID = 'splicetap-rule-overlay-host';
+const EMBED_PATH = '/options/embed.html';
+
+/**
+ * SWS-2: on a web page the editor is an extension page framed over the tab
+ * (options/embed.html, out of the page's reach), with an open shadow root in
+ * its own document. On the options page it is in that page. Either way the
+ * frame holding the editor is returned, or null.
+ */
+function editorFrame(page) {
+    const embedded = page.frames().find((frame) => {
+        try {
+            return new URL(frame.url()).pathname === EMBED_PATH;
+        } catch (e) {
+            return false;
+        }
+    });
+    return embedded || page.mainFrame();
+}
 
 async function findShadowRoot(page) {
+    const frame = editorFrame(page);
+    // A frame being taken down can leave an evaluation unanswered: give up
+    // on it after a moment rather than hang the test.
+    let timer;
+    const open = await Promise.race([
+        frame.evaluate((id) => {
+            const host = document.getElementById(id);
+            return !!(host && host.shadowRoot && host.isConnected);
+        }, HOST_ID).catch(() => false),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), 2000); })
+    ]);
+    clearTimeout(timer);
+    if (open) return { frame };
+    if (frame !== page.mainFrame()) return null; // the embed frame is up but its editor is not
+
+    // A closed root (a host that mounts the editor in one) is reachable
+    // through CDP: DOM.getDocument with pierce:true returns closed roots too.
     const client = await page.createCDPSession();
     try {
         const { root } = await client.send('DOM.getDocument', { depth: -1, pierce: true });
@@ -42,10 +77,15 @@ async function findShadowRoot(page) {
     return null;
 }
 
-/** Run fn(shadowRoot, ...args) in the page and return its (JSON) result. */
+/** Run fn(shadowRoot, ...args) where the editor is and return its (JSON) result. */
 async function inShadow(page, fn, ...args) {
     const found = await findShadowRoot(page);
     if (!found) throw new Error('editor is not open (no #' + HOST_ID + ' shadow root)');
+    if (found.frame) {
+        // A source string, evaluated through the protocol: the extension
+        // page's CSP forbids building a function from text in the page.
+        return found.frame.evaluate(`(${fn.toString()})(document.getElementById(${JSON.stringify(HOST_ID)}).shadowRoot, ...${JSON.stringify(args)})`);
+    }
     try {
         // callFunctionOn binds the target object as `this`, not as an
         // argument, so wrap fn to receive the shadow root first.
@@ -67,7 +107,7 @@ async function inShadow(page, fn, ...args) {
 
 async function isOpen(page) {
     return !!(await findShadowRoot(page).then(async (f) => {
-        if (f) await f.client.detach().catch(() => {});
+        if (f && f.client) await f.client.detach().catch(() => {});
         return f;
     }));
 }
@@ -157,4 +197,22 @@ async function activeElementId(page) {
     return inShadow(page, (root) => (root.activeElement && root.activeElement.id) || null);
 }
 
-module.exports = { inShadow, isOpen, click, fill, value, errorText, visibleFieldIds, activeElementId, HOST_ID };
+/**
+ * SWS-2: stand in for the background in the in-page editor's own world — the
+ * framed extension page — from before its scripts run (and on every later
+ * open in this tab). The options host stubs its page the same way.
+ */
+async function stubEditorFrame(page, source) {
+    await page.evaluateOnNewDocument(
+        `if (location.protocol === 'chrome-extension:' && location.pathname === ${JSON.stringify(EMBED_PATH)}) { ${source} }`
+    );
+}
+
+/** Evaluate an expression in the framed in-page editor's document. */
+async function inEditorFrame(page, expression) {
+    const frame = editorFrame(page);
+    if (frame === page.mainFrame()) throw new Error('the in-page editor frame is not open');
+    return frame.evaluate(expression);
+}
+
+module.exports = { stubEditorFrame, inEditorFrame, inShadow, isOpen, click, fill, value, errorText, visibleFieldIds, activeElementId, editorFrame, HOST_ID, EMBED_PATH };

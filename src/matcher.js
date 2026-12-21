@@ -42,6 +42,14 @@
     const stringReplace = uncurryThis(String.prototype.replace);
     const stringToLowerCase = uncurryThis(String.prototype.toLowerCase);
     const stringToUpperCase = uncurryThis(String.prototype.toUpperCase);
+    const stringCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+    // RB-2: the URL parser, for a pattern's host names (IDNA). Captured with
+    // its hostname getter, so a replaced URL or URL.prototype is never asked.
+    const NativeURL = typeof URL === 'function' ? URL : null;
+    const hostnameDescriptor = NativeURL ? Object.getOwnPropertyDescriptor(NativeURL.prototype, 'hostname') : null;
+    const urlHostname = hostnameDescriptor && typeof hostnameDescriptor.get === 'function'
+        ? uncurryThis(hostnameDescriptor.get)
+        : null;
     // RegExp.prototype.test and String.prototype.replace/split look exec (and
     // @@replace, @@split) up on the object at call time, so a page that
     // replaced those would still see the text. The builtin exec reads nothing
@@ -124,6 +132,7 @@
     // findMatchingRule raises the cap to the size of the rule set it is
     // scanning: the number of patterns that can be live is bounded by the
     // rules, so the memory stays bounded too.
+    const MAX_REGEX_URL_LENGTH = 8192;
     const PATTERN_CACHE_MIN = 500;
     let patternCacheMax = PATTERN_CACHE_MIN;
     const patternCache = new Map();
@@ -374,10 +383,200 @@
         return units;
     }
 
+    // SWS-7: the probe measures; this reads. A repeated part behind
+    // non-literal text (\/users\/\d+\/(x|x)+$) is never reached by the probe,
+    // and (x|x)+ then costs ~125 ms at 24 characters, x4 per two more. Any
+    // quantified group (+, *, {n,} or {n,m>1}) whose alternatives can match
+    // the same text is refused: two branches that are the same, that overlap
+    // atom by atom up to the shorter one's end ((a|ab)*) or up to a repeated
+    // atom ((a+|a)+), or an optional branch beside another ((a|a?)+). An
+    // atom is a literal, an escape, '.', or a [class]; two atoms overlap when
+    // some sample character matches both. A nested group is opaque (left to
+    // the probe), so a legitimate (png|jpg|gif)+ or (foo|bar)*baz passes.
+    const OVERLAP_SAMPLE = 'aAbBzZ09_-./ :?=&%~#\t\n';
+
+    function matchingParen(body, open) {
+        let depth = 0;
+        for (let i = open; i < body.length; i++) {
+            const c = body[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < body.length && body[i] !== ']'; i++) if (body[i] === '\\') i++;
+                continue;
+            }
+            if (c === '(') depth++;
+            else if (c === ')' && --depth === 0) return i;
+        }
+        return -1;
+    }
+
+    // The quantifier at body[i], if any: { min0, repeats, end }.
+    function readQuantifier(body, i) {
+        const c = body[i];
+        let result = null;
+        if (c === '*') result = { min0: true, repeats: true, end: i + 1 };
+        else if (c === '+') result = { min0: false, repeats: true, end: i + 1 };
+        else if (c === '?') result = { min0: true, repeats: false, end: i + 1 };
+        else if (c === '{' && isBraceQuantifier(body, i)) {
+            const close = stringIndexOf(body, '}', i);
+            const inner = stringSlice(body, i + 1, close);
+            const comma = stringIndexOf(inner, ',');
+            const min = comma === -1 ? inner : stringSlice(inner, 0, comma);
+            const max = comma === -1 ? inner : stringSlice(inner, comma + 1);
+            result = { min0: +min === 0, repeats: max === '' || +max > 1, end: close + 1 };
+        }
+        if (result && body[result.end] === '?') result.end++; // lazy
+        return result;
+    }
+
+    // A branch as atoms; null when it holds something this does not read.
+    function tokenizeBranch(branch) {
+        const tokens = newList();
+        let i = 0;
+        while (i < branch.length) {
+            const c = branch[i];
+            let text;
+            let opaque = false;
+            if (c === '\\') {
+                const next = branch[i + 1];
+                if (next === undefined) return null;
+                if (next === 'u' || next === 'x' || next === 'p' || next === 'P' || next === 'k' || next === 'c' ||
+                    isDigit(next) || next === 'b' || next === 'B') {
+                    return null;
+                }
+                text = c + next;
+                i += 2;
+            } else if (c === '[') {
+                let j = i + 1;
+                for (; j < branch.length && branch[j] !== ']'; j++) if (branch[j] === '\\') j++;
+                if (j >= branch.length) return null;
+                text = stringSlice(branch, i, j + 1);
+                i = j + 1;
+            } else if (c === '(') {
+                const close = matchingParen(branch, i);
+                if (close === -1) return null;
+                text = '';
+                opaque = true;
+                i = close + 1;
+            } else if (c === '^' || c === '$' || c === '|' || c === '*' || c === '+' || c === '?') {
+                return null;
+            } else {
+                text = c;
+                i++;
+            }
+            const q = readQuantifier(branch, i);
+            if (q) i = q.end;
+            listPush(tokens, { text, opaque, min0: !!q && q.min0, repeats: !!q && q.repeats });
+        }
+        return tokens;
+    }
+
+    function atomsOverlap(a, b) {
+        if (a.opaque || b.opaque) return false;
+        if (a.text === b.text) return true;
+        let ra;
+        let rb;
+        try {
+            ra = new NativeRegExp('^(?:' + a.text + ')$', 'is');
+            rb = new NativeRegExp('^(?:' + b.text + ')$', 'is');
+        } catch (error) {
+            return false;
+        }
+        for (let i = 0; i < OVERLAP_SAMPLE.length; i++) {
+            const ch = OVERLAP_SAMPLE[i];
+            if (regexExec(ra, ch) !== null && regexExec(rb, ch) !== null) return true;
+        }
+        return false;
+    }
+
+    function branchesAmbiguous(x, y) {
+        const shorter = mathMin(x.length, y.length);
+        for (let i = 0; i < shorter; i++) {
+            if (!atomsOverlap(x[i], y[i])) return false;
+            if (x[i].repeats || y[i].repeats) return true;
+        }
+        return true;
+    }
+
+    function splitAlternatives(inner) {
+        const branches = newList();
+        let depth = 0;
+        let from = 0;
+        for (let i = 0; i < inner.length; i++) {
+            const c = inner[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < inner.length && inner[i] !== ']'; i++) if (inner[i] === '\\') i++;
+                continue;
+            }
+            if (c === '(') depth++;
+            else if (c === ')') depth--;
+            else if (c === '|' && depth === 0) {
+                listPush(branches, stringSlice(inner, from, i));
+                from = i + 1;
+            }
+        }
+        listPush(branches, stringSlice(inner, from));
+        return branches;
+    }
+
+    function hasOverlappingAlternation(body) {
+        for (let i = 0; i < body.length; i++) {
+            const c = body[i];
+            if (c === '\\') { i++; continue; }
+            if (c === '[') {
+                for (i++; i < body.length && body[i] !== ']'; i++) if (body[i] === '\\') i++;
+                continue;
+            }
+            if (c !== '(') continue;
+            const close = matchingParen(body, i);
+            if (close === -1) return false;
+            const q = readQuantifier(body, close + 1);
+            let innerStart = i + 1;
+            let lookaround = false;
+            if (body[innerStart] === '?') {
+                const kind = body[innerStart + 1];
+                if (kind === ':') {
+                    innerStart += 2;
+                } else if (kind === '<' && body[innerStart + 2] !== '=' && body[innerStart + 2] !== '!') {
+                    const gt = stringIndexOf(body, '>', innerStart);
+                    innerStart = gt === -1 ? close : gt + 1;
+                } else {
+                    lookaround = true;
+                }
+            }
+            if (q && q.repeats && !lookaround) {
+                const branches = splitAlternatives(stringSlice(body, innerStart, close));
+                if (branches.length > 1) {
+                    const parsed = newList();
+                    for (let b = 0; b < branches.length; b++) listPush(parsed, tokenizeBranch(branches[b]));
+                    for (let a = 0; a < parsed.length; a++) {
+                        if (!parsed[a]) continue;
+                        let nullable = true;
+                        for (let t = 0; t < parsed[a].length; t++) if (!parsed[a][t].min0) nullable = false;
+                        if (nullable) return true;
+                        for (let b = a + 1; b < parsed.length; b++) {
+                            if (parsed[b] && branchesAmbiguous(parsed[a], parsed[b])) return true;
+                        }
+                    }
+                }
+            }
+            // Groups nested inside are visited as the walk continues from i + 1.
+        }
+        return false;
+    }
+
     function isCatastrophicRegex(regexBody) {
         let re;
         try {
             re = new NativeRegExp(regexBody, 'i');
+        } catch (error) {
+            return true;
+        }
+
+        // SWS-7: the structural check first; a failure of it fails closed.
+        try {
+            if (hasOverlappingAlternation(regexBody)) return true;
         } catch (error) {
             return true;
         }
@@ -420,12 +619,242 @@
         return false;
     }
 
+    // --- RB-2: one spelling of a URL for patterns and requests ---------------
+    //
+    // A pattern written as the address bar shows a URL (*/wiki/São_Paulo)
+    // never matched the request a page sends: the browser percent-encodes
+    // non-ASCII text (S%C3%A3o_Paulo) and turns an internationalised host
+    // name into punycode (bücher.de is xn--bcher-kva.de). Both sides are now
+    // put in that form, the one the URL parser writes and the network layer
+    // matches against (Chrome's declarativeNetRequest documents exactly this
+    // form):
+    //   - in the host (after "scheme://", "*://" or a leading "//", up to the
+    //     next / ? or #), each whole label with non-ASCII text goes through
+    //     the URL parser's IDNA (lowercased, punycode). A label with a * in
+    //     it cannot be converted and stays encoded as below, matching nothing;
+    //   - everywhere else, every character the URL parser percent-encodes in
+    //     a path, query or fragment is encoded the same way: non-ASCII text
+    //     as its UTF-8 bytes (%C3%A3), and controls, space, ", < and >.
+    // So a pattern matches whether the page wrote the URL raw or encoded, and
+    // whether the pattern was written raw or encoded. Percent escapes are
+    // compared case-insensitively (%c3 is %C3), as all URL matching is.
+    // Non-ASCII letters themselves are compared exactly as written: their
+    // encoded bytes differ by case (Ã is %C3%83, ã is %C3%A3), as they do in
+    // the network layer. A /regex/ pattern is not rewritten: it is run
+    // against this form of the URL, so it must spell non-ASCII text encoded.
+    const HEX_DIGITS = '0123456789ABCDEF';
+
+    function percentByte(byte) {
+        return '%' + HEX_DIGITS[byte >> 4] + HEX_DIGITS[byte & 15];
+    }
+
+    // What the URL parser encodes in every part a pattern can name besides
+    // the host: the C0 controls (tab, LF and CR it removes instead, so they
+    // are left alone), space, ", <, > and everything above '~'.
+    function encodedByParser(code) {
+        if (code > 0x7e) return true;
+        if (code < 0x20) return code !== 0x09 && code !== 0x0a && code !== 0x0d;
+        return code === 0x20 || code === 0x22 || code === 0x3c || code === 0x3e;
+    }
+
+    function hasEncodable(text, from, to) {
+        for (let i = from; i < to; i++) if (encodedByParser(stringCharCodeAt(text, i))) return true;
+        return false;
+    }
+
+    // text[from, to) percent-encoded as the URL parser encodes a path: UTF-8,
+    // upper-case hex; a lone surrogate becomes U+FFFD, as it does there.
+    function percentEncode(text, from, to) {
+        let out = '';
+        for (let i = from; i < to; i++) {
+            let code = stringCharCodeAt(text, i);
+            if (!encodedByParser(code)) {
+                out += text[i];
+                continue;
+            }
+            if (code >= 0xd800 && code <= 0xdfff) {
+                const next = i + 1 < to ? stringCharCodeAt(text, i + 1) : 0;
+                if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+                    code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+                    i++;
+                } else {
+                    code = 0xfffd;
+                }
+            }
+            if (code < 0x80) {
+                out += percentByte(code);
+            } else if (code < 0x800) {
+                out += percentByte(0xc0 | (code >> 6)) + percentByte(0x80 | (code & 63));
+            } else if (code < 0x10000) {
+                out += percentByte(0xe0 | (code >> 12)) + percentByte(0x80 | ((code >> 6) & 63)) +
+                    percentByte(0x80 | (code & 63));
+            } else {
+                out += percentByte(0xf0 | (code >> 18)) + percentByte(0x80 | ((code >> 12) & 63)) +
+                    percentByte(0x80 | ((code >> 6) & 63)) + percentByte(0x80 | (code & 63));
+            }
+        }
+        return out;
+    }
+
+    // One host label as the URL parser writes it (IDNA: mapped, lowercased,
+    // punycode). A label with a * in it, or one the parser refuses, is only
+    // percent-encoded: it then matches no host, rather than a wrong one.
+    function canonicalLabel(label) {
+        if (!hasEncodable(label, 0, label.length)) return label;
+        if (NativeURL !== null && urlHostname !== null && stringIndexOf(label, '*') === -1) {
+            try {
+                const host = urlHostname(new NativeURL('http://' + label + '/'));
+                if (typeof host === 'string' && host !== '') return host;
+            } catch (error) {
+                // not a host label: encoded below
+            }
+        }
+        return percentEncode(label, 0, label.length);
+    }
+
+    // Where the host part of a URL or pattern is: after "scheme://" (or
+    // "*://"; only when no / ? or # comes before it) or a leading "//", up to
+    // the next / ? or #. null when it names no host.
+    function hostSpan(text) {
+        let start = -1;
+        const separator = stringIndexOf(text, '://');
+        if (separator !== -1) {
+            start = separator + 3;
+            for (let i = 0; i < separator; i++) {
+                const c = text[i];
+                if (c === '/' || c === '?' || c === '#') { start = -1; break; }
+            }
+        }
+        if (start === -1 && stringStartsWith(text, '//')) start = 2;
+        if (start === -1) return null;
+        let end = start;
+        while (end < text.length && text[end] !== '/' && text[end] !== '?' && text[end] !== '#') end++;
+        const span = objectCreate(null);
+        span.start = start;
+        span.end = end;
+        return span;
+    }
+
+    function canonicalHost(text, from, to) {
+        // User info ("user@") is encoded like a path; the host after it by label.
+        let hostFrom = from;
+        for (let i = to - 1; i >= from; i--) {
+            if (text[i] === '@') { hostFrom = i + 1; break; }
+        }
+        let out = percentEncode(text, from, hostFrom);
+        let labelFrom = hostFrom;
+        for (let i = hostFrom; i <= to; i++) {
+            if (i === to || text[i] === '.' || text[i] === ':') {
+                out += canonicalLabel(stringSlice(text, labelFrom, i));
+                if (i < to) out += text[i];
+                labelFrom = i + 1;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * RB-2: a URL, or a wildcard or substring pattern, in the form the URL
+     * parser writes (see above). Text that is already in it is returned as
+     * it is; anything that is not a string too.
+     */
+    function canonicalUrlText(text) {
+        if (typeof text !== 'string' || !hasEncodable(text, 0, text.length)) return text;
+        const span = hostSpan(text);
+        if (span === null) return percentEncode(text, 0, text.length);
+        return percentEncode(text, 0, span.start) + canonicalHost(text, span.start, span.end) +
+            percentEncode(text, span.end, text.length);
+    }
+
+    function isRegexForm(pattern) {
+        return typeof pattern === 'string' && pattern.length >= 2 &&
+            stringStartsWith(pattern, '/') && stringEndsWith(pattern, '/');
+    }
+
+    /**
+     * RB-2: a URL pattern as it is matched: a wildcard or substring pattern
+     * in the URL parser's form, a /regex/ unchanged. The network layer
+     * (service_worker/dnr.js) compiles this form, so a pattern means the same
+     * there as in the page.
+     */
+    function canonicalPattern(pattern) {
+        return isRegexForm(pattern) ? pattern : canonicalUrlText(pattern);
+    }
+
+    /** RB-2: does a /regex/ pattern spell non-ASCII text literally (it can never be in a URL)? */
+    function regexHasLiteralNonAscii(pattern) {
+        if (!isRegexForm(pattern)) return false;
+        for (let i = 1; i < pattern.length - 1; i++) if (stringCharCodeAt(pattern, i) > 0x7f) return true;
+        return false;
+    }
+
+    // A request URL as patterns are matched against it. A two-slot memo: one
+    // scan asks about the absolute URL and the page's own spelling of it in
+    // turn (PER-8), the same two strings for every rule.
+    let subjectInA = null;
+    let subjectOutA = null;
+    let subjectInB = null;
+    let subjectOutB = null;
+    function canonicalSubject(url) {
+        if (url === subjectInA) return subjectOutA;
+        if (url === subjectInB) return subjectOutB;
+        subjectInB = subjectInA;
+        subjectOutB = subjectOutA;
+        subjectInA = url;
+        subjectOutA = canonicalUrlText(url);
+        return subjectOutA;
+    }
+
+    // --- RA-7: ReDoS verdicts computed once, by the background --------------
+    //
+    // The timing probe (isCatastrophicRegex) costs about half a millisecond
+    // per pattern, and it ran in every frame, at the frame's first request:
+    // 20-43 ms of main-thread time with 50 regex rules, for patterns the
+    // background had already checked at save. The background now judges
+    // each pattern once and sends the verdicts with the rules
+    // (setRegexVerdicts); a pattern without one is still probed here.
+    // Verdicts reach this file only from the extension (the background's
+    // state, or the frame's creator's relay), never from the page.
+    let knownVerdicts = new Map();
+
+    /**
+     * RA-7: take the background's verdicts, { '/regex/': true (safe to run) |
+     * false (refused) }. Anything else in the table is ignored. Replaces the
+     * previous table; compiled patterns stay cached.
+     */
+    function setRegexVerdicts(table) {
+        const next = new Map();
+        if (table && typeof table === 'object') {
+            const keys = objectKeys(table);
+            for (let i = 0; i < keys.length; i++) {
+                const key = keys[i];
+                const value = table[key];
+                if (isRegexForm(key) && (value === true || value === false)) mapSet(next, key, value);
+            }
+        }
+        knownVerdicts = next;
+    }
+
+    /**
+     * RA-7: may this /regex/ pattern run? The background's verdict when there
+     * is one; otherwise the probe (it compiles, and is not catastrophic).
+     */
+    function regexSafe(pattern) {
+        const known = mapGet(knownVerdicts, pattern);
+        if (known === true || known === false) return known;
+        const body = stringSlice(pattern, 1, -1);
+        return body.length > 0 && !isCatastrophicRegex(body);
+    }
+
     // Single-slot memo for the last URL's lowercase form (P-4): within one
     // findMatchingRule scan, matchUrl is called repeatedly with the SAME url
     // across many rules, so this turns an O(rules) toLowerCase() cost into
     // O(1) for everything after the first substring-match rule.
+    // RB-2: two slots, for the same reason as canonicalSubject's.
     let lastUrl = null;
     let lastUrlLower = null;
+    let prevUrl = null;
+    let prevUrlLower = null;
 
     /**
      * Compile (and cache) a URL pattern into a matchable descriptor.
@@ -448,13 +877,17 @@
                 if (regexBody.length === 0) {
                     // Q-10: '/' or '//' must not become an empty regex that matches everything.
                     compiled = { kind: 'never' };
-                } else if (isCatastrophicRegex(regexBody)) {
+                } else if (!regexSafe(pattern)) {
                     reportError('SpliceTap: refusing potentially catastrophic regex pattern:', pattern);
                     compiled = { kind: 'never' };
                 } else {
                     compiled = { kind: 'regex', regex: new NativeRegExp(regexBody, 'i') };
                 }
             } else if (stringIncludes(pattern, '*')) {
+                // RB-2: the literal parts as the URL parser writes them. The
+                // rewrite leaves '*' (and every other ASCII character it does
+                // not encode) where it was.
+                const text = canonicalUrlText(pattern);
                 // PERF-7: the overwhelmingly common shapes here are '*/api/x*',
                 // '/api/x*' and '*/api/x' — a single literal with stars around
                 // it. Those are exactly includes/startsWith/endsWith, so
@@ -465,7 +898,7 @@
                 // The anchored '^...$' form the regex branch uses makes these
                 // equivalences exact: '*X*' is "contains X", 'X*' is "starts
                 // with X", '*X' is "ends with X".
-                const segments = splitOn(pattern, '*');
+                const segments = splitOn(text, '*');
                 let literalCount = 0;
                 let firstLiteral = '';
                 for (let i = 0; i < segments.length; i++) {
@@ -490,10 +923,10 @@
                         compiled = { kind: 'suffix', lower: literal };
                     }
                 } else {
-                    compiled = { kind: 'regex', regex: new NativeRegExp('^' + wildcardToRegexSource(pattern) + '$', 'i') };
+                    compiled = { kind: 'regex', regex: new NativeRegExp('^' + wildcardToRegexSource(text) + '$', 'i') };
                 }
             } else {
-                compiled = { kind: 'substring', lower: stringToLowerCase(pattern) };
+                compiled = { kind: 'substring', lower: stringToLowerCase(canonicalUrlText(pattern)) };
             }
         } catch (error) {
             reportError('Error compiling URL pattern:', error);
@@ -516,6 +949,9 @@
      * - pattern contains '*' -> wildcard, full-match regex (also covers pattern === '*')
      * - otherwise -> substring match
      * All comparisons are case-insensitive.
+     * RB-2: both the URL and a wildcard or substring pattern are compared in
+     * the form the URL parser writes (see canonicalUrlText), so it does not
+     * matter whether either spells non-ASCII text raw or percent-encoded.
      */
     function matchUrl(url, pattern) {
         if (!url || !pattern) return false;
@@ -524,13 +960,29 @@
         if (compiled.kind === 'never') return false;
         if (compiled.kind === 'any') return true;
 
+        // RB-2: the URL in the parser's form, as the pattern is.
+        const subject = canonicalSubject(url);
+
         if (compiled.kind === 'regex') {
-            return regexExec(compiled.regex, url) !== null;
+            // SWS-7: a regex is never run on an absurdly long URL (a page or
+            // the network observer can hand the matcher any length).
+            if (subject.length > MAX_REGEX_URL_LENGTH) return false;
+            return regexExec(compiled.regex, subject) !== null;
         }
 
-        if (url !== lastUrl) {
-            lastUrl = url;
-            lastUrlLower = stringToLowerCase(url);
+        if (subject !== lastUrl) {
+            if (subject === prevUrl) {
+                const lower = prevUrlLower;
+                prevUrl = lastUrl;
+                prevUrlLower = lastUrlLower;
+                lastUrl = subject;
+                lastUrlLower = lower;
+            } else {
+                prevUrl = lastUrl;
+                prevUrlLower = lastUrlLower;
+                lastUrl = subject;
+                lastUrlLower = stringToLowerCase(subject);
+            }
         }
 
         if (compiled.kind === 'prefix') return stringStartsWith(lastUrlLower, compiled.lower);
@@ -992,7 +1444,35 @@
         return rest === '' ? '/' : rest;
     }
 
-    function explainUrl(pattern, url, rawUrl) {
+    /**
+     * RB-1: a /regex/ that can only match a URL starting with '/' (^/api,
+     * ^\/api, ^(?:\/api…), so never an absolute one: the network layer only
+     * ever sees absolute URLs. A top-level | may offer another way to match,
+     * so such a regex is not judged.
+     */
+    function regexAnchoredAtPath(pattern) {
+        if (!isRegexForm(pattern)) return false;
+        const body = stringSlice(pattern, 1, -1);
+        if (body[0] !== '^' || splitAlternatives(body).length > 1) return false;
+        let i = 1;
+        for (;;) {
+            if (stringStartsWith(body, '(?:', i)) i += 3;
+            else if (body[i] === '(' && body[i + 1] !== '?') i += 1;
+            else break;
+        }
+        return body[i] === '/' || (body[i] === '\\' && body[i + 1] === '/');
+    }
+
+    // RB-1: why a network rule's path-anchored regex never matches.
+    const PATH_ANCHORED_NOTE = ' Chrome applies this rule to the full URL (https://…), never to the path alone, ' +
+        'so a regular expression starting with ^/ cannot match. Remove the ^, or start the pattern with ^https?:\\/\\/[^\\/]+\\/.';
+
+    const NON_ASCII_REGEX_NOTE = ' The regular expression spells non-ASCII text, but URLs are matched as the browser ' +
+        'sends them, percent-encoded (é is %C3%A9): write that form, or use a wildcard pattern.';
+
+    // RB-1: `absoluteOnly` — the rule is judged by the network layer, which
+    // matches the absolute URL only; the page's relative spelling is not tried.
+    function explainUrl(pattern, url, rawUrl, absoluteOnly) {
         if (typeof pattern !== 'string' || pattern === '') {
             return check('url', false, 'This rule has no URL pattern, so it matches nothing.');
         }
@@ -1006,11 +1486,18 @@
         if (matchUrl(url, pattern)) {
             return check('url', true, what ? `The URL matches ${what}.` : `The URL contains ${quoted(pattern)}.`);
         }
+        // RB-2: a regex is run against the encoded URL, where text it spells
+        // in non-ASCII characters never occurs.
+        const encodedNote = regexHasLiteralNonAscii(pattern) ? NON_ASCII_REGEX_NOTE : '';
+        if (absoluteOnly) {
+            return check('url', false, `The URL does not match ${what || quoted(pattern)}.` +
+                (regexAnchoredAtPath(pattern) ? PATH_ANCHORED_NOTE : '') + encodedNote);
+        }
         const alternative = typeof rawUrl === 'string' && rawUrl !== '' ? rawUrl : relativeForm(url);
         if (alternative !== null && alternative !== url && matchUrl(alternative, pattern)) {
             return check('url', true, `The URL as a relative path (${quoted(alternative)}) matches ${what || quoted(pattern)}, as when the page calls it that way.`);
         }
-        return check('url', false, what ? `The URL does not match ${what}.` : `The URL does not contain ${quoted(pattern)}.`);
+        return check('url', false, (what ? `The URL does not match ${what}.` : `The URL does not contain ${quoted(pattern)}.`) + encodedNote);
     }
 
     function explainMethod(ruleMethod, method) {
@@ -1121,7 +1608,9 @@
     /**
      * B2-F10: does `rule` match `req`, condition by condition?
      * `req` = { url, method, headers, bodyText, pageHost, resourceType }
-     * (and optionally `rawUrl`, the URL as the page wrote it). Returns
+     * (and optionally `rawUrl`, the URL as the page wrote it, or RB-1's
+     * `absoluteOnly: true` for a rule the network layer applies, which never
+     * sees a relative URL, so no relative form is tried). Returns
      * { matches, checks: [{ condition, ok, detail }] }, `detail` a short
      * plain-English sentence. url and method are always checked; headers,
      * graphql, pageDomains and payload when the rule has them; resourceTypes
@@ -1137,7 +1626,7 @@
         const bodyText = own(request, 'bodyText');
         const checks = [];
 
-        checks[checks.length] = explainUrl(own(match, 'url'), url, own(request, 'rawUrl'));
+        checks[checks.length] = explainUrl(own(match, 'url'), url, own(request, 'rawUrl'), own(request, 'absoluteOnly') === true);
         checks[checks.length] = explainMethod(own(match, 'method'), own(request, 'method'));
 
         const headers = own(match, 'headers');
@@ -1171,7 +1660,10 @@
     const api = {
         matchUrl, matchHeaders, matchGraphQL, findMatchingRule, findMatchingRequestBodyRule, isCatastrophicRegex,
         matchPageDomains, matchPayload, // B2-F7
-        explainRuleMatch // B2-F10
+        explainRuleMatch, // B2-F10
+        canonicalPattern, canonicalUrlText, regexHasLiteralNonAscii, // RB-2
+        regexAnchoredAtPath, // RB-1
+        setRegexVerdicts, regexSafe // RA-7
     };
 
     if (typeof module !== 'undefined' && module.exports) {

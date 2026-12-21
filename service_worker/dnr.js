@@ -141,6 +141,17 @@
 
     const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+    // RB-2: the matcher's spelling of a pattern — non-ASCII text percent-
+    // encoded as UTF-8 and host names in punycode, the form Chrome matches
+    // urlFilter and regexFilter against (it refuses a non-ASCII filter
+    // outright). One function for both layers, so a pattern means the same in
+    // the page and in the network layer.
+    const matcher = global.SpliceTapMatcher
+        || (typeof require === 'function' ? require('../src/matcher.js') : null);
+    const canonicalPattern = (pattern) => (matcher && typeof matcher.canonicalPattern === 'function'
+        ? matcher.canonicalPattern(pattern)
+        : pattern);
+
     /**
      * PER-21: the URL part of a condition, matching the URLs the interceptor
      * (src/matcher.js) matches for the same pattern.
@@ -205,7 +216,7 @@
         if (domains) condition.initiatorDomains = domains;
 
         if (pattern) {
-            Object.assign(condition, urlCondition(pattern));
+            Object.assign(condition, urlCondition(canonicalPattern(pattern)));
             // Match the interceptor's case-insensitive URL matching so the same
             // pattern behaves the same whether it lands on the DNR layer or the
             // fetch/XHR layer.

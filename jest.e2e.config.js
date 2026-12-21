@@ -4,6 +4,8 @@
 module.exports = {
     testEnvironment: 'node',
     testMatch: ['**/tests/e2e/**/*.e2e.test.js'],
+    testPathIgnorePatterns: ['/node_modules/', '/\\.claude/'],
+    modulePathIgnorePatterns: ['/\\.claude/'],
     testTimeout: 60000,
     // One browser at a time: parallel Chrome instances on a developer machine
     // make timing-sensitive assertions (delays, batching windows) flaky.

@@ -23,8 +23,96 @@
 const http = require('http');
 const path = require('path');
 const puppeteer = require('puppeteer');
+const { execFileSync } = require('child_process');
 
 const EXTENSION_PATH = path.resolve(__dirname, '..', '..');
+
+/**
+ * Endpoints for comparing a native XHR with a patched or mocked one in the
+ * same browser (tests/e2e/rt-xhr-patch.e2e.test.js). The last path segment
+ * picks the endpoint, so `/rt/native/text` and `/rt/patched/text` answer the
+ * same and only a rule's URL pattern tells them apart. No response is cached.
+ *
+ *   echo      the request as the server received it (method, type, body)
+ *   text      ?type=&body=&reason=  the body as UTF-8 text (and that reason phrase)
+ *   bytes     ?type=&hex=   the body as raw bytes
+ *   drip      ?chunks=&size=&gap=&length=1  chunks `gap` ms apart, with a
+ *             Content-Length only when `length` is set
+ *   gzip      ?size=  a gzip-encoded text body with its (encoded) Content-Length
+ *   status    ?code=  an empty or one-byte body with that status
+ *   redirect  ?to=    a 302 to `to`
+ */
+function rtEndpoint(req, res, url) {
+    const name = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+    const q = url.searchParams;
+    const base = { 'Cache-Control': 'no-store' };
+    const send = (status, headers, buffer, reason) => {
+        const all = { ...base, 'Content-Length': buffer.length, ...headers };
+        if (reason === undefined) res.writeHead(status, all);
+        else res.writeHead(status, reason, all);
+        res.end(req.method === 'HEAD' ? undefined : buffer);
+    };
+    if (name === 'echo') {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            const body = Buffer.concat(chunks);
+            send(200, { 'Content-Type': 'application/json' }, Buffer.from(JSON.stringify({
+                method: req.method,
+                contentType: req.headers['content-type'] === undefined ? null : req.headers['content-type'],
+                headers: req.headers,
+                length: body.length,
+                body: body.toString('utf8')
+            })));
+        });
+        return;
+    }
+    if (name === 'text') {
+        const reason = q.get('reason');
+        send(200, { 'Content-Type': q.get('type') || 'text/plain' }, Buffer.from(q.get('body') || '', 'utf8'), reason === null ? undefined : reason);
+        return;
+    }
+    if (name === 'bytes') {
+        send(200, { 'Content-Type': q.get('type') || 'application/octet-stream' }, Buffer.from(q.get('hex') || '', 'hex'));
+        return;
+    }
+    if (name === 'drip') {
+        const chunks = Number(q.get('chunks') || 4);
+        const size = Number(q.get('size') || 1000);
+        const gap = Number(q.get('gap') || 120);
+        const headers = { ...base, 'Content-Type': q.get('type') || 'text/plain' };
+        if (q.get('length')) headers['Content-Length'] = chunks * size;
+        res.writeHead(200, headers);
+        let sent = 0;
+        const next = () => {
+            res.write(Buffer.alloc(size, 0x61));
+            sent += 1;
+            if (sent === chunks) res.end();
+            else setTimeout(next, gap);
+        };
+        next();
+        return;
+    }
+    if (name === 'gzip') {
+        const raw = Buffer.alloc(Number(q.get('size') || 5000), 0x62);
+        send(200, { 'Content-Type': 'text/plain', 'Content-Encoding': 'gzip' }, require('zlib').gzipSync(raw));
+        return;
+    }
+    if (name === 'status') {
+        const code = Number(q.get('code') || 200);
+        const empty = code === 204 || code === 304;
+        res.writeHead(code, { ...base, 'Content-Type': 'text/plain', ...(empty ? {} : { 'Content-Length': 1 }) });
+        res.end(empty || req.method === 'HEAD' ? undefined : 'x');
+        return;
+    }
+    if (name === 'redirect') {
+        res.writeHead(302, { ...base, Location: q.get('to') || '/rt/native/text' });
+        res.end();
+        return;
+    }
+    res.writeHead(404, base);
+    res.end();
+}
 
 /**
  * Local test origin. Endpoints are designed so an assertion can tell a mocked
@@ -82,11 +170,13 @@ function startServer() {
             return;
         }
 
-        if (url.pathname === '/echo') {
+        if (url.pathname === '/echo' || url.pathname.startsWith('/echo/')) {
             // Everything the network stack actually delivered: lets a test see
-            // a header DNR added or a query param DNR rewrote.
+            // a header DNR added or a query param DNR rewrote. RB-2: also under
+            // /echo/<anything>, with the path as it arrived (encoded).
             json(200, {
                 real: true,
+                path: url.pathname,
                 headers: req.headers,
                 query: Object.fromEntries(url.searchParams.entries())
             });
@@ -97,6 +187,11 @@ function startServer() {
         if (url.pathname === '/assets/app.js' || url.pathname === '/assets/app-local.js') {
             res.writeHead(200, { 'Content-Type': 'application/javascript' });
             res.end(`window.__assetFrom = ${JSON.stringify(url.pathname)};`);
+            return;
+        }
+        if (url.pathname === '/assets/style.css') {
+            res.writeHead(200, { 'Content-Type': 'text/css' });
+            res.end('#status { color: rgb(1, 2, 3); }');
             return;
         }
         if (url.pathname === '/assets/pixel.png') {
@@ -137,6 +232,11 @@ function startServer() {
             return;
         }
 
+        if (url.pathname.startsWith('/rt/')) {
+            rtEndpoint(req, res, url);
+            return;
+        }
+
         if (url.pathname.startsWith('/api/')) {
             json(200, { real: true, id: 1, name: 'real', keep: true, path: url.pathname }, {
                 'X-Origin-Server': 'yes'
@@ -155,15 +255,77 @@ function startServer() {
     });
 }
 
+/**
+ * SWS-4: turn on "Allow User Scripts" for the extension, as the user does on
+ * its chrome://extensions details page (Chrome 138+), or Developer mode,
+ * which gated the API before that.
+ */
+async function allowUserScripts(browser, extensionId) {
+    const page = await browser.newPage();
+    try {
+        await page.goto(`chrome://extensions/?id=${extensionId}`, { waitUntil: 'load' });
+        const outcome = await page.evaluate(async (id) => {
+            const dp = chrome.developerPrivate;
+            const info = await dp.getExtensionInfo(id);
+            if (info && info.userScriptsAccess) {
+                await dp.updateExtensionConfiguration({ extensionId: id, userScriptsAccess: true });
+                return (await dp.getExtensionInfo(id)).userScriptsAccess.isActive ? 'toggle' : 'toggle-failed';
+            }
+            await dp.updateProfileConfiguration({ inDeveloperMode: true });
+            return 'developer-mode';
+        }, extensionId);
+        if (/failed/.test(outcome)) throw new Error(`could not allow user scripts (${outcome})`);
+        return outcome;
+    } finally {
+        await page.close();
+    }
+}
+
+// Puppeteer's `enableExtensions` loads through the CDP method
+// Extensions.loadUnpacked, which older Chrome lacks: on the manifest's
+// minimum, 120, the launch rejects and the suite hangs. Below 137 the
+// harness loads with the command-line flags instead (Chrome for Testing
+// honours them in every version; branded Chrome dropped them in 137).
+let chromeMajorCache;
+function chromeMajor() {
+    if (chromeMajorCache !== undefined) return chromeMajorCache;
+    chromeMajorCache = null;
+    try {
+        const exe = process.env.PUPPETEER_EXECUTABLE_PATH || puppeteer.executablePath();
+        const out = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 15000 });
+        const match = /(\d+)\.\d+\.\d+\.\d+/.exec(out);
+        if (match) chromeMajorCache = Number(match[1]);
+    } catch (e) {
+        // Unknown: keep the default loader.
+    }
+    return chromeMajorCache;
+}
+
+function extensionLaunchOptions(extensionPath) {
+    const major = chromeMajor();
+    if (major !== null && major < 137) {
+        return {
+            ignoreDefaultArgs: ['--disable-extensions'],
+            args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`]
+        };
+    }
+    return { enableExtensions: [extensionPath], args: [] };
+}
+
 async function launch(options = {}) {
     const extensionPath = options.extensionPath || EXTENSION_PATH;
     const { server, requests, baseUrl } = await startServer();
 
+    const loader = extensionLaunchOptions(extensionPath);
     const browser = await puppeteer.launch({
-        headless: true,
+        // SPLICETAP_E2E_HEADFUL=1 (under xvfb-run in CI): Chrome 120's
+        // headless mode does not route mouse input into the in-page editor's
+        // frame, though a real display does; the overlay-host tests click.
+        headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
-        enableExtensions: [extensionPath],
-        args: ['--no-first-run', '--no-default-browser-check']
+        ...loader,
+        // options.args: extra flags, e.g. tests/real's proxy settings.
+        args: ['--no-first-run', '--no-default-browser-check', ...loader.args, ...(options.args || [])]
     });
 
     const swTarget = await browser.waitForTarget(
@@ -203,6 +365,11 @@ async function launch(options = {}) {
     await new Promise((r) => setTimeout(r, 500));
     const initialPages = (await browser.pages()).map((p) => p.url());
 
+    // SWS-4: code responses run through chrome.userScripts, which Chrome opens
+    // only once the user allows user scripts for the extension. A test of the
+    // state before that launches with userScripts:false.
+    if (options.userScripts !== false) await allowUserScripts(browser, extensionId);
+
     // Control page: a real extension page, used as the sender for background
     // messages. popup.html is the natural choice — it is the surface that
     // sends these messages in production.
@@ -241,6 +408,51 @@ async function launch(options = {}) {
         return response;
     }
 
+    /**
+     * Wait until `page`'s relay (top frame) has applied state that holds
+     * every rule in `ruleIds` — or, with `absent: true`, none of them. A
+     * rule change reaches tabs after the background has answered the change
+     * (PER-31 sends to tabs without waiting), so a test that requests right
+     * after a save waits here first rather than racing the broadcast.
+     */
+    async function waitForRulesInPage(page, ruleIds, { absent = false, timeout = 5000 } = {}) {
+        const ids = Array.isArray(ruleIds) ? ruleIds : [ruleIds];
+        const cdp = await page.createCDPSession();
+        try {
+            // The extension has more than one isolated world in a frame: the
+            // content scripts', and the USER_SCRIPT world code responses run
+            // in (same origin, a different context). Only the content script's
+            // sets `__spliceTapAppliedState`, so ask every one and accept the
+            // first that has it. Contexts come and go (a user-script world
+            // appears when a code response first runs), so track them live.
+            const contexts = new Map();
+            cdp.on('Runtime.executionContextCreated', (e) => contexts.set(e.context.id, e.context));
+            cdp.on('Runtime.executionContextDestroyed', (e) => contexts.delete(e.executionContextId));
+            cdp.on('Runtime.executionContextsCleared', () => contexts.clear());
+            await cdp.send('Runtime.enable');
+            const { frameTree } = await cdp.send('Page.getFrameTree');
+            const expression = `(() => {
+                if (!('__spliceTapAppliedState' in window)) return null;
+                const s = window.__spliceTapAppliedState;
+                const have = new Set(((s && s.rules) || []).map((r) => r && r.id));
+                const want = ${JSON.stringify(ids)};
+                return ${absent ? 'want.every((id) => !have.has(id))' : 'want.every((id) => have.has(id))'};
+            })()`;
+            await waitFor(async () => {
+                const candidates = [...contexts.values()].filter((c) => c.auxData && c.auxData.type === 'isolated'
+                    && c.auxData.frameId === frameTree.frame.id && String(c.origin).includes(extensionId));
+                for (const ctx of candidates) {
+                    const { result } = await cdp.send('Runtime.evaluate', { contextId: ctx.id, expression, returnByValue: true })
+                        .catch(() => ({ result: {} }));
+                    if (result.value === true) return true;
+                }
+                return false;
+            }, { timeout, label: `rules ${ids.join(', ')} ${absent ? 'gone from' : 'in'} the page` });
+        } finally {
+            await cdp.detach().catch(() => {});
+        }
+    }
+
     /** Open a page on the test origin, with the content scripts loaded. */
     async function openPage(pathname = '/page') {
         const page = await browser.newPage();
@@ -259,7 +471,10 @@ async function launch(options = {}) {
             const tabs = await chrome.tabs.query({});
             const tab = tabs.find((t) => t.url === url);
             if (!tab) return { success: false, error: 'tab not found' };
-            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', ...p });
+            // SWS-2: as the popup does — a session for the tab, then its token.
+            const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId: tab.id, payload: p });
+            if (!session || !session.token) return { success: false, error: 'no session', session };
+            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
         }, pageUrl, payload);
         if (!response || !response.success) {
             throw new Error('openRuleOverlay failed: ' + JSON.stringify(response));
@@ -284,7 +499,9 @@ async function launch(options = {}) {
     }
 
     return {
+        chromeMajor: chromeMajor(),
         browser, worker, control, extensionId, extUrl, baseUrl, requests, errors, allErrors, startupErrors, initialPages, record,
+        waitForRulesInPage,
         bg, extensionEval, reset, saveRule, openPage, openOverlay, close,
         workerRunning, waitForWorkerIdleExit
     };
@@ -399,4 +616,4 @@ async function waitFor(fn, { timeout = 5000, interval = 100, label = 'condition'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { launch, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };
+module.exports = { launch, allowUserScripts, chromeMajor, pageFetch, pageXHR, waitFor, sleep, auditA11y, EXTENSION_PATH };

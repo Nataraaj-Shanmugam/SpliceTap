@@ -9,7 +9,7 @@
 
 module.exports = [
     {
-        ignores: ['node_modules/**', 'dist/**', 'docs/**']
+        ignores: ['node_modules/**', 'dist/**', 'docs/**', '.claude/**', 'content/*.bundle.js']
     },
     {
         files: ['**/*.js'],
@@ -98,7 +98,7 @@ module.exports = [
         // in the repo is a classic script or UMD (checked at runtime via
         // `typeof module !== 'undefined'`), so parsing them as sourceType
         // 'module' would misreport their top-level `this`/strict-mode rules.
-        files: ['src/storage.js', 'service_worker/background.js'],
+        files: ['src/storage.js', 'service_worker/background.js', 'service_worker/code-responses.js'],
         languageOptions: { sourceType: 'module' }
     },
     {

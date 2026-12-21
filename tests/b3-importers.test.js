@@ -515,10 +515,25 @@ describe('ModHeader importer', () => {
             ]);
         });
 
-        test('two active profiles get the first-match-wins warning', () => {
-            expect(messagesFor(out, 'ModHeader file')).toEqual([
-                'ModHeader applies every active profile to a request; SpliceTap applies only the first matching rule. 2 profiles were imported turned on (Staging Auth, Cookies, CSP and rewrites): where their URL filters overlap, only the first one\'s headers are applied. Merge them into one rule if you need all of them.'
+        test('BUG-9: two active profiles that set different headers raise no first-match-wins warning', () => {
+            expect(messagesFor(out, 'ModHeader file')).toEqual([]);
+        });
+
+        test('BUG-9: two active profiles that set the same header to different values are warned about; equal values are not', () => {
+            const clash = importer.convert([
+                profile({ title: 'One', headers: [hdr('X-Env', 'a')] }),
+                profile({ title: 'Two', headers: [hdr('x-env', 'b')] })
             ]);
+            const msgs = messagesFor(clash, 'ModHeader file');
+            expect(msgs).toHaveLength(1);
+            expect(msgs[0]).toContain('One, Two');
+            expect(msgs[0]).toContain('"x-env"');
+            expect(msgs[0]).not.toContain('only the first');
+            const same = importer.convert([
+                profile({ title: 'One', headers: [hdr('X-Env', 'a')] }),
+                profile({ title: 'Two', headers: [hdr('X-Env', 'a')] })
+            ]);
+            expect(messagesFor(same, 'ModHeader file')).toEqual([]);
         });
 
         test('the regexes match what ModHeader\'s would (searched anywhere in the URL)', () => {
@@ -794,8 +809,8 @@ describe('Charles importer', () => {
         test('a mapping with a destination path replaces the path; a switched-off mapping imports turned off', () => {
             expect(strip(out.rules)[1]).toEqual({
                 name: 'Charles: Map Remote 2 api.example.com', type: 'redirect', enabled: false, appliesTo: 'all',
-                match: { url: '/^https?:\\/\\/api\\.example\\.com(?::\\d+)?\\/v1\\/users(?:\\?[^#]*)?(?:#.*)?$/', method: '*' },
-                redirect: { destination: 'https://staging.example.com/v2/people' }
+                match: { url: '/^https?:\\/\\/api\\.example\\.com((?::\\d+)?)\\/v1\\/users((?:\\?[^#]*)?)(?:#.*)?$/', method: '*' },
+                redirect: { destination: 'https://staging.example.com$1/v2/people$2' }
             });
             expect(messagesFor(out, 'Charles: Map Remote 2 api.example.com')).toEqual([
                 'The mapping is switched off in Charles, so it is imported turned off.',
@@ -961,6 +976,32 @@ describe('Charles importer', () => {
         });
     });
 
+    describe('BUG-8: default ports with no protocol', () => {
+        const blockUrl = (loc) => {
+            const out = charles.convert(`<?xml version='1.0'?><blacklist><locations><locationPatterns><locationMatch><location>${loc}</location><enabled>true</enabled></locationMatch></locationPatterns></locations><toolEnabled>true</toolEnabled><action>0</action></blacklist>`);
+            expect(out.skipped).toEqual([]);
+            const u = out.rules[0].match.url;
+            return new RegExp(u.slice(1, u.lastIndexOf('/')));
+        };
+        test('443 with no protocol means https and the port is optional', () => {
+            const re = blockUrl('<host>a.test</host><port>443</port>');
+            expect(re.test('https://a.test/x')).toBe(true);
+            expect(re.test('https://a.test:443/x')).toBe(true);
+            expect(re.test('http://a.test/x')).toBe(false);
+        });
+        test('80 with no protocol means http and the port is optional', () => {
+            const re = blockUrl('<host>a.test</host><port>80</port>');
+            expect(re.test('http://a.test/x')).toBe(true);
+            expect(re.test('http://a.test:80/x')).toBe(true);
+            expect(re.test('https://a.test/x')).toBe(false);
+        });
+        test('another port with no protocol still needs that port', () => {
+            const re = blockUrl('<host>a.test</host><port>8443</port>');
+            expect(re.test('https://a.test:8443/x')).toBe(true);
+            expect(re.test('https://a.test/x')).toBe(false);
+        });
+    });
+
     describe('Map Remote and Block List details', () => {
         const mapping = (src, dst, extra) => `<?xml version='1.0'?><map><toolEnabled>true</toolEnabled><mappings><mapMapping><sourceLocation>${src}</sourceLocation><destLocation>${dst}</destLocation>${extra || ''}<enabled>true</enabled></mapMapping></mappings></map>`;
         test.each([
@@ -977,6 +1018,32 @@ describe('Charles importer', () => {
         test('the protocol of a source that names one is kept when the destination leaves it blank', () => {
             const out = importer.convert(mapping('<protocol>https</protocol><host>a.test</host>', '<host>b.test</host><port>8443</port>'));
             expect(out.rules[0].redirect.destination).toBe('https://b.test:8443/$1');
+        });
+        // Apply a converted redirect the way DNR would: regex over the URL, $n in the destination.
+        const applyRedirect = (rule, url) => {
+            const m = new RegExp(rule.match.url.slice(1, rule.match.url.lastIndexOf('/')), '').exec(url);
+            return m ? rule.redirect.destination.replace(/\$(\d)/g, (_, n) => m[Number(n)] || '') : null;
+        };
+        test('BUG-5: a blank destination query and port keep the request\'s own when Map To has a path', () => {
+            const out = importer.convert(mapping('<protocol>https</protocol><host>a.test</host><path>/api/old</path>', '<host>b.test</host><path>/echo</path>'));
+            expect(out.skipped).toEqual([]);
+            const rule = out.rules[0];
+            expect(applyRedirect(rule, 'https://a.test/api/old?id=5&page=2')).toBe('https://b.test/echo?id=5&page=2');
+            expect(applyRedirect(rule, 'https://a.test/api/old')).toBe('https://b.test/echo');
+            expect(applyRedirect(rule, 'https://a.test:8443/api/old?x=1')).toBe('https://b.test:8443/echo?x=1');
+        });
+        test('BUG-5: a destination query or port that Map To names replaces the request\'s', () => {
+            const out = importer.convert(mapping('<protocol>https</protocol><host>a.test</host><path>/api/old</path>', '<host>b.test</host><port>9000</port><path>/echo</path><query>v=2</query>'));
+            expect(applyRedirect(out.rules[0], 'https://a.test:8443/api/old?id=5')).toBe('https://b.test:9000/echo?v=2');
+        });
+        test('BUG-5: a source query and an explicit source port are carried over too', () => {
+            const out = importer.convert(mapping('<protocol>http</protocol><host>a.test</host><port>8080</port><path>/p</path><query>k=1</query>', '<host>b.test</host><path>/q</path>'));
+            expect(applyRedirect(out.rules[0], 'http://a.test:8080/p?k=1')).toBe('http://b.test:8080/q?k=1');
+            expect(applyRedirect(out.rules[0], 'http://a.test:8080/p?k=2')).toBeNull();
+        });
+        test('BUG-5: with the path kept, an explicit non-default source port survives a blank destination port', () => {
+            const out = importer.convert(mapping('<protocol>http</protocol><host>a.test</host><port>8080</port>', '<host>b.test</host>'));
+            expect(applyRedirect(out.rules[0], 'http://a.test:8080/x/y?z=1')).toBe('http://b.test:8080/x/y?z=1');
         });
         test('an empty Block List and an empty location are skipped, never turned into "block everything"', () => {
             const empty = importer.convert('<?xml version=\'1.0\'?><blacklist><locations><locationPatterns/></locations><toolEnabled>true</toolEnabled><action>0</action></blacklist>');

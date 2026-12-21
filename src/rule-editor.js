@@ -213,10 +213,12 @@
     // PER-65: what differs between a stored version and the rule now, as the
     // names of the parts of a rule a person would recognise. Runtime-only
     // fields (hit counts, test status, timestamps) are not parts of the rule.
+    // BUG-10: nor are on/off state and group: they are live state, not content,
+    // and Restore keeps both as they are now (background.js _restoreRuleVersion),
+    // so listing them promised a change Restore never makes.
     const at = (r, ...path) => path.reduce((v, k) => (v !== undefined && v !== null ? v[k] : undefined), r);
     const DIFF_AREAS = [
-        ['name', (r) => r.name], ['type', (r) => r.type], ['on/off state', (r) => r.enabled !== false],
-        ['group', (r) => r.groupId],
+        ['name', (r) => r.name], ['type', (r) => r.type],
         ['method', (r) => at(r, 'match', 'method')], ['URL pattern', (r) => at(r, 'match', 'url')],
         ['sites', (r) => at(r, 'match', 'pageDomains')], ['header conditions', (r) => at(r, 'match', 'headers')],
         ['GraphQL condition', (r) => at(r, 'match', 'graphql')], ['resource types', (r) => at(r, 'match', 'resourceTypes')],
@@ -474,8 +476,8 @@
             display: flex;
             align-items: flex-start;
             justify-content: center;
-            padding: 48px 16px;
-            overflow-y: auto;
+            padding: 24px 16px;
+            overflow: hidden;
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             /* PER-73: the one fixed base. Every size below is in em against
                this, never rem: rem resolves against the HOST page's <html>,
@@ -488,6 +490,12 @@
             position: relative;
             width: 100%;
             max-width: 620px;
+            /* RD-8: the dialog fits the viewport (100dvh less the backdrop's
+               padding) and only its body scrolls, so Save and Cancel stay in
+               view at 200% zoom and there is one scrollbar, not two. */
+            max-height: 100%;
+            display: flex;
+            flex-direction: column;
             background: #111a27;
             color: #e7eefb;
             border: 1px solid rgba(148, 163, 184, 0.12);
@@ -602,10 +610,18 @@
         .tm-hintbar-x:hover { background: rgba(148, 163, 184, 0.18); }
         .tm-hintbar-x:focus-visible { outline: 2px solid #2f7dfa; outline-offset: 1px; }
 
+        .tm-head, .tm-hintbar, .tm-draftbar, .tm-foot { flex-shrink: 0; }
+
         .tm-body {
             padding: 16px;
-            max-height: 65vh;
+            flex: 1 1 auto;
+            min-height: 0;
+            /* Positioned, so absolutely placed descendants (visually hidden
+               text) are clipped with the scrolled form instead of making the
+               backdrop scrollable (RD-6). */
+            position: relative;
             overflow-y: auto;
+            overscroll-behavior: contain;
             scrollbar-width: thin;
             scrollbar-color: rgba(148, 163, 184, 0.3) transparent;
         }
@@ -673,6 +689,9 @@
         }
 
         .tm-hint { font-size: 0.6875em; color: #8b9ab3; line-height: 1.45; }
+        .tm-note-line { margin: -4px 0 12px; }
+        .tm-enabled-field { gap: 2px; }
+        .tm-enabled-field .tm-hint { padding-left: 24px; }
         .tm-hint code {
             font-family: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, 'Liberation Mono', Menlo, monospace;
             font-size: 1em;
@@ -1109,6 +1128,13 @@
                 </div>
               </div>
 
+              <!-- RD-1: the on/off switch sits with the name, not at the foot of
+                   a long form where a saved-off rule goes unnoticed. -->
+              <div class="tm-field tm-enabled-field">
+                <label class="tm-check"><input type="checkbox" id="tmEnabled" checked aria-describedby="tmEnabledHint"> Rule enabled</label>
+                <span class="tm-hint" id="tmEnabledHint">A rule that is off is saved but does nothing.</span>
+              </div>
+
               <div class="tm-row">
                 <div class="tm-field" style="flex:1">
                   <label for="tmMethod">Method</label>
@@ -1122,6 +1148,10 @@
                   <div class="tm-note" id="tmWholeSite" role="alert" hidden></div>
                 </div>
               </div>
+
+              <!-- RD-9: header and query rules reach fetch/XHR by default; the
+                   page load itself is a "document" request. -->
+              <div class="tm-note-line tm-hint" id="tmPagesHint" data-types="headers queryparams">Applies to fetch/XHR. Tick Pages under resource types to change page loads too.</div>
 
               <!-- B3-GROUPS: which group the rule belongs to. The options come
                    from the background's list of groups (applySettings). -->
@@ -1367,10 +1397,6 @@
                 <div class="tm-try-result" id="tmTryResult" role="status" aria-live="polite"></div>
               </div>
 
-              <div class="tm-field">
-                <label class="tm-check"><input type="checkbox" id="tmEnabled" checked> Rule enabled</label>
-              </div>
-
               <!-- PER-65: earlier saved versions of this rule, in edit mode only.
                    Read when the disclosure opens (the background keeps the last
                    few); Restore saves one as the rule's current state. -->
@@ -1400,8 +1426,8 @@
      *        script to defend against, so it may use 'open'.
      * @param {Element} [options.mountPoint=document.documentElement]
      * @param {string|number} [options.draftKey] PER-63: how the background keys this
-     *        editor's draft when the caller is an extension page ("options"); a
-     *        content script is keyed by its tab and passes nothing.
+     *        editor's draft: "options" on the options page, the tab id in the
+     *        framed in-page editor (SWS-2).
      * @param {function({saved: boolean, rule?: object})} [options.onClose]
      */
     function create(options = {}) {
@@ -1817,7 +1843,16 @@
             box.textContent = msg;
             box.classList.add('tm-show');
             closeWarningShown = false;
-            box.scrollIntoView({ block: 'nearest' });
+            // RD-6: scroll the form's own container only. scrollIntoView also
+            // scrolls every ancestor, which moved the whole dialog up and hid
+            // its title and close button.
+            const body = shadow && shadow.querySelector('.tm-body');
+            if (body) {
+                const b = box.getBoundingClientRect();
+                const c = body.getBoundingClientRect();
+                if (b.top < c.top) body.scrollTop -= c.top - b.top;
+                else if (b.bottom > c.bottom) body.scrollTop += b.bottom - c.bottom;
+            }
         }
 
         function clearError() {
@@ -2361,9 +2396,15 @@
         }
 
         function warnWholeSite(scope, pattern) {
+            holdForPattern(`This rule answers every request on ${scope.host || 'every site'}. Narrow the URL pattern, or press Save again to keep it.`, pattern);
+        }
+
+        // RB-2: the note under the URL field, holding this pattern's Save once
+        // (PER-61's whole-site warning, and the schema's pattern warnings).
+        function holdForPattern(text, pattern) {
             wholeSiteAsked = pattern;
             const note = $('tmWholeSite');
-            note.textContent = `This rule answers every request on ${scope.host || 'every site'}. Narrow the URL pattern, or press Save again to keep it.`;
+            note.textContent = text;
             note.hidden = false;
             linkDescriptions($('tmUrl'));
             $('tmUrl').focus();
@@ -2512,9 +2553,12 @@
             kvLoad('tmMatchHeaders', match.headers);
             kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
             renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
+            // RD-2: a JSON body as it was written, keys in its order (the
+            // stored object's keys come back sorted); older rules have none.
             $('tmBody').value = res.body === undefined
                 ? ''
-                : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body, null, 2));
+                : (typeof res.body === 'string' ? res.body
+                    : (typeof res.bodyText === 'string' ? res.bodyText : JSON.stringify(res.body, null, 2)));
             $('tmPatch').value = res.patch ? JSON.stringify(res.patch, null, 2) : '';
             $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
             $('tmCode').value = typeof res.code === 'string' ? res.code : '';
@@ -2686,6 +2730,12 @@
                     delete response.patch;
                     delete response.code;
                 }
+                // RD-2: a JSON body is also kept as the text typed, which is
+                // what is served: chrome.storage sorts the object's keys.
+                delete response.bodyText;
+                if (response.body !== null && typeof response.body === 'object') {
+                    response.bodyText = $('tmBody').value.trim();
+                }
                 rule.response = response;
             } else if (type === 'requestBody') {
                 // F3: only the part the chosen mode uses is stored.
@@ -2768,6 +2818,14 @@
                 const verdict = schema.validateRule(rule);
                 if (!verdict.valid) {
                     reportProblems(verdict.errors.map((message) => ({ message, fieldId: screenField(fieldForError(message, rule)) })));
+                    return;
+                }
+                // RB-2: a pattern the schema warns about (a regex that spells
+                // non-ASCII text) is held back once; Save again keeps it.
+                const warnings = Array.isArray(verdict.warnings) ? verdict.warnings : [];
+                const pattern = rule.match && rule.match.url;
+                if (warnings.length > 0 && wholeSiteAsked !== pattern) {
+                    holdForPattern(warnings.join(' ') + ' Press Save again to keep it.', pattern);
                     return;
                 }
             }
@@ -3161,6 +3219,10 @@
             clearWholeSite();
             resetVersions(editingRule); // PER-65
             populate(editingRule, request.prefillUrl);
+            // RD-1: a rule made from a capture is saved off so nothing
+            // intercepts before the user has seen it; they are looking at it
+            // now, so Save switches it on (the box stays visible to untick).
+            if (request.enableOnSave === true) $('tmEnabled').checked = true;
             setReference(request.referenceBody); // PER-60
             // A11Y-7: populate() fires input/change events as it fills the
             // form; reset the dirty flags afterwards, or every editor would

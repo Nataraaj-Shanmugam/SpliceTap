@@ -5,7 +5,7 @@
  */
 
 // PER-65: fields that change without the rule being edited.
-const HISTORY_IGNORED_FIELDS = ['hitCount', 'testStatus', 'lastModified', 'created', 'enabled', 'dnrRuleId'];
+const HISTORY_IGNORED_FIELDS = ['hitCount', 'testStatus', 'lastModified', 'contentModified', 'created', 'enabled', 'dnrRuleId'];
 
 /**
  * Structural equality for JSON-shaped values: key order ignored, a key
@@ -25,6 +25,20 @@ function byteSize(text) {
     return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length;
 }
 
+/**
+ * REL-9: the shape of what is stored. Bump it when a stored key changes
+ * meaning, and add the step that brings older data forward to MIGRATIONS.
+ * 3: groups (B3-GROUPS) and edit history (PER-65) — the first stamped value.
+ */
+export const SCHEMA_VERSION = 3;
+
+/**
+ * REL-9: from-version -> async (storage) => void, run in order on load for
+ * stored data older than SCHEMA_VERSION. Data from before the stamp has no
+ * version; nothing it holds needs rewriting, so it is only stamped.
+ */
+const MIGRATIONS = {};
+
 export class SpliceTapStorage {
     constructor() {
         this.storageKeys = {
@@ -35,7 +49,8 @@ export class SpliceTapStorage {
             metrics: 'spliceTapMetrics',
             chaos: 'spliceTapChaos',
             dnrCounter: 'spliceTapDnrCounter', // integer counter, allocates chrome.declarativeNetRequest rule ids
-            groups: 'spliceTapGroups' // B3-GROUPS: [{ id, name, enabled }]
+            groups: 'spliceTapGroups', // B3-GROUPS: [{ id, name, enabled }]
+            schemaVersion: 'spliceTapSchemaVersion' // REL-9: an integer, SCHEMA_VERSION when written
         };
 
         // PER-65: edit history. Kept out of storageKeys so loadAll — run on
@@ -114,12 +129,37 @@ export class SpliceTapStorage {
                 active: result[this.storageKeys.active] !== false,
                 stats: { ...this.defaultStats, ...result[this.storageKeys.stats] },
                 settings: { ...this.defaultSettings, ...result[this.storageKeys.settings] },
-                metrics: result[this.storageKeys.metrics] || {}
+                metrics: result[this.storageKeys.metrics] || {},
+                // REL-9: undefined for data written before the version was stamped.
+                schemaVersion: Number.isInteger(result[this.storageKeys.schemaVersion]) ? result[this.storageKeys.schemaVersion] : undefined
             };
         } catch (error) {
+            // REL-6: booting from defaults here meant zero rules, and the
+            // next sync withdrew every network rule Chrome held. The caller
+            // keeps what is applied and tries again.
             console.error('Failed to load data from storage:', error);
-            return this.getDefaults();
+            throw error;
         }
+    }
+
+    /**
+     * REL-9: bring stored data written by an older version forward, then
+     * stamp it. Resolves { from, to, newer }: `newer` when a later SpliceTap
+     * wrote it — this build must not apply or rewrite what it does not
+     * understand (for instance a later version's group states).
+     */
+    async migrate(stored) {
+        if (Number.isInteger(stored) && stored > SCHEMA_VERSION) {
+            return { from: stored, to: stored, newer: true };
+        }
+        if (stored === SCHEMA_VERSION) return { from: stored, to: stored, newer: false };
+        return this._serializeMutation(async () => {
+            for (let v = Number.isInteger(stored) ? stored : 0; v < SCHEMA_VERSION; v++) {
+                if (typeof MIGRATIONS[v] === 'function') await MIGRATIONS[v](this);
+            }
+            await chrome.storage.local.set({ [this.storageKeys.schemaVersion]: SCHEMA_VERSION });
+            return { from: Number.isInteger(stored) ? stored : null, to: SCHEMA_VERSION, newer: false };
+        });
     }
 
     getDefaults() {
@@ -166,7 +206,9 @@ export class SpliceTapStorage {
             console.error('Failed to save rules:', error);
             
             // Handle quota exceeded error
-            if (error.message && error.message.includes('QUOTA_BYTES')) {
+            // REL-14: Chrome has worded this "QUOTA_BYTES quota exceeded" and,
+            // since, "Resource::kQuotaBytes quota exceeded".
+            if (error && /quota/i.test(String(error.message || ''))) {
                 return { success: false, error: 'Storage quota exceeded. Please delete some rules or clear old data.' };
             }
             
@@ -174,10 +216,21 @@ export class SpliceTapStorage {
         }
     }
 
+    /**
+     * REL-6: the stored rules, or a throw when they cannot be read. Every
+     * read-modify-write uses this: one failed read used to come back as [],
+     * and the change was then written over it — stored [a, b] became [c]
+     * while the caller was told it succeeded.
+     */
+    async readRules() {
+        const result = await chrome.storage.local.get(this.storageKeys.rules);
+        return (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule));
+    }
+
+    /** For display only: [] when the rules cannot be read. Never write what this returns. */
     async getRules() {
         try {
-            const result = await chrome.storage.local.get(this.storageKeys.rules);
-            return (result[this.storageKeys.rules] || []).map(rule => this.normalizeRule(rule));
+            return await this.readRules();
         } catch (error) {
             console.error('Failed to get rules:', error);
             return [];
@@ -191,12 +244,17 @@ export class SpliceTapStorage {
      */
     async getGroups() {
         try {
-            const result = await chrome.storage.local.get(this.storageKeys.groups);
-            return this.normalizeGroups(result[this.storageKeys.groups]);
+            return await this.readGroups();
         } catch (error) {
             console.error('Failed to get groups:', error);
             return [];
         }
+    }
+
+    /** REL-6: as readRules, for the groups. */
+    async readGroups() {
+        const result = await chrome.storage.local.get(this.storageKeys.groups);
+        return this.normalizeGroups(result[this.storageKeys.groups]);
     }
 
     normalizeGroups(groups) {
@@ -218,7 +276,7 @@ export class SpliceTapStorage {
     async saveGroup(group) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 const index = groups.findIndex((g) => g.id === group.id);
                 const enabled = typeof group.enabled === 'boolean'
                     ? group.enabled
@@ -238,7 +296,7 @@ export class SpliceTapStorage {
     async toggleGroup(groupId, enabled) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 const group = groups.find((g) => g.id === groupId);
                 if (!group) return { success: false, error: 'Group not found' };
                 group.enabled = enabled;
@@ -259,10 +317,10 @@ export class SpliceTapStorage {
     async deleteGroup(groupId, deleteRules) {
         return this._serializeMutation(async () => {
             try {
-                const groups = await this.getGroups();
+                const groups = await this.readGroups();
                 if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
                 const remainingGroups = groups.filter((g) => g.id !== groupId);
-                const stored = await this.getRules();
+                const stored = await this.readRules();
                 const deletedRuleIds = [];
                 const rules = [];
                 for (const rule of stored) {
@@ -271,7 +329,7 @@ export class SpliceTapStorage {
                     } else if (deleteRules) {
                         deletedRuleIds.push(rule.id);
                     } else {
-                        const ungrouped = { ...rule, lastModified: new Date().toISOString() };
+                        const ungrouped = { ...rule, contentModified: this._contentTime(rule), lastModified: new Date().toISOString() };
                         delete ungrouped.groupId;
                         rules.push(ungrouped);
                     }
@@ -294,14 +352,15 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 if (groupId !== null) {
-                    const groups = await this.getGroups();
+                    const groups = await this.readGroups();
                     if (!groups.some((g) => g.id === groupId)) return { success: false, error: 'Group not found' };
                 }
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const rule = rules.find((r) => r && r.id === ruleId);
                 if (!rule) return { success: false, error: 'Rule not found' };
                 if (groupId === null) delete rule.groupId;
                 else rule.groupId = groupId;
+                rule.contentModified = this._contentTime(rule); // BUG-11: a move is not a content edit
                 rule.lastModified = new Date().toISOString();
                 const result = await this.saveRules(rules);
                 return result.success ? { success: true, rule } : result;
@@ -385,7 +444,7 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 const extra = Array.isArray(groups) ? { [this.storageKeys.groups]: this.normalizeGroups(groups) } : {};
-                const stored = await this.getRules();
+                const stored = await this.readRules();
                 const next = typeof rules === 'function' ? await rules(stored) : rules;
                 if (!Array.isArray(next)) return { success: false, error: 'rules array is required' };
                 return await this._writeRules(stored, next, extra);
@@ -464,6 +523,22 @@ export class SpliceTapStorage {
     }
 
     /**
+     * BUG-11: when a rule's content was last saved. `lastModified` also moves
+     * on an on/off switch or group move, so a version's "saved at" took that
+     * time instead. A rule stored before contentModified existed falls back to
+     * lastModified, then created; callers that do not edit content write the
+     * result back so the time stops following lastModified from then on.
+     */
+    _contentTime(rule) {
+        return (rule && (rule.contentModified || rule.lastModified || rule.created)) || new Date().toISOString();
+    }
+
+    /** BUG-11: the contentModified for `next` replacing `previous`: now if its content changed, else the old time. */
+    _contentTimeFor(previous, next) {
+        return this._isHistoryChange(previous, next) ? new Date().toISOString() : this._contentTime(previous);
+    }
+
+    /**
      * PER-65: does `next` change what `previous` does? Runtime-only fields
      * (hit count, test status, timestamps, the DNR id) never count, and
      * neither does `enabled` — an on/off switch alone is not an edit.
@@ -529,12 +604,14 @@ export class SpliceTapStorage {
 
     /**
      * Push the copy a write is replacing, newest first. savedAt is when that
-     * copy was saved (its lastModified), kept unique within the rule's list
+     * copy's content was saved (BUG-11: contentModified, which an on/off
+     * switch or group move does not touch; lastModified, then created, for a
+     * rule stored before it existed), kept unique within the rule's list
      * since it is how restoreRuleVersion names a version.
      */
     _pushVersion(history, previous, now) {
         const list = history[previous.id] || [];
-        let at = Date.parse(previous.lastModified || previous.created || '');
+        let at = Date.parse(previous.contentModified || previous.lastModified || previous.created || '');
         if (!Number.isFinite(at)) at = now;
         while (list.some((v) => v.savedAt === new Date(at).toISOString())) at += 1;
         const rule = { ...previous };
@@ -602,7 +679,7 @@ export class SpliceTapStorage {
         return this._serializeMutation(async () => {
             try {
                 const counts = (typeof countsFor === 'function' ? countsFor() : countsFor) || {};
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 let changed = false;
                 for (const rule of rules) {
                     if (!rule || !Object.prototype.hasOwnProperty.call(counts, rule.id)) continue;
@@ -623,7 +700,7 @@ export class SpliceTapStorage {
     async saveRule(rule) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const stored = rules.slice(); // PER-65: what this write replaces
                 const existingIndex = rules.findIndex(r => r.id === rule.id);
 
@@ -639,7 +716,9 @@ export class SpliceTapStorage {
                         // `editingRule.created ||` fallback); the invariant
                         // belongs here, once, where the previous value is known.
                         created: rules[existingIndex].created || rule.created,
-                        lastModified: new Date().toISOString()
+                        lastModified: new Date().toISOString(),
+                        // BUG-11: when the content was last saved
+                        contentModified: this._contentTimeFor(rules[existingIndex], rule)
                     };
                 } else {
                     rules.push({
@@ -649,7 +728,8 @@ export class SpliceTapStorage {
                         // which is an insert here — stamping "now" over it
                         // silently reset the rule's history on every undo.
                         created: rule.created || new Date().toISOString(),
-                        lastModified: new Date().toISOString()
+                        lastModified: new Date().toISOString(),
+                        contentModified: new Date().toISOString() // BUG-11
                     });
                 }
 
@@ -667,7 +747,7 @@ export class SpliceTapStorage {
     async deleteRule(ruleId) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const filteredRules = rules.filter(r => r.id !== ruleId);
                 // PER-65: its history is kept 24 hours, so Undo still has it.
                 return await this._writeRules(rules, filteredRules);
@@ -681,7 +761,7 @@ export class SpliceTapStorage {
     async toggleRule(ruleId, enabled) {
         return this._serializeMutation(async () => {
             try {
-                const rules = await this.getRules();
+                const rules = await this.readRules();
                 const rule = rules.find(r => r.id === ruleId);
 
                 if (!rule) {
@@ -689,6 +769,7 @@ export class SpliceTapStorage {
                 }
 
                 rule.enabled = enabled;
+                rule.contentModified = this._contentTime(rule); // BUG-11: a switch is not a content edit
                 rule.lastModified = new Date().toISOString();
 
                 return await this.saveRules(rules);

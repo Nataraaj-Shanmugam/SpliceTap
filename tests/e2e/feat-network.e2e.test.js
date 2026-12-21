@@ -140,6 +140,7 @@ describe('F1: appliesTo:"all" redirect and block rules in Chrome', () => {
 
     test('a fetch or XHR to a blocked URL is handled once, in the page, never reaching the network', async () => {
         await h.saveRule(blockPixel({ id: 'blk-api', match: { url: '*/api/net-block*', method: '*' } }));
+        await h.waitForRulesInPage(page, 'blk-api'); // the tab hears of it after the save answers
         const fetched = await pageFetch(page, '/api/net-block');
         const xhr = await pageXHR(page, '/api/net-block');
         expect(fetched.ok).toBe(false);
@@ -157,6 +158,7 @@ describe('F1: appliesTo:"all" redirect and block rules in Chrome', () => {
             match: { url: '*/api/net-src*', method: '*' },
             redirect: { destination: h.baseUrl + '/api/net-dst' }
         });
+        await h.waitForRulesInPage(page, 'rdr-api');
         const fetched = await pageFetch(page, '/api/net-src');
         expect(fetched.body.path).toBe('/api/net-dst');
         expect(served('/api/net-src')).toBe(0);
@@ -307,6 +309,7 @@ describe('F2: the network observer logs rules Chrome applied', () => {
             id: 'blk', name: 'Block pixel', enabled: true, type: 'block', appliesTo: 'all',
             match: { url: '*/assets/pixel.png*', method: '*' }
         });
+        await h.waitForRulesInPage(page, 'blk');
         expect(await loadImage(page, '/assets/pixel.png?n=' + unique())).toBe(false);
         expect((await pageFetch(page, '/assets/pixel.png?n=' + unique())).ok).toBe(false);
 

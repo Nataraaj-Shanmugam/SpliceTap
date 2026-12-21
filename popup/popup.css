@@ -507,6 +507,25 @@ body.theme-light .set-note.is-warn {
   display: none;
 }
 
+/* SWS-4: the action in the user-scripts note — a link-styled button. */
+.set-note-action {
+  display: inline;
+  margin: 0 0 0 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.set-note-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* Theme picker */
 .theme-picker {
   display: flex;
@@ -673,6 +692,13 @@ body.theme-light .set-note.is-warn {
 
 .mini-btn:hover {
   background: var(--bg-card-hover);
+}
+
+/* REL-8: "Report a bug" is a link that looks like the buttons beside it. */
+a.mini-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 .mini-btn:focus-visible {
@@ -1220,6 +1246,13 @@ body.theme-light .set-note.is-warn {
   text-overflow: ellipsis;
   white-space: nowrap;
   border-radius: 3px;
+  /* RD-4 / RD-5: the name keeps its width and truncates only at the row's
+     edge, never because chips squeezed it. Positioned so the visually-hidden
+     ", edit rule" span is clipped with the name: out of flow it sat past the
+     end of the full text and widened the whole list sideways. */
+  position: relative;
+  flex: 0 1 auto;
+  max-width: calc(100% - 34px);
 }
 
 .rule-name-btn:hover {
@@ -1383,6 +1416,14 @@ body.theme-light .set-note.is-warn {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* RD-4: chips wrap to a second line instead of crowding the name. */
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.rule-name > :not(.rule-name-btn):not(.rule-checkbox) {
+  flex: none;
+  max-width: 100%;
 }
 
 /* A11Y-11: the comment here claimed a "24x24 hit target" while the rule set
@@ -1819,7 +1860,7 @@ body.theme-light .method-put { background: rgba(217, 119, 6, 0.14); color: #9240
 body.theme-light .method-delete { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
 body.theme-light .method-patch { background: rgba(124, 58, 237, 0.12); color: #6d28d9; }
 body.theme-light .method-any,
-body.theme-light .method-other { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+body.theme-light .method-other { background: rgba(15, 23, 42, 0.08); color: #526274; }
 
 body.theme-light .rule-type-badge[data-type="mock"] { background: rgba(30, 99, 245, 0.12); color: #1d4fd7; }
 body.theme-light .rule-type-badge[data-type="block"] { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
@@ -1830,7 +1871,7 @@ body.theme-light .rule-type-badge[data-type="queryparams"] { background: rgba(12
 body.theme-light .rule-type-badge[data-type="requestBody"] { background: rgba(190, 24, 93, 0.10); color: #9d174d; }
 
 body.theme-light .disabled-chip,
-body.theme-light .rule-scope-chip { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+body.theme-light .rule-scope-chip { background: rgba(15, 23, 42, 0.08); color: #526274; }
 body.theme-light .rule-scope-chip.is-off { background: transparent; }
 body.theme-light .status-badge { background: rgba(15, 23, 42, 0.05); }
 body.theme-light .status-badge:hover { background: rgba(15, 23, 42, 0.09); }
@@ -2283,6 +2324,15 @@ body.theme-light .group-off-chip {
     border-color: CanvasText;
   }
 
+  /* REL-8: the support buttons keep an edge and a visible focus ring. */
+  .mini-btn {
+    border-color: ButtonText;
+  }
+
+  .mini-btn:focus-visible {
+    outline-color: Highlight;
+  }
+
   .group-filter select:focus-visible,
   .rule-panel-select:focus-visible,
   .group-form input[type="text"]:focus-visible,
@@ -2294,9 +2344,26 @@ body.theme-light .group-off-chip {
     border: 1px solid CanvasText;
   }
 
+  /* RD-3: the strip is always shown here (no hover cue is dependable), so it
+     must not overlay the row's chips and URL: it takes its own line under
+     them, wrapping, and every button keeps a visible focus ring. */
   .rule-actions {
+    position: static;
+    transform: none;
+    flex-wrap: wrap;
+    padding: 0 8px 6px 12px;
     opacity: 1;
     pointer-events: auto;
     background: Canvas;
+  }
+
+  .rule-action {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+
+  .rule-action:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 }

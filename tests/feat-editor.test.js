@@ -715,7 +715,8 @@ describe('F4: fieldForError for the messages the schema produces', () => {
         [{ name: 'b', type: 'block', appliesTo: 'all', match: match({ graphql: { operationName: 'op' } }) }, 'tmAppliesAll'],
         [{ name: 'b', type: 'block', appliesTo: 'everything', match: match() }, 'tmAppliesAll'],
         [{ name: 'd', type: 'delay', appliesTo: 'all', match: match(), delayMs: 5 }, 'tmAppliesAll'],
-        [{ name: 'b', type: 'block', appliesTo: 'all', match: match({ url: '*/ünï*' }) }, 'tmUrl']
+        // RB-2: a non-ASCII wildcard is compiled encoded now; a regex is not.
+        [{ name: 'b', type: 'block', appliesTo: 'all', match: match({ url: '/ünï/' }) }, 'tmUrl']
     ])('rule %#', (rule, field) => {
         const verdict = schemaModule.validateRule(rule);
         expect(verdict.valid).toBe(false);

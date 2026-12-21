@@ -558,13 +558,18 @@ describe('batch 2: popup and DevTools panel', () => {
             const [{ id, message }] = await sent();
             const body = (await h.bg({ type: 'getCaptures' })).captures[0].body;
             expect(id).toBe(tabId);
-            expect(Object.keys(message).sort()).toEqual(['mode', 'referenceBody', 'rule', 'type']);
-            expect(message).toMatchObject({ type: 'openRuleOverlay', mode: 'edit', referenceBody: body });
-            expect(message.rule.id).toBe(stored.id);
-            expect(message.rule.response.mode).toBe(action === 'patch' ? 'patch' : 'static');
+            // SWS-2: the tab is sent only a one-shot editor session token; the
+            // rule and the captured body go to the framed editor through the
+            // background, never through the page's content script.
+            expect(Object.keys(message).sort()).toEqual(['token', 'type']);
+            expect(message.type).toBe('openRuleOverlay');
+            expect(JSON.stringify(message)).not.toContain(body.slice(0, 20));
 
             // The page's editor really opened, on the new rule, and nothing fell back.
             await waitFor(() => ed.isOpen(page), { label: 'the editor on the page' });
+            expect(await ed.value(page, 'tmName')).toBe(stored.name);
+            expect(JSON.parse(await ed.value(page, 'tmRefBody'))).toEqual(JSON.parse(body)); // shown pretty-printed
+            if (action === 'patch') expect(await ed.value(page, 'tmMode')).toBe('patch');
             expect(await created()).toEqual([]);
             // Rules tab, as before, and the popup then closes.
             expect(await popup.$eval('#tabRules', (t) => t.getAttribute('aria-selected'))).toBe('true');
@@ -577,7 +582,7 @@ describe('batch 2: popup and DevTools panel', () => {
             await clickCapture('mock');
             const stored = await waitFor(async () => (await storedRules())[0], { label: 'the new rule' });
             await waitFor(async () => (await created()).length === 1, { label: 'the fallback tab' });
-            expect(await created()).toEqual([h.extUrl(`options/options.html?editRule=${encodeURIComponent(stored.id)}`)]);
+            expect(await created()).toEqual([h.extUrl(`options/options.html?editRule=${encodeURIComponent(stored.id)}&fromCapture=1`)]);
             expect(await popup.$eval('#tabRules', (t) => t.getAttribute('aria-selected'))).toBe('true');
             // No "Reload this tab" banner: the rule was made, and it needs editing.
             expect(await popup.$('#reloadNotice')).toBeNull();

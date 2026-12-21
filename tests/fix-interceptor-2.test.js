@@ -278,7 +278,7 @@ describe('PER-17: a delay rule honours xhr.timeout', () => {
         xhr.send();
         await done;
         expect(Date.now() - start).toBeLessThan(300);
-        expect(events).toEqual(['readystatechange@1', 'readystatechange@4', 'timeout@4', 'loadend@4']);
+        expect(events).toEqual(['readystatechange@1', 'loadstart@1', 'readystatechange@4', 'timeout@4', 'loadend@4']);
         expect(h.xhrCalls).toHaveLength(0);
     });
 
@@ -771,12 +771,15 @@ describe('PER-42: mocked fetch responses behave like real ones', () => {
         expect((await h.fetch('https://other.test/api/users')).type).toBe('cors');
     });
 
-    test('a HEAD mock has a null body', async () => {
+    // RC-13: it had a null body; Chrome's real HEAD responses have an empty stream.
+    test('a HEAD mock has an empty body stream, as a real one in Chrome', async () => {
         const h = withRules([mockRule()]);
         const response = await h.fetch('/api/users', { method: 'HEAD' });
         expect(response.status).toBe(200);
-        expect(response.body).toBeNull();
-        expect(await response.text()).toBe('');
+        expect(response.body).not.toBeNull();
+        expect(await response.body.getReader().read()).toEqual({ done: true, value: undefined });
+        const again = await h.fetch('/api/users', { method: 'HEAD' });
+        expect(await again.text()).toBe('');
     });
 
     test("a 3xx mock rejects under redirect: 'error'", async () => {

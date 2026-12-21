@@ -390,7 +390,10 @@ describe('in-page editor (overlay host)', () => {
             const t = await read();
             return t && t.text ? t : null;
         }, { label: 'the toast text' });
-        expect(toast.text).toBe("✓Rule 'My new rule' saved"); // the tick is aria-hidden; a screen reader hears the rest
+        // SWS-2: the toast is on the page, which can read text there (window.find),
+        // so it no longer names the rule. The tick is aria-hidden.
+        expect(toast.text).toBe('✓Rule saved');
+        expect(await page.evaluate(() => window.find('My new rule'))).toBe(false);
         expect(toast).toMatchObject({ polite: 'polite', atomic: 'true', pointerEvents: 'none' });
 
         // S-1: closed, so the page cannot read it

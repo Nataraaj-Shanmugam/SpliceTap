@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [master, V0.0.1, 'claude/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Chrome ${{ matrix.chrome.label }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chrome:
+          # The minimum supported version (manifest minimum_chrome_version) and current stable.
+          - { label: '120', version: '120.0.6099.109', headful: true }
+          - { label: 'stable', version: 'stable' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run validate
+
+      - run: npm run lint
+
+      - run: npm test
+
+      - name: Package
+        run: npm run package
+
+      - name: Install Chrome for Testing ${{ matrix.chrome.label }}
+        id: chrome
+        run: |
+          out="$(npx puppeteer browsers install chrome@${{ matrix.chrome.version }})"
+          echo "$out"
+          echo "path=$(echo "$out" | awk 'END {print $2}')" >> "$GITHUB_OUTPUT"
+
+      # Ubuntu 23.10+ restricts unprivileged user namespaces, which Chrome's
+      # sandbox needs; without this Chrome for Testing can fail to start.
+      - name: Allow Chrome's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      # Chrome 120's headless mode does not route clicks into the in-page
+      # editor's frame (a real display does), so that job runs headful on a
+      # virtual display.
+      - name: End-to-end tests
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.path }}
+          SPLICETAP_E2E_HEADFUL: ${{ matrix.chrome.headful && '1' || '' }}
+        run: ${{ matrix.chrome.headful && 'xvfb-run -a ' || '' }}npm run test:e2e
+
+      - name: Show the ZIP checksum
+        if: matrix.chrome.label == 'stable'
+        run: cat dist/*.sha256
+
+      - name: Upload the ZIP and its sha256
+        if: matrix.chrome.label == 'stable'
+        uses: actions/upload-artifact@v4
+        with:
+          name: splicetap-extension
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error

@@ -194,7 +194,11 @@ describe('state ordering', () => {
 
     function forwarded(relay) {
         const seen = [];
-        relay.document.addEventListener(relay.channels.sync(), (e) => seen.push(e.detail.rules.map((r) => r.id)), true);
+        // SWS-1: the interceptor is sent a summary; the rules applied are
+        // the relay's own (the state it shares with frames it creates).
+        relay.document.addEventListener(relay.channels.sync(), () => {
+            seen.push(relay.window.__spliceTapAppliedState.rules.map((r) => r.id));
+        }, true);
         return seen;
     }
 

@@ -46,6 +46,9 @@ function createRelay(options = {}) {
     const win = createEventTarget();
     win.location = { href };
     win.postMessage = () => {};
+    // The manifest loads these before content.js in the relay's world (SWS-1).
+    win.SpliceTapMatcher = require(path.join(REPO_ROOT, 'src', 'matcher.js'));
+    win.SpliceTapRuleOracle = require(path.join(REPO_ROOT, 'src', 'rule-oracle.js'));
 
     const sent = [];
     const chrome = {
@@ -110,7 +113,18 @@ function createRelay(options = {}) {
         channels: {
             sync: () => '__splicetap_sync_state__:' + nonce,
             log: () => '__splicetap_log__:' + nonce,
-            capture: () => '__splicetap_capture__:' + nonce
+            capture: () => '__splicetap_capture__:' + nonce,
+            query: () => '__splicetap_query__:' + nonce,
+            answer: () => '__splicetap_answer__:' + nonce
+        },
+        /** SWS-1: ask the relay's oracle the way the interceptor does. */
+        query(query) {
+            let answer;
+            const onAnswer = (e) => { if (e.detail && e.detail.seq === query.seq) answer = e.detail.result; };
+            doc.addEventListener('__splicetap_answer__:' + nonce, onAnswer, true);
+            doc.dispatchEvent(new CustomEvent('__splicetap_query__:' + nonce, { detail: query }));
+            doc.removeEventListener('__splicetap_answer__:' + nonce, onAnswer, true);
+            return answer;
         },
         /** Emit an interception-log entry the way injected.js does. */
         emitLog(entry) {

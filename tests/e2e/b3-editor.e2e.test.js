@@ -11,9 +11,8 @@ const ed = require('./editor-driver');
 
 const HOSTS = ['overlay', 'options'];
 
-// The background's group and history messages (getRules groups, getRuleHistory,
-// restoreRuleVersion) are G2's and are not in this tree: they are stubbed in the
-// world the editor runs in. A test that can only pass against the real
+// The background's group messages (getRules groups) are stubbed in the world the
+// editor runs in where a test needs a group; the history messages are NOT (BUG-2). A test that can only pass against the real
 // background is marked with this; it must FAIL here (test.failing passes when
 // it does) and the coordinator flips it to a plain `test` after the merge.
 const afterMerge = test; // flipped after the batch-3 merge
@@ -38,22 +37,8 @@ const setupStub = (stub) => `${STUB_SOURCE}; Object.assign(globalThis.__b3Stub, 
 
 async function inEditorWorld(page, hostKind, extensionId, expression) {
     if (hostKind === 'options') return page.evaluate(expression);
-    const client = await page.createCDPSession();
-    try {
-        const contexts = [];
-        client.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
-        await client.send('Runtime.enable');
-        const ctx = contexts.find((c) => c.auxData && c.auxData.type === 'isolated'
-            && String(c.origin).startsWith('chrome-extension://' + extensionId));
-        if (!ctx) throw new Error('no content-script world on the page');
-        const { result, exceptionDetails } = await client.send('Runtime.evaluate', {
-            contextId: ctx.id, expression, awaitPromise: true, returnByValue: true
-        });
-        if (exceptionDetails) throw new Error('evaluation in the content script failed: ' + (exceptionDetails.exception && exceptionDetails.exception.description || exceptionDetails.text));
-        return result.value;
-    } finally {
-        await client.detach().catch(() => {});
-    }
+    // SWS-2: the in-page editor is the framed extension page now.
+    return ed.inEditorFrame(page, expression);
 }
 
 describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
@@ -75,7 +60,7 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
         if (rule) await h.saveRule(rule);
         if (hostKind === 'overlay') {
             page = await h.openPage();
-            if (stub) await inWorld(setupStub(stub));
+            if (stub) await ed.stubEditorFrame(page, setupStub(stub));
             await h.openOverlay(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
         } else {
             page = await h.browser.newPage();
@@ -283,27 +268,25 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
 
     // ---- PER-65 -----------------------------------------------------------------
 
-    const versionsStub = (rule) => ({
-        canned: {
-            getRuleHistory: { success: true, versions: [{ savedAt: '2026-03-02T10:00:00.000Z', rule: { ...rule, name: 'Earlier name' } }] },
-            restoreRuleVersion: { success: true, rule: { ...rule, name: 'Earlier name' } }
-        }
-    });
-
-    test('PER-65: opening Versions lists an earlier version; Restore reloads the form from the returned rule', async () => {
-        const rule = seed({ type: 'mock', match: { url: '*/api/v/*', method: '*' }, response: { statusCode: 200, headers: {}, body: '', delay: 0, mode: 'static' } });
-        await openEditor(rule, { stub: versionsStub(rule) });
+    // BUG-2: this runs against the REAL background. The editor is an extension
+    // page (SWS-2), so getRuleHistory / restoreRuleVersion are answered; the old
+    // version of this test stubbed both and never saw the refusal.
+    test('PER-65 / BUG-2: Versions lists the stored earlier version; Restore changes the stored rule (real background)', async () => {
+        const rule = seed({ id: `hist-${hostKind}`, name: 'Original name', type: 'mock', match: { url: '*/api/v/*', method: '*' }, response: { statusCode: 200, headers: {}, body: '', delay: 0, mode: 'static' } });
+        await h.saveRule(rule);
+        await h.saveRule({ ...rule, name: 'Edited name' });
+        await openEditor({ ...rule, name: 'Edited name' });
         expect(await ed.inShadow(page, (root) => root.getElementById('tmVersions').hidden)).toBe(false);
         await clickSelector('#tmVersionsSummary');
         await waitFor(async () => (await ed.inShadow(page, (root) => root.querySelectorAll('#tmVersionsList li').length)) === 1, { label: 'the version list' });
+        expect(await ed.inShadow(page, (root) => root.getElementById('tmVersionsStatus').textContent)).not.toMatch(/not available|could not be loaded/i);
         const row = await ed.inShadow(page, (root) => root.querySelector('#tmVersionsList li').textContent);
         expect(row).toContain('Differs: name');
         expect(row).toContain('Restore');
 
         await clickSelector('#tmVersionsList button');
-        await waitFor(async () => (await ed.value(page, 'tmName')) === 'Earlier name', { label: 'the form to reload' });
-        const calls = await stubCalls();
-        expect(calls.find((m) => m.type === 'restoreRuleVersion')).toEqual({ type: 'restoreRuleVersion', ruleId: 'seed-1', savedAt: '2026-03-02T10:00:00.000Z' });
+        await waitFor(async () => (await ed.value(page, 'tmName')) === 'Original name', { label: 'the form to reload' });
+        expect((await stored()).find((r) => r.id === `hist-${hostKind}`).name).toBe('Original name');
         expect(await ed.isOpen(page)).toBe(true);
     });
 
@@ -329,14 +312,13 @@ describe('B3 editor — accessibility on the options host', () => {
     async function openOnOptionsPage(theme) {
         await h.reset();
         await h.bg({ type: 'settingsUpdated', settings: { theme } });
+        // BUG-2: a real earlier version, from the real background (no stub of the history messages).
+        await h.saveRule({ ...rule, name: 'Earlier name' });
         await h.saveRule(rule);
         page = await h.browser.newPage();
         await page.setViewport({ width: 1100, height: 900 });
         await page.evaluateOnNewDocument(setupStub({
-            groups: [{ id: 'g1', name: 'Checkout', enabled: true }],
-            canned: {
-                getRuleHistory: { success: true, versions: [{ savedAt: '2026-03-02T10:00:00.000Z', rule: { ...rule, name: 'Earlier name' } }] }
-            }
+            groups: [{ id: 'g1', name: 'Checkout', enabled: true }]
         }));
         await page.goto(h.extUrl('options/options.html?editRule=seed-1'), { waitUntil: 'load' });
         await waitFor(() => ed.isOpen(page), { label: 'the editor to open' });
@@ -357,7 +339,7 @@ describe('B3 editor — accessibility on the options host', () => {
         await ed.click(page, 'tmHdrReqJson');
 
         await ed.inShadow(page, (root) => { root.getElementById('tmVersions').open = true; });
-        await waitFor(async () => (await ed.inShadow(page, (root) => root.querySelectorAll('#tmVersionsList li').length)) === 1, { label: 'the versions' });
+        await waitFor(async () => (await ed.inShadow(page, (root) => root.querySelectorAll('#tmVersionsList li').length)) >= 1, { label: 'the versions' });
         await audit('versions open', violations);
 
         await ed.fill(page, 'tmType', 'mock');

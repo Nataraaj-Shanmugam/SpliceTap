@@ -252,7 +252,9 @@
      *             matches an existing one is not added; its rules join the
      *             existing group (`remap` records the id change).
      *   replace - the incoming groups are the whole set.
-     * Returns { groups, remap, added, skipped }.
+     *   An incoming group whose on/off state differs from the match is added
+     *   as a separate group (listed in `separated`) rather than joined.
+     * Returns { groups, remap, added, separated, skipped }.
      */
     function planGroupImport(existing, incoming, { merge = true, mint } = {}) {
         const clean = sanitizeGroups(incoming, mint);
@@ -262,9 +264,26 @@
         const byId = new Map(groups.map((g) => [g.id, g]));
         const byName = new Map(groups.map((g) => [String(g.name).trim().toLowerCase(), g]));
         const remap = {};
+        const separated = [];
         let added = 0;
         for (const g of clean.groups) {
-            const match = byId.get(g.id) || byName.get(g.name.toLowerCase());
+            let match = byId.get(g.id) || byName.get(g.name.toLowerCase());
+            // BUG-4: an incoming group joins an existing one only when both
+            // are on or both are off. A mismatch would switch imported rules
+            // on silently, so it gets a group of its own that keeps its state.
+            if (match && (match.enabled !== false) !== (g.enabled !== false)) {
+                const suffix = g.enabled === false ? ' (imported, off)' : ' (imported, on)';
+                const base = g.name.slice(0, GROUP_NAME_MAX - suffix.length - 4).trim() + suffix;
+                let name = base;
+                for (let n = 2; byName.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+                let id = g.id;
+                while (byId.has(id)) id = (mint || mintGroupId)();
+                separated.push({ name: g.name, into: name, enabled: g.enabled !== false });
+                if (id !== g.id) remap[g.id] = id;
+                match = null;
+                g.id = id;
+                g.name = name;
+            }
             if (match) {
                 if (match.id !== g.id) remap[g.id] = match.id;
                 continue;
@@ -274,7 +293,7 @@
             byName.set(g.name.toLowerCase(), g);
             added++;
         }
-        return { groups, remap, added, skipped: clean.skipped };
+        return { groups, remap, added, separated, skipped: clean.skipped };
     }
 
     /** The rule with its group id carried over `remap`, or dropped if no such group is left. */
@@ -394,7 +413,94 @@
         }
     }
 
+    // ---- REL-8: version, diagnostics and the bug-report link ---------------
+
+    const ISSUES_URL = 'https://github.com/Nataraaj-Shanmugam/SpliceTap/issues/new';
+    const DIAG_RULE_TYPES = ['mock', 'block', 'delay', 'redirect', 'headers', 'queryparams', 'requestBody'];
+
+    /** "Chrome/158.0.7000.1" -> "158". '' when the agent names no Chrome-family major. */
+    function browserMajor(userAgent) {
+        const m = /(?:Chrome|Chromium|Edg|CriOS)\/(\d+)/.exec(String(userAgent || ''));
+        return m ? m[1] : '';
+    }
+
+    /**
+     * A build label that is only ever read, never invented: a hex commit id
+     * from build.json ({ "sha": "..." }) shortened to 7 characters, else the
+     * manifest's version_name when it says something the version does not.
+     * '' when neither exists.
+     */
+    function buildLabel(manifest, buildJson) {
+        const sha = buildJson && typeof buildJson === 'object' ? buildJson.sha : null;
+        if (typeof sha === 'string' && /^[0-9a-f]{7,40}$/i.test(sha.trim())) return sha.trim().slice(0, 7).toLowerCase();
+        const name = manifest && typeof manifest.version_name === 'string' ? manifest.version_name.trim() : '';
+        if (name && name !== manifest.version && /^[\w.+-]{1,40}$/.test(name)) {
+            return /^[0-9a-f]{7,40}$/i.test(name) ? name.slice(0, 7).toLowerCase() : name;
+        }
+        return '';
+    }
+
+    /** "0.0.1" or "0.0.1 (abc1234)". */
+    function versionText(version, build) {
+        const v = String(version || 'unknown');
+        return build ? `${v} (${build})` : v;
+    }
+
+    /**
+     * REL-8: what "Copy diagnostics" copies. Counts, versions and on/off
+     * switches only: no URL, rule name, body, header, capture, group name or
+     * id ever enters it, whatever the rules hold. Rule types outside the
+     * known set are counted as "other".
+     */
+    function buildDiagnostics({ version, build, userAgent, rules, groups, settings, active } = {}) {
+        const list = Array.isArray(rules) ? rules : [];
+        const byType = {};
+        let enabled = 0;
+        for (const rule of list) {
+            if (!rule || typeof rule !== 'object') continue;
+            const type = DIAG_RULE_TYPES.includes(rule.type) ? rule.type : (rule.type === undefined ? 'mock' : 'other');
+            byType[type] = (byType[type] || 0) + 1;
+            if (rule.enabled !== false) enabled++;
+        }
+        const st = settings && typeof settings === 'object' ? settings : {};
+        const chaos = st.chaosMode && typeof st.chaosMode === 'object' ? st.chaosMode : {};
+        return {
+            splicetap: String(version || ''),
+            build: build ? String(build) : null,
+            browserMajor: browserMajor(userAgent) || null,
+            extensionEnabled: active !== false,
+            rules: { total: list.length, enabled, byType },
+            groups: Array.isArray(groups) ? groups.length : 0,
+            settings: {
+                debugMode: st.debugMode === true,
+                chaosMode: chaos.enabled === true,
+                allowCodeResponses: st.allowCodeResponses === true,
+                observeNetworkRules: st.observeNetworkRules === true
+            }
+        };
+    }
+
+    /** The prefilled "new issue" link: a template, with nothing from the user's rules in it. */
+    function bugReportUrl({ version, build, userAgent } = {}) {
+        const body = [
+            '**What happened**',
+            '',
+            '**What you expected**',
+            '',
+            '**Steps to reproduce**',
+            '1. ',
+            '',
+            '**Environment**',
+            `- SpliceTap: ${versionText(version, build)}`,
+            `- Chrome: ${browserMajor(userAgent) || 'unknown'}`,
+            '',
+            '<!-- Optional: paste the output of "Copy diagnostics" (Settings). It has no URLs, rule names, bodies, headers or captures. Do not paste anything private. -->'
+        ].join('\n');
+        return `${ISSUES_URL}?title=${encodeURIComponent('[Bug] ')}&body=${encodeURIComponent(body)}`;
+    }
+
     const api = {
+        browserMajor, buildLabel, versionText, buildDiagnostics, bugReportUrl, ISSUES_URL,
         formatAgo, tabStatusText,
         isRegexPattern, shadowChipText,
         requestlyRuleItems, countRequestlyRules, convertLabel, requestlyImporter, detectRequestly,

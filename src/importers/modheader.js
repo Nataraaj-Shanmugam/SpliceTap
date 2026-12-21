@@ -380,17 +380,40 @@
             if (made === 0 && dropped.length > 0 && request.on.length + response.on.length + request.off.length + response.off.length === 0) {
                 out.skipped.push({ name: title, reason: `No header could be imported: ${dropped.join('; ')}.` });
             }
-            if (enabledMade) activeProfiles.push(title);
+            if (enabledMade) {
+                const settings = new Map(); // "side:name" -> the ops this profile applies to that header
+                [['request', request.on], ['response', response.on]].forEach(([side, ops]) => {
+                    ops.forEach((op) => {
+                        const key = `${side}:${String(op.name).toLowerCase()}`;
+                        if (!settings.has(key)) settings.set(key, new Set());
+                        settings.get(key).add(`${op.op}=${op.value === undefined ? '' : op.value}`);
+                    });
+                });
+                activeProfiles.push({ title, settings });
+            }
         });
 
-        // ModHeader stacks every active profile on a request; SpliceTap runs the
-        // first matching rule only.
-        if (activeProfiles.length > 1) {
+        // ModHeader stacks every active profile on a request, and so does Chrome
+        // (both rules' headers apply). They only disagree when two profiles
+        // set the same header to different values: Chrome keeps one of them.
+        const conflicts = new Map(); // "side:name" -> Set of profile titles, only where the values differ
+        const seenSettings = new Map();
+        activeProfiles.forEach(({ title, settings }) => {
+            settings.forEach((values, key) => {
+                const sig = Array.from(values).sort().join('|');
+                const prior = seenSettings.get(key);
+                if (!prior) { seenSettings.set(key, { sig, titles: [title] }); return; }
+                prior.titles.push(title);
+                if (prior.sig !== sig) conflicts.set(key, prior.titles);
+            });
+        });
+        conflicts.forEach((titles, key) => {
+            const [side, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
             out.warnings.push({
                 name: FILE_LABEL,
-                message: `ModHeader applies every active profile to a request; SpliceTap applies only the first matching rule. ${activeProfiles.length} profiles were imported turned on (${activeProfiles.slice(0, 5).map((t) => shorten(t, 30)).join(', ')}${activeProfiles.length > 5 ? ', …' : ''}): where their URL filters overlap, only the first one's headers are applied. Merge them into one rule if you need all of them.`
+                message: `Profiles ${Array.from(new Set(titles)).slice(0, 5).map((t) => shorten(t, 30)).join(', ')} set the ${side} header "${name}" to different values. ModHeader lets the later profile win; where their URL filters overlap, Chrome applies only one of the values, so check which one you want.`
             });
-        }
+        });
         return out;
     }
 
