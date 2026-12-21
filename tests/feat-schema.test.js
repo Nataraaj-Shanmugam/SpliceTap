@@ -111,13 +111,20 @@ describe('F1 — appliesTo on redirect and block rules', () => {
         expect(joined(rule)).toMatch(/^Redirect rules cannot use header or GraphQL match conditions/);
     });
 
-    test('a non-ASCII wildcard is refused for all-request rules only (it would take down the DNR batch)', () => {
+    test('RB-2: a non-ASCII wildcard is compiled encoded for all-request rules; a non-ASCII regex is refused for them (Chrome refuses it)', () => {
         const match = { url: '*/café*', method: '*' };
-        expect(joined(block({ appliesTo: 'all', match }))).toMatch(/URL patterns for rules that apply to all requests can only contain plain ASCII/);
+        // The wildcard reaches DNR percent-encoded, which Chrome accepts.
+        expect(isValid(block({ appliesTo: 'all', match }))).toBe(true);
         expect(isValid(block({ match }))).toBe(true);
         expect(isValid(block({ appliesTo: 'page', match }))).toBe(true);
-        // A regex is not translated to a urlFilter, so it is not held to ASCII.
-        expect(isValid(block({ appliesTo: 'all', match: { url: '/café/', method: '*' } }))).toBe(true);
+        // A regex is passed to DNR as written, and Chrome refuses a non-ASCII
+        // regexFilter, taking the batch down with it.
+        expect(joined(block({ appliesTo: 'all', match: { url: '/café/', method: '*' } })))
+            .toMatch(/^URL patterns for rules that apply to all requests can only contain plain ASCII characters as a \/regex\//);
+        // In the page it is only warned about: it can never match the encoded URL.
+        const inPage = S.validateRule(block({ match: { url: '/café/', method: '*' } }));
+        expect(inPage.valid).toBe(true);
+        expect(inPage.warnings).toEqual([expect.stringMatching(/^URL pattern: this \/regex\/ spells non-ASCII text.*"é" is %C3%A9/)]);
     });
 
     test('APPLIES_TO is exported for the editors', () => {

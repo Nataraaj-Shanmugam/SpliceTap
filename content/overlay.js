@@ -69,6 +69,44 @@
         @media (forced-colors: active) { .toast { border-color: CanvasText; } }
     `;
 
+    // RD-7: while the editor is up the page behind it must not scroll (wheel,
+    // touch, keys). Lock the root element's overflow, give back the width the
+    // scrollbar took so nothing jumps, and restore the page's own inline
+    // values (value and priority) and scroll position exactly on close.
+    let scrollLock = null;
+
+    function lockPageScroll() {
+        if (scrollLock) return;
+        const root = document.documentElement;
+        const style = root.style;
+        const scrollbar = Math.max(0, window.innerWidth - root.clientWidth);
+        scrollLock = {
+            x: window.scrollX,
+            y: window.scrollY,
+            overflowX: [style.getPropertyValue('overflow-x'), style.getPropertyPriority('overflow-x')],
+            overflowY: [style.getPropertyValue('overflow-y'), style.getPropertyPriority('overflow-y')],
+            paddingRight: [style.getPropertyValue('padding-right'), style.getPropertyPriority('padding-right')]
+        };
+        if (scrollbar > 0) {
+            const current = parseFloat(window.getComputedStyle(root).paddingRight) || 0;
+            style.setProperty('padding-right', (current + scrollbar) + 'px', 'important');
+        }
+        style.setProperty('overflow', 'hidden', 'important');
+    }
+
+    function unlockPageScroll() {
+        if (!scrollLock) return;
+        const { x, y, overflowX, overflowY, paddingRight } = scrollLock;
+        scrollLock = null;
+        const style = document.documentElement.style;
+        style.removeProperty('overflow'); // the shorthand we set; the page's longhands follow
+        for (const [name, [value, priority]] of [['overflow-x', overflowX], ['overflow-y', overflowY], ['padding-right', paddingRight]]) {
+            if (value) style.setProperty(name, value, priority);
+            else style.removeProperty(name);
+        }
+        if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+    }
+
     function removeToast() {
         clearTimeout(toastTimer);
         toastTimer = null;
@@ -76,7 +114,7 @@
         toastHost = null;
     }
 
-    function showSavedToast() {
+    function showSavedToast(off) {
         removeToast();
 
         const host = document.createElement('div');
@@ -107,7 +145,7 @@
             mark.textContent = '✓';
             toast.appendChild(mark);
             // SWS-2: no rule name — this toast is on the page, which can read it.
-            toast.append('Rule saved');
+            toast.append(off ? 'Rule saved, but switched off: it is not intercepting anything' : 'Rule saved');
             live.appendChild(toast);
         }, 60);
 
@@ -124,6 +162,7 @@
         const host = frameHost;
         frameHost = null;
         if (document.body && 'inert' in document.body) document.body.inert = false;
+        unlockPageScroll();
         try {
             window.focus();
         } catch (e) {
@@ -183,6 +222,7 @@
         frameHost = host;
         // The page underneath is out of reach while the dialog is up.
         if (document.body && 'inert' in document.body) document.body.inert = true;
+        lockPageScroll();
         frame.addEventListener('load', () => {
             try {
                 frame.focus();
@@ -222,7 +262,7 @@
         if (request.type === 'closeRuleOverlay') {
             settleOpen({ success: false, error: 'closed' });
             removeFrame({ deferred: true });
-            if (request.saved) showSavedToast();
+            if (request.saved) showSavedToast(request.off === true);
             return false;
         }
         return false;

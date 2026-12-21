@@ -21,6 +21,7 @@
     const objectKeys = Object.keys;
     const objectCreate = Object.create;
     const objectDefineProperty = Object.defineProperty;
+    const setPrototypeOf = Object.setPrototypeOf;
     const hasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
 
     const isPlainObject = (v) => v !== null && typeof v === 'object' && !isArray(v);
@@ -101,6 +102,223 @@
         return merge(original, patch);
     }
 
+    // --- RC-11: a lossless merge patch on JSON text ---
+    //
+    // jsonMergePatch works on parsed values, so a body that went through it
+    // came back through JSON.parse and JSON.stringify: members the patch never
+    // touched changed (12345678901234567890 became 12345678901234567000, 1e400
+    // became null, -0 became 0, and the formatting was lost). This applies the
+    // same RFC 7386 merge to the text itself. Each object the patch reaches is
+    // scanned for its members' source spans; a member the patch sets, deletes
+    // or merges into is rewritten, and every other byte of the text is kept.
+    // Only the objects on the patch's own paths are scanned member by member;
+    // everything else is skipped over (strings by indexOf), so a 1 MB body
+    // costs one native JSON.parse (validation) and one pass over the parts
+    // the patch reaches. Captured built-ins only: the text is response or
+    // request data, and the patch is rule data (Contract B).
+    const jsonParse = JSON.parse;
+    const jsonStringify = JSON.stringify;
+    const stringCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+    const stringIndexOf = uncurryThis(String.prototype.indexOf);
+    const stringSlice = uncurryThis(String.prototype.slice);
+
+    const QUOTE = 0x22;
+    const BACKSLASH = 0x5c;
+    const OPEN_BRACE = 0x7b;
+    const CLOSE_BRACE = 0x7d;
+    const OPEN_BRACKET = 0x5b;
+    const CLOSE_BRACKET = 0x5d;
+    const COMMA = 0x2c;
+    const COLON = 0x3a;
+
+    // An array without a prototype: an index assignment cannot reach a
+    // setter a page put on Object.prototype (Contract B).
+    function bareArray() {
+        const list = [];
+        setPrototypeOf(list, null);
+        return list;
+    }
+
+    function isJsonSpace(c) {
+        return c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
+    }
+
+    function skipSpace(text, i) {
+        while (i < text.length && isJsonSpace(stringCharCodeAt(text, i))) i++;
+        return i;
+    }
+
+    // `i` is at an opening quote; the index after the closing one.
+    function skipString(text, i) {
+        let from = i + 1;
+        for (;;) {
+            const quote = stringIndexOf(text, '"', from);
+            if (quote === -1) throw new SyntaxError('Unterminated string in JSON');
+            let slashes = 0;
+            for (let k = quote - 1; stringCharCodeAt(text, k) === BACKSLASH; k--) slashes++;
+            if (slashes % 2 === 0) return quote + 1;
+            from = quote + 1;
+        }
+    }
+
+    // `i` is at the first character of a value; the index after it.
+    function skipValue(text, i) {
+        const first = stringCharCodeAt(text, i);
+        if (first === QUOTE) return skipString(text, i);
+        if (first === OPEN_BRACE || first === OPEN_BRACKET) {
+            let depth = 0;
+            for (let k = i; k < text.length; k++) {
+                const c = stringCharCodeAt(text, k);
+                if (c === QUOTE) {
+                    k = skipString(text, k) - 1;
+                } else if (c === OPEN_BRACE || c === OPEN_BRACKET) {
+                    depth++;
+                } else if (c === CLOSE_BRACE || c === CLOSE_BRACKET) {
+                    depth--;
+                    if (depth === 0) return k + 1;
+                }
+            }
+            throw new SyntaxError('Unterminated value in JSON');
+        }
+        let k = i;
+        while (k < text.length) {
+            const c = stringCharCodeAt(text, k);
+            if (c === COMMA || c === CLOSE_BRACE || c === CLOSE_BRACKET || isJsonSpace(c)) break;
+            k++;
+        }
+        return k;
+    }
+
+    /**
+     * The members of the object whose `{` is at `open`, in source order:
+     * each with its decoded key and the spans of its key and value. `close`
+     * is the index of the matching `}`.
+     */
+    function scanObject(text, open) {
+        const members = bareArray();
+        let i = skipSpace(text, open + 1);
+        if (stringCharCodeAt(text, i) === CLOSE_BRACE) return { __proto__: null, open, close: i, members };
+        for (;;) {
+            const keyStart = i;
+            const keyEnd = skipString(text, i);
+            const raw = stringSlice(text, keyStart + 1, keyEnd - 1);
+            const key = stringIndexOf(raw, '\\') === -1 ? raw : jsonParse(stringSlice(text, keyStart, keyEnd));
+            i = skipSpace(text, keyEnd);
+            if (stringCharCodeAt(text, i) !== COLON) throw new SyntaxError('Expected a colon in JSON');
+            const valueStart = skipSpace(text, i + 1);
+            const valueEnd = skipValue(text, valueStart);
+            members[members.length] = { __proto__: null, key, keyStart, valueStart, valueEnd };
+            i = skipSpace(text, valueEnd);
+            const c = stringCharCodeAt(text, i);
+            if (c === COMMA) {
+                i = skipSpace(text, i + 1);
+            } else if (c === CLOSE_BRACE) {
+                return { __proto__: null, open, close: i, members };
+            } else {
+                throw new SyntaxError('Expected a comma or a closing brace in JSON');
+            }
+        }
+    }
+
+    // A patch value as JSON text: a nested object patch merged into nothing
+    // (RFC 7386 drops its nulls), anything else as it is.
+    function patchValueText(value) {
+        return jsonStringify(isPlainObject(value) ? merge(undefined, value) : value);
+    }
+
+    /**
+     * The object at `open` with `patch` merged into it, as text. Members the
+     * patch does not name keep their source text, separators and order. A
+     * key that appears more than once is read, as JSON.parse reads it, from
+     * its last occurrence: that one is replaced or merged into, and a null
+     * deletes every occurrence. New members are appended, compactly.
+     */
+    function patchObjectText(text, open, patch) {
+        const scanned = scanObject(text, open);
+        const members = scanned.members;
+        const replaced = objectCreate(null); // member index -> new value text
+        const deleted = objectCreate(null);  // member index -> true
+        const added = bareArray();
+        let changed = false;
+        const keys = objectKeys(patch);
+        for (let p = 0; p < keys.length; p++) {
+            const key = keys[p];
+            const value = patch[key];
+            let last = -1;
+            for (let m = 0; m < members.length; m++) {
+                if (members[m].key === key) {
+                    last = m;
+                    if (value === null || value === undefined) {
+                        deleted[m] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if (value === null || value === undefined) continue;
+            let valueText;
+            if (isPlainObject(value) && last !== -1 && stringCharCodeAt(text, members[last].valueStart) === OPEN_BRACE) {
+                const member = members[last];
+                valueText = patchObjectText(text, member.valueStart, value);
+                if (valueText === stringSlice(text, member.valueStart, member.valueEnd)) continue;
+            } else {
+                valueText = patchValueText(value);
+            }
+            if (valueText === undefined) continue; // not representable in JSON (as JSON.stringify drops it)
+            changed = true;
+            if (last === -1) added[added.length] = jsonStringify(key) + ':' + valueText;
+            else replaced[last] = valueText;
+        }
+        if (!changed) return stringSlice(text, open, scanned.close + 1);
+
+        let out = '{';
+        let kept = 0;
+        for (let m = 0; m < members.length; m++) {
+            if (deleted[m] === true) continue;
+            const member = members[m];
+            // In front of the member: the opening spacing for the first one
+            // kept, else the original separator (spacing, comma, spacing)
+            // that preceded it.
+            out += kept === 0
+                ? stringSlice(text, open + 1, members[0].keyStart)
+                : stringSlice(text, members[m - 1].valueEnd, member.keyStart);
+            out += stringSlice(text, member.keyStart, member.valueStart);
+            out += replaced[m] !== undefined ? replaced[m] : stringSlice(text, member.valueStart, member.valueEnd);
+            kept++;
+        }
+        for (let a = 0; a < added.length; a++) {
+            out += (kept === 0 && a === 0 ? '' : ',') + added[a];
+        }
+        // The spacing before the closing brace, as it was.
+        if (kept > 0) out += stringSlice(text, members[members.length - 1].valueEnd, scanned.close);
+        return out + '}';
+    }
+
+    /**
+     * RC-11: `text` (a JSON document) with the RFC 7386 merge patch `patch`
+     * applied, as text, with everything the patch does not touch kept
+     * byte for byte. The result parses to what jsonMergePatch(JSON.parse(text),
+     * patch) would give (bar duplicate keys, which JSON.parse resolves the
+     * same way on both). Throws a SyntaxError where JSON.parse does; pass
+     * `validated` when the caller has already parsed the text successfully.
+     * A patch jsonMergePatch would not apply (isPatchApplicable) returns the
+     * text unchanged; a non-object patch replaces it.
+     */
+    function jsonMergePatchText(text, patch, validated) {
+        if (typeof text !== 'string') throw new TypeError('JSON text expected');
+        if (validated !== true) jsonParse(text);
+        if (!isPlainObject(patch)) return jsonStringify(patch);
+        const start = skipSpace(text, 0);
+        const first = stringCharCodeAt(text, start);
+        if (first !== OPEN_BRACE) {
+            // null merges into an empty object, as jsonMergePatch does;
+            // an array or a scalar is left alone (PER-19).
+            return first === 0x6e /* n: the text is null */ ? jsonStringify(merge(undefined, patch)) : text;
+        }
+        if (objectKeys(patch).length === 0) return text;
+        const end = skipValue(text, start);
+        return stringSlice(text, 0, start) + patchObjectText(text, start, patch) + stringSlice(text, end);
+    }
+
     // B2-F8: the reason phrase a patch-mode status override is served with,
     // from SpliceTap's table (src/templates.js getStatusText). That file is
     // not loaded in the page, so the table is repeated here; a unit test
@@ -125,7 +343,25 @@
         return hasOwn(REASON_PHRASES, key) ? REASON_PHRASES[key] : '';
     }
 
-    const api = { jsonMergePatch, isPatchApplicable, reasonPhrase };
+    /**
+     * RC-10: is this MIME type essence (lowercase type/subtype, without
+     * parameters) a JSON MIME type in the WHATWG MIME Sniffing sense:
+     * application/json, text/json, or any subtype ending in "+json"?
+     */
+    const MIME_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
+    const regexpExec = uncurryThis(RegExp.prototype.exec);
+    function isJsonMimeEssence(essence) {
+        if (typeof essence !== 'string') return false;
+        const slash = stringIndexOf(essence, '/');
+        if (slash <= 0) return false;
+        const type = stringSlice(essence, 0, slash);
+        const subtype = stringSlice(essence, slash + 1);
+        if (regexpExec(MIME_TOKEN, type) === null || regexpExec(MIME_TOKEN, subtype) === null) return false;
+        if (essence === 'application/json' || essence === 'text/json') return true;
+        return subtype.length > 5 && stringSlice(subtype, -5) === '+json';
+    }
+
+    const api = { jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
