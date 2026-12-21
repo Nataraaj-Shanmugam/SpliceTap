@@ -55,17 +55,29 @@ describe('LIMITS', () => {
         expect(LIMITS).toEqual({
             NAME_MAX: 100,
             URL_MAX: 500,
-            STATUS_MIN: 100,
+            STATUS_MIN: 200,
             STATUS_MAX: 599,
             DELAY_MIN: 0,
             DELAY_MAX: 30000,
             DELAY_MS_MIN: 1,
-            DELAY_MS_MAX: 30000
+            DELAY_MS_MAX: 30000,
+            CODE_MAX: 20000,
+            // B2: targeting filters and the call filter
+            PAGE_DOMAINS_MAX: 20,
+            PAYLOAD_PATH_MAX: 200,
+            PAYLOAD_VALUE_MAX: 1000,
+            CALL_FILTER_N_MIN: 1,
+            CALL_FILTER_N_MAX: 1000,
+            // B3: rule groups and edit history
+            GROUP_NAME_MAX: 60,
+            GROUP_ID_MAX: 64,
+            HISTORY_PER_RULE: 5,
+            HISTORY_BYTES_MAX: 512000
         });
     });
 
-    test('status bounds match the valid HTTP range', () => {
-        expect(LIMITS.STATUS_MIN).toBe(100);
+    test('status bounds match the final-response HTTP range (PER-52: no 1xx)', () => {
+        expect(LIMITS.STATUS_MIN).toBe(200);
         expect(LIMITS.STATUS_MAX).toBe(599);
     });
 });

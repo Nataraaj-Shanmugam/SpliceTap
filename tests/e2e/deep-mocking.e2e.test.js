@@ -90,7 +90,8 @@ describe('deep: mocked responses', () => {
         expect(headers['x-request-id']).toBe('abc-123');
         expect(headers['cache-control']).toBe('no-store');
         expect(headers['x-splicetap']).toBe('true');
-        expect(headers['x-splicetap-rule']).toBe('Mock hd');
+        expect(headers['x-splicetap-rule']).toMatch(/^[0-9a-f]{8}$/); // SWS-6: opaque, not the name
+        expect(JSON.stringify(headers)).not.toContain('Mock hd');
     });
 
     test('a Content-Type given in any letter case replaces the default instead of joining it', async () => {

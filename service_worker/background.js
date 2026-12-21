@@ -6,7 +6,7 @@
  * to support dynamic responses and chaos mode in Manifest V3 without blocking permissions.
  */
 
-import { SpliceTapStorage } from '../src/storage.js';
+import { SpliceTapStorage, SCHEMA_VERSION } from '../src/storage.js';
 // UMD shared modules: side-effect import, then read the API off globalThis —
 // the same pattern injected.js uses via `window.SpliceTapMatcher`. Order
 // matters: ES modules evaluate in import order, and rule-schema reads common
@@ -15,17 +15,91 @@ import '../src/common.js';
 import '../src/templates.js'; // status reason phrases, read by storage.normalizeRule
 import '../src/matcher.js';
 import '../src/rule-schema.js';
+import '../src/redact.js';
 import './dnr.js';
+import { syncCodeResponses } from './code-responses.js'; // SWS-4
 
-const { syncDnrRules } = globalThis.SpliceTapDnr;
+const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
 const { generateId } = globalThis.SpliceTapCommon;
 const RuleSchema = globalThis.SpliceTapRuleSchema;
+const { matchUrl } = globalThis.SpliceTapMatcher;
+const { redactUrl } = globalThis.SpliceTapRedact;
+
+// F2: the network observer (optional webRequest permission). Each listener
+// has its own precomputed candidate list; see _refreshNetworkObserver.
+const OBSERVED_NOTE = 'Seen on the network — Chrome applied this rule; SpliceTap matched it independently';
+const OBSERVER_PHASES = ['beforeRequest', 'sendHeaders', 'headersReceived'];
+const OBSERVER_EVENTS = { beforeRequest: 'onBeforeRequest', sendHeaders: 'onSendHeaders', headersReceived: 'onHeadersReceived' };
+// Events that woke the worker before its rules loaded, replayed once they have.
+const OBSERVER_PENDING_MAX = 50;
+// SWS-7: the observer matches URLs the page chose; a regex pattern is not run on
+// one longer than this (the matcher has its own, larger, cap).
+const OBSERVER_REGEX_URL_MAX = 2048;
+// Request ids already logged per rule: a redirect re-runs the listeners
+// under the same id, and the rule must not count twice.
+const OBSERVER_SEEN_MAX = 500;
+const SETTINGS_BOOLEANS = ['observeNetworkRules', 'allowCodeResponses']; // F2, F4
+
+// B3-GROUPS: a group's shape, as RuleSchema.validateGroup checks it (the
+// local check is used only when the schema in a build has no validateGroup).
+const COMMON_LIMITS = (globalThis.SpliceTapCommon && globalThis.SpliceTapCommon.LIMITS) || {};
+const GROUP_ID_MAX = COMMON_LIMITS.GROUP_ID_MAX || 64;
+const GROUP_NAME_MAX = COMMON_LIMITS.GROUP_NAME_MAX || 60;
+
+// PER-34: the rule types the page-side interceptor runs (src/matcher.js
+// INTERCEPTOR_TYPES). headers/queryparams rules are applied by Chrome (DNR).
+// F3: plus requestBody, which the interceptor runs in its own pass before
+// the main first-match (so it is not in the matcher's INTERCEPTOR_TYPES).
+const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'requestBody']);
+
+// PER-6 / SWS-5: the only messages content scripts send — the relay
+// (content.js: getRules, always answered with the interceptor's scope;
+// logInterceptionBatch, logCapture; logInterception is its older single-entry
+// form). The in-page editor no longer runs as a content script (SWS-2): it is
+// an extension page framed over the tab (options/embed.html), so saving a
+// rule, drafts, Try a URL, history and groups are for extension pages only.
+// A compromised renderer can no longer read disabled rules, overwrite a rule
+// or plant a redirect (tests/sws-editor-session.test.js).
+const CONTENT_SCRIPT_MESSAGES = new Set([
+    'getRules', 'logInterception', 'logInterceptionBatch', 'logCapture'
+]);
+
+// SWS-2: an editor session hands what the popup, the context menu or the
+// shortcut asked to open to the editor frame in that tab. One-shot, bound to
+// the tab, short-lived; kept in session storage so a worker restart between
+// asking and claiming loses nothing.
+const EDITOR_SESSIONS_KEY = 'spliceTapEditorSessions';
+const EDITOR_SESSION_TTL_MS = 2 * 60 * 1000;
+const EDITOR_EMBED_PATH = '/options/embed.html';
+
+// PER-63: unsaved editor drafts, in session storage, one per tab (or the
+// options page). Each is capped and expires; the oldest go past the count.
+const DRAFTS_KEY = 'spliceTapDrafts';
+const DRAFT_MAX_BYTES = 200 * 1024;
+const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+const DRAFTS_MAX = 20;
+
+// B2-F10: explainMatch's bounds on what a caller can hand it.
+const EXPLAIN_URL_MAX = 4096;
+const EXPLAIN_BODY_MAX = 1024 * 1024;
+const EXPLAIN_HOST = 'https://example.test';
+
+// SEC2-7: size caps for what a page-side relay can make the background keep.
+// CAPTURE_MAX_BODY matches the interceptor's own limit (injected.js).
+const LOG_TEXT_MAX = 256;
+// PER-54: a redirect destination is a URL, so it gets the URL cap; the note is a sentence.
+const LOG_REDIRECT_MAX = 2048;
+const LOG_NOTE_MAX = 200;
+const CAPTURE_MAX_BODY = 100 * 1024;
+const CAPTURE_MAX_HEADERS = 100;
+const CAPTURE_HEADER_VALUE_MAX = 8192;
 
 class SpliceTapBackground {
     constructor() {
         this.storage = new SpliceTapStorage();
         this.isActive = true;
         this.rules = [];
+        this.groups = []; // B3-GROUPS
         this.stats = {
             intercepted: 0,
             lastReset: new Date().toISOString()
@@ -71,6 +145,22 @@ class SpliceTapBackground {
         this._ruleIndex = new Map();
         this._ruleIndexSource = null;
 
+        // F2: the network observer's state. Candidates are rebuilt whenever
+        // rules, settings, the master switch or the permission change.
+        this._observerCandidates = { beforeRequest: [], sendHeaders: [], headersReceived: [] };
+        this._observerPending = []; // null once the stored state has loaded
+        this._observerSeen = new Map(); // requestId -> Set of ruleIds logged
+        this._observerHandlers = {};
+
+        // SWS-4: code responses are a user script (service_worker/code-responses.js).
+        // Syncs are chained so two state changes never register concurrently.
+        this._codeChain = Promise.resolve();
+        this._codeSignature = null; // what is registered, as last synced
+        this.codeResponses = { available: false, registered: 0 };
+        for (const phase of OBSERVER_PHASES) {
+            this._observerHandlers[phase] = (details) => this._observeRequest(phase, details);
+        }
+
         // Register event listeners synchronously, in the first turn of the
         // service-worker script. MV3 workers are ephemeral; a listener added
         // only after an `await` can miss the very event that woke the worker.
@@ -80,10 +170,41 @@ class SpliceTapBackground {
         this.setupExtensionLifecycle();
         this.setupCommands();
         this.setupSuspendFlush();
+        this.setupNetworkObserver();
 
         this.ready = this.loadStoredData()
-            .then(() => console.log('SpliceTap background service worker initialized (Config Mode)'))
-            .catch((error) => console.error('Failed to initialize background service worker:', error));
+            .catch((error) => console.error('Failed to initialize background service worker:', error))
+            .then(() => this._drainObserverPending())
+            .then(() => this._syncCodeResponses(true));
+    }
+
+    /**
+     * SWS-4: bring the user-script registration in line with the rules, the
+     * settings and the master switch. `force`: register again even if
+     * nothing changed (the user may have just allowed user scripts).
+     */
+    _syncCodeResponses(force) {
+        if (this._loadError) return Promise.resolve(this.codeResponses); // REL-6: leave what is registered
+        const run = async () => {
+            try {
+                const outcome = await syncCodeResponses({
+                    rules: this.rules,
+                    active: this.isActive,
+                    settings: this.settings,
+                    isEffective: (rule) => this._isEffective(rule),
+                    lastSignature: force ? undefined : this._codeSignature
+                });
+                this._codeSignature = outcome.signature;
+                this.codeResponses = { available: outcome.available, registered: outcome.registered };
+                if (outcome.error) this.codeResponses.error = outcome.error;
+            } catch (error) {
+                this._codeSignature = null;
+                this.codeResponses = { available: false, registered: 0, error: String(error && error.message || error) };
+            }
+            return this.codeResponses;
+        };
+        this._codeChain = this._codeChain.then(run, run);
+        return this._codeChain;
     }
 
     /**
@@ -102,6 +223,19 @@ class SpliceTapBackground {
             this._ruleIndexSource = this.rules;
         }
         return this._ruleIndex.get(id) || null;
+    }
+
+    /**
+     * B3-GROUPS: is this rule in force — enabled, and ungrouped or in a group
+     * that is on? Everything that acts on a rule asks this, never `enabled`
+     * alone. The group-state map is rebuilt when this.groups is replaced.
+     */
+    _isEffective(rule) {
+        if (this._groupStatesSource !== this.groups) {
+            this._groupStates = groupStates(this.groups);
+            this._groupStatesSource = this.groups;
+        }
+        return isRuleEffective(rule, this._groupStates);
     }
 
     /**
@@ -146,8 +280,23 @@ class SpliceTapBackground {
         // inspecting another. The sender's tab id is taken here rather than
         // trusted from the message body, since the page-side relay could
         // otherwise claim any tab.
+        // SEC2-7: copied field by field. Spreading the entry kept any extra
+        // field a page put on it, uncapped, in the log and in session storage.
+        // PER-54: a chaos-mode failure belongs to no rule, so it is kept with
+        // a null ruleId whatever the page put there.
+        const isChaos = entry.kind === 'chaos';
         this.interceptionLog.push({
-            ...entry,
+            ts: entry.ts,
+            url: entry.url,
+            method: entry.method,
+            ruleId: isChaos ? null : entry.ruleId,
+            // Display only; a rule stored by an older build may have a long name.
+            ruleName: entry.ruleName === undefined ? undefined : entry.ruleName.slice(0, LOG_TEXT_MAX),
+            ruleType: entry.ruleType,
+            status: entry.status,
+            // PER-54 / PER-56: each of these is dropped, not the entry, when
+            // its value is malformed (see _logOutcomeFields).
+            ...this._logOutcomeFields(entry),
             tabId: (sender && sender.tab && typeof sender.tab.id === 'number')
                 ? sender.tab.id
                 : null
@@ -162,11 +311,14 @@ class SpliceTapBackground {
         // getRules() call right after reflects it); the write to storage rides
         // the same throttle as stats/log persistence rather than a save per
         // intercepted request.
-        if (entry.ruleId) {
+        if (!isChaos && entry.ruleId) {
             // PERF-5: this was an Array.find per intercepted request —
             // O(rules × requests) on a busy page.
             const rule = this._ruleById(entry.ruleId);
-            if (rule) {
+            // B3-GROUPS: only a rule in force counts a hit — an entry from a
+            // tab still running the state before its group was switched off
+            // is logged, but does not count against the rule.
+            if (rule && this._isEffective(rule)) {
                 rule.hitCount = (rule.hitCount || 0) + 1;
                 this._rulesDirty = true;
             }
@@ -179,13 +331,37 @@ class SpliceTapBackground {
         if (!entry || typeof entry !== 'object') return false;
         if (typeof entry.url !== 'string' || entry.url.length > 2048) return false;
         if (typeof entry.method !== 'string' || entry.method.length > 16) return false;
-        if (typeof entry.ruleId !== 'string') return false;
+        // PER-54: a chaos entry names no rule; its ruleId, if any, is ignored.
+        const isChaos = entry.kind === 'chaos';
+        if (!isChaos && (typeof entry.ruleId !== 'string' || entry.ruleId.length > LOG_TEXT_MAX)) return false;
         if (entry.ruleName !== undefined && typeof entry.ruleName !== 'string') return false;
-        if (entry.ruleType !== undefined && typeof entry.ruleType !== 'string') return false;
-        if (entry.status !== undefined && entry.status !== null && typeof entry.status !== 'number') return false;
+        if (entry.ruleType !== undefined && (typeof entry.ruleType !== 'string' || entry.ruleType.length > 32)) return false;
+        // 'failed': the request errored before any status existed (chaos mode,
+        // or a real request that threw).
+        if (entry.status !== undefined && entry.status !== null && entry.status !== 'failed' && typeof entry.status !== 'number') return false;
         if (entry.ts !== undefined && typeof entry.ts !== 'number') return false;
 
-        return !!this._ruleById(entry.ruleId);
+        return isChaos || !!this._ruleById(entry.ruleId);
+    }
+
+    /**
+     * PER-54 / PER-56 (Contract A): the optional outcome fields of a log
+     * entry, each copied only if it has the stated type and size, so a
+     * malformed value costs the field and never the entry.
+     *   kind         'rule' | 'chaos'
+     *   elapsedMs    integer >= 0
+     *   finalStatus  integer | 'failed'
+     *   redirectedTo string <= 2048
+     *   note         string <= 200
+     */
+    _logOutcomeFields(entry) {
+        const fields = {};
+        if (entry.kind === 'rule' || entry.kind === 'chaos') fields.kind = entry.kind;
+        if (Number.isInteger(entry.elapsedMs) && entry.elapsedMs >= 0) fields.elapsedMs = entry.elapsedMs;
+        if (Number.isInteger(entry.finalStatus) || entry.finalStatus === 'failed') fields.finalStatus = entry.finalStatus;
+        if (typeof entry.redirectedTo === 'string' && entry.redirectedTo.length <= LOG_REDIRECT_MAX) fields.redirectedTo = entry.redirectedTo;
+        if (typeof entry.note === 'string' && entry.note.length <= LOG_NOTE_MAX) fields.note = entry.note;
+        return fields;
     }
 
     /**
@@ -206,7 +382,11 @@ class SpliceTapBackground {
             }
         }
 
-        const fresh = await this.storage.getRules();
+        // REL-6: a failed read throws here, to the handler, rather than
+        // replacing the rules in memory (and then everywhere) with [].
+        const fresh = await this.storage.readRules();
+        // B3-GROUPS: groups change alongside rules (deleteGroup, setRules).
+        this.groups = await this.storage.readGroups();
 
         if (pending.size) {
             for (const rule of fresh) {
@@ -253,7 +433,8 @@ class SpliceTapBackground {
                 && this.settings.chaosMode
                 && this.settings.chaosMode.enabled);
             const capturing = !!(this.settings && this.settings.captureArmed);
-            const enabledCount = (this.rules || []).filter((r) => r && r.enabled).length;
+            // B3-GROUPS: rules in force, not merely switched on.
+            const enabledCount = (this.rules || []).filter((r) => this._isEffective(r)).length;
 
             let text = '';
             let color = '#1e63f5';
@@ -295,8 +476,20 @@ class SpliceTapBackground {
     async loadStoredData() {
         try {
             const data = await this.storage.loadAll();
+            // REL-9: data a later SpliceTap wrote is not applied or changed
+            // by this one; older data is brought forward and stamped.
+            const schema = await this.storage.migrate(data.schemaVersion);
+            if (schema.newer) {
+                const error = new Error(`Your rules were saved by a newer version of SpliceTap (data version ${schema.from}; this one understands ${SCHEMA_VERSION}). Update SpliceTap to use them; nothing was applied or changed.`);
+                error.schemaNewer = true;
+                throw error;
+            }
+            this._loadError = null;
+            this._schemaNewer = false;
+            this._loadRetries = 0;
             this.isActive = data.active;
             this.rules = data.rules || [];
+            this.groups = data.groups || [];
             this.stats = data.stats || {
                 intercepted: 0,
                 lastReset: new Date().toISOString()
@@ -320,16 +513,36 @@ class SpliceTapBackground {
                 // session storage unavailable — non-fatal
             }
 
-            await this.broadcastState();
-            await this._syncNetworkRules();
+            // PER-31: the broadcast is not awaited — `ready` gates every
+            // handler, and one tab paused at a breakpoint held it forever.
+            await this._syncThenBroadcast();
         } catch (error) {
             console.error('Failed to load stored data:', error);
-            // Initialize with defaults on error
+            // REL-6: nothing was read, so nothing is applied from it. The
+            // in-memory state is empty, but network rules, tab state and
+            // user scripts are left as Chrome holds them (see _loadError's
+            // checks) until a load succeeds: on the next message, or the
+            // retry scheduled here.
+            this._loadError = (error && error.message) || String(error);
+            this._schemaNewer = !!(error && error.schemaNewer);
             this.isActive = true;
             this.rules = [];
+            this.groups = [];
             this.stats = { intercepted: 0, lastReset: new Date().toISOString() };
             this.settings = {};
+            if (!this._schemaNewer) this._scheduleLoadRetry();
         }
+    }
+
+    /** REL-6: try the load again, backing off to once a minute. */
+    _scheduleLoadRetry() {
+        if (this._loadRetryTimer) return;
+        const attempt = (this._loadRetries = (this._loadRetries || 0) + 1);
+        const delay = Math.min(60000, 1000 * 2 ** Math.min(attempt - 1, 6));
+        this._loadRetryTimer = setTimeout(() => {
+            this._loadRetryTimer = null;
+            if (this._loadError) this.loadStoredData();
+        }, delay);
     }
 
     setupMessageHandlers() {
@@ -346,17 +559,58 @@ class SpliceTapBackground {
 
     async handleMessage(request, sender) {
         try {
+            // REL-6: the stored state could not be read at start-up; try again
+            // now, before anything reads or changes it.
+            if (this._loadError) {
+                await this.ready;
+                if (this._loadError && !this._schemaNewer) await this.loadStoredData();
+                // REL-6 / REL-9: until the stored state is read (and
+                // understood), only reads are answered; a change would be
+                // made against state this worker does not have.
+                const type = request && request.type;
+                if (this._loadError && !(typeof type === 'string' && /^get/.test(type))) {
+                    return { success: false, error: this._loadError };
+                }
+            }
+            // PER-6: any frame of any page runs a content script, so a
+            // compromised renderer (or PER-1) could otherwise reach setRules,
+            // resetAll, getCaptures and the rest. Content scripts get the
+            // messages they actually send; extension pages are unaffected.
+            if (this._isContentScript(sender)) {
+                const type = request && request.type;
+                const allowed = CONTENT_SCRIPT_MESSAGES.has(type);
+                if (!allowed) {
+                    console.warn(`SpliceTap: "${type}" is not accepted from a web page`);
+                    return { success: false, error: 'This request is not available to web pages' };
+                }
+            }
+
             // Ensure stored state is loaded before serving any message. On a
             // cold SW start the triggering message can arrive before
             // loadStoredData() resolves; this makes handlers wait for it.
             await this.ready;
 
             switch (request.type) {
-                case 'getRules':
+                case 'getRules': {
+                    // PER-34: the relay in every frame asks for state on
+                    // load. A subframe has no use for disabled rules' mock
+                    // bodies or DNR rules — only the top frame hosts the
+                    // in-page editor, which checks any rule still exists.
+                    // SWS-5: a content script — any frame — gets only that.
+                    const interceptorOnly = request.scope === 'interceptor'
+                        || this._isContentScript(sender);
+                    const interceptorRules = interceptorOnly ? this._interceptorRules() : null;
                     return {
                         success: true,
                         version: this.stateVersion,
-                        rules: this.rules,
+                        // REL-6 / REL-9: why the list is empty, when it is.
+                        ...(this._loadError ? { storageError: this._loadError } : {}),
+                        rules: interceptorOnly ? interceptorRules : this.rules,
+                        // RA-7: the relay's matcher runs these instead of the probe.
+                        ...(interceptorOnly ? { regexVerdicts: this._regexVerdicts(interceptorRules) } : {}),
+                        // B3-GROUPS: for the rule lists and the editors; the
+                        // interceptor has already been sent only rules in force.
+                        groups: interceptorOnly ? undefined : this.groups,
                         active: this.isActive,
                         stats: this.stats,
                         settings: this.settings,
@@ -365,98 +619,67 @@ class SpliceTapBackground {
                         // of only a transient toast.
                         dnrErrors: this.dnrRejected ? Object.fromEntries(this.dnrRejected) : {}
                     };
+                }
 
                 case 'toggleExtension': {
+                    // PER-31: every mutation persists, syncs the network layer
+                    // and answers without waiting on tabs; see broadcastState.
                     this.isActive = request.active;
                     await this.storage.saveActiveState(this.isActive);
-                    await this.broadcastState();
-                    const dnrWarning = await this._syncNetworkRules();
+                    const dnrWarning = await this._syncThenBroadcast();
                     return { success: true, active: this.isActive, dnrWarning };
                 }
 
-                case 'saveRule': {
-                    if (!request.rule) {
-                        throw new Error('Rule data is required');
-                    }
+                case 'saveRule':
+                    return await this._saveRule(request.rule);
 
-                    // S-2: server-side validation before persisting. The
-                    // options page and overlay both validate client-side, but
-                    // a client-side-only check can be bypassed (a hand-edited
-                    // storage entry, a future caller, a compromised page
-                    // context) — this is the one place ALL rule writes funnel
-                    // through, so it's the actual trust boundary.
-                    const validation = await this.validateRule(request.rule);
-                    if (!validation.passed) {
-                        return {
-                            success: false,
-                            error: validation.results.map((r) => r.message).join('; ')
-                        };
+                // PER-65: edit history; extension pages only (PER-6).
+                case 'getRuleHistory':
+                    if (typeof request.ruleId !== 'string' || !request.ruleId) {
+                        throw new Error('Rule ID is required');
                     }
+                    return { success: true, versions: await this.storage.getRuleHistory(request.ruleId) };
 
-                    const ruleToSave = { ...request.rule };
-                    if (typeof ruleToSave.id !== 'string' || !ruleToSave.id.trim()) {
-                        ruleToSave.id = generateId();
-                    }
-                    if ((ruleToSave.type === 'headers' || ruleToSave.type === 'queryparams') && !ruleToSave.dnrRuleId) {
-                        ruleToSave.dnrRuleId = await this.allocateDnrIdSerialized();
-                    }
-                    // QA-1: the storage layer's own result used to be discarded
-                    // here, so a quota-exceeded write still answered
-                    // success:true and the editor reported "Rule saved
-                    // successfully!" over a rule that was never persisted.
-                    const saveResult = await this.storage.saveRule(ruleToSave);
-                    if (!saveResult || !saveResult.success) {
-                        return { success: false, error: (saveResult && saveResult.error) || 'Failed to save rule' };
-                    }
-                    await this.reloadRulesPreservingHits();
-                    await this.broadcastState();
-                    const dnrWarning = await this._syncNetworkRules();
-                    return { success: true, rule: saveResult.rule, dnrWarning };
-                }
+                case 'restoreRuleVersion':
+                    return await this._restoreRuleVersion(request);
 
                 case 'setRules': {
-                    // Bulk persist path used by the options editor and import.
-                    // S-2: validate every incoming rule; invalid ones are
-                    // skipped (not silently accepted, not a hard failure for
-                    // the whole batch — one bad rule in an imported file
-                    // shouldn't block the N good ones). Allocates a dnrRuleId
-                    // for any headers/queryparams rule that lacks one, then
-                    // persists, refreshes in-memory rules, broadcasts, and
-                    // syncs DNR.
+                    // Bulk persist path used by reorder, toggle-all and import.
+                    // S-2: new and changed rules are validated; invalid ones
+                    // are skipped (not silently accepted, not a hard failure
+                    // for the whole batch — one bad rule in an imported file
+                    // shouldn't block the N good ones). See _prepareBulkRules
+                    // for what happens to stored rules (PER-27) and ids
+                    // (PER-28). The per-rule decision runs inside the storage
+                    // chain, against the exact copy this write replaces.
                     if (!Array.isArray(request.rules)) {
                         throw new Error('rules array is required');
                     }
-                    const prepared = [];
-                    const rejected = [];
-                    for (const incoming of request.rules) {
-                        const validation = await this.validateRule(incoming);
-                        if (!validation.passed) {
-                            rejected.push({
-                                name: incoming && incoming.name,
-                                errors: validation.results.map((r) => r.message)
-                            });
-                            continue;
-                        }
-                        const rule = { ...incoming };
-                        if (typeof rule.id !== 'string' || !rule.id.trim()) {
-                            rule.id = generateId();
-                        }
-                        if ((rule.type === 'headers' || rule.type === 'queryparams') && !rule.dnrRuleId) {
-                            rule.dnrRuleId = await this.allocateDnrIdSerialized();
-                        }
-                        prepared.push(rule);
+                    // B3-GROUPS: an optional `groups` array replaces the
+                    // stored groups in the same write. Invalid or repeated
+                    // ones are left out and reported; rules naming them
+                    // count as ungrouped.
+                    if (request.groups !== undefined && !Array.isArray(request.groups)) {
+                        return { success: false, error: 'Groups must be an array' };
                     }
-                    const bulkResult = await this.storage.replaceRules(prepared);
+                    const groupPlan = Array.isArray(request.groups) ? this._prepareGroups(request.groups) : null;
+                    let rejected = [];
+                    const bulkResult = await this.storage.replaceRules(async (stored) => {
+                        const prepared = await this._prepareBulkRules(request.rules, stored);
+                        rejected = prepared.rejected;
+                        return prepared.rules;
+                    }, groupPlan ? groupPlan.groups : undefined);
                     if (!bulkResult || !bulkResult.success) {
                         return { success: false, error: (bulkResult && bulkResult.error) || 'Failed to save rules' };
                     }
                     await this.reloadRulesPreservingHits();
-                    await this.broadcastState();
-                    const dnrWarning = await this._syncNetworkRules();
+                    const dnrWarning = await this._syncThenBroadcast();
                     return {
                         success: true,
                         rules: this.rules,
+                        groups: this.groups,
                         rejected: rejected.length ? rejected : undefined,
+                        rejectedGroups: groupPlan && groupPlan.rejected.length ? groupPlan.rejected : undefined,
                         dnrWarning
                     };
                 }
@@ -470,10 +693,9 @@ class SpliceTapBackground {
                         return { success: false, error: (toggleResult && toggleResult.error) || 'Failed to toggle rule' };
                     }
                     await this.reloadRulesPreservingHits();
-                    await this.broadcastState();
                     // This path used to discard the sync result, so a toggle
                     // Chrome had not applied still answered plain success.
-                    return { success: true, dnrWarning: await this._syncNetworkRules() };
+                    return { success: true, dnrWarning: await this._syncThenBroadcast() };
 
                 case 'deleteRule':
                     if (!request.ruleId) {
@@ -484,8 +706,13 @@ class SpliceTapBackground {
                         return { success: false, error: (deleteResult && deleteResult.error) || 'Failed to delete rule' };
                     }
                     await this.reloadRulesPreservingHits();
-                    await this.broadcastState();
-                    return { success: true, dnrWarning: await this._syncNetworkRules() };
+                    return { success: true, dnrWarning: await this._syncThenBroadcast() };
+
+                case 'saveGroup':
+                case 'deleteGroup':
+                case 'toggleGroup':
+                case 'setRuleGroup':
+                    return await this._groupMessage(request);
 
                 case 'resetStats':
                     this.stats = {
@@ -504,8 +731,7 @@ class SpliceTapBackground {
                         return { success: false, error: (clearResult && clearResult.error) || 'Failed to clear rules' };
                     }
                     this.rules = [];
-                    await this.broadcastState();
-                    return { success: true, dnrWarning: await this._syncNetworkRules() };
+                    return { success: true, dnrWarning: await this._syncThenBroadcast() };
                 }
 
                 case 'resetAll': {
@@ -525,6 +751,7 @@ class SpliceTapBackground {
                     }
                     this._rulesDirty = false;
                     this.rules = [];
+                    this.groups = [];
                     this.captures = [];
                     this.interceptionLog = [];
                     this.settings = {};
@@ -532,6 +759,7 @@ class SpliceTapBackground {
                     this.stats = { intercepted: 0, lastReset: new Date().toISOString() };
                     this.dnrRejected = new Map();
                     this._logClearedAt = Date.now();
+                    this._draftsFallback = null; // PER-63: drafts are in session storage, cleared below
 
                     const cleared = await this.storage.clearAll();
                     try {
@@ -544,8 +772,7 @@ class SpliceTapBackground {
                     }
 
                     // Tell every tab: no rules, nothing armed, interception on.
-                    await this.broadcastState();
-                    return { success: true, dnrWarning: await this._syncNetworkRules() };
+                    return { success: true, dnrWarning: await this._syncThenBroadcast() };
                 }
 
                 case 'testRule':
@@ -554,9 +781,42 @@ class SpliceTapBackground {
                     }
                     return await this.validateRule(request.rule);
 
+                case 'explainMatch':
+                    return this._explainMatch(request);
+
+                case 'saveEditorDraft':
+                case 'getEditorDraft':
+                case 'clearEditorDraft':
+                    return this._editorDraft(request, sender);
+
+                // SWS-2: the popup asks for a session, then tells the tab.
+                case 'createEditorSession':
+                    return this._createEditorSession(request.tabId, request.payload);
+
+                // SWS-2: the editor frame in that tab claims it, once.
+                case 'claimEditorSession':
+                    return this._claimEditorSession(request.token, sender);
+
+                // SWS-4: is the user-script route open, and how many rules ride it?
+                case 'getCodeResponsesStatus':
+                    return { success: true, ...(await this._syncCodeResponses(true)) };
+
                 case 'settingsUpdated': {
                     if (request.settings) {
-                        this.settings = request.settings;
+                        const settings = request.settings;
+                        if (typeof settings !== 'object' || Array.isArray(settings)) {
+                            return { success: false, error: 'Settings must be an object' };
+                        }
+                        // F2/F4: switches that widen what SpliceTap does
+                        // (observe all traffic, run rule code in pages) are
+                        // turned on only by a literal true, never by a
+                        // truthy string a caller got wrong.
+                        const invalid = SETTINGS_BOOLEANS.find((key) =>
+                            settings[key] !== undefined && typeof settings[key] !== 'boolean');
+                        if (invalid) {
+                            return { success: false, error: `"${invalid}" must be true or false` };
+                        }
+                        this.settings = settings;
                         // QA-1: the popup's Settings tab saves on every change
                         // with no Save button, so a silently failed write would
                         // leave the UI showing a setting that was never stored.
@@ -564,7 +824,7 @@ class SpliceTapBackground {
                         if (settingsResult && settingsResult.success === false) {
                             return { success: false, error: settingsResult.error || 'Failed to save settings' };
                         }
-                        await this.broadcastState();
+                        this.broadcastState();
                     }
                     return { success: true };
                 }
@@ -601,16 +861,31 @@ class SpliceTapBackground {
                     // context, so a compromised one must not be able to push
                     // response bodies into storage when the user has not asked.
                     if (!(this.settings && this.settings.captureArmed)) return { success: true };
+                    // SEC2-7: the interceptor never sends a larger body, so a
+                    // larger one did not come from it. Every field below is
+                    // copied and capped here rather than trusting page-side
+                    // limits; headers kept the page's object as-is.
+                    if (e.body.length > CAPTURE_MAX_BODY) return { success: true };
+
+                    const headers = {};
+                    if (e.headers && typeof e.headers === 'object') {
+                        for (const [name, value] of Object.entries(e.headers).slice(0, CAPTURE_MAX_HEADERS)) {
+                            if (typeof value === 'string' && name.length <= LOG_TEXT_MAX) {
+                                headers[name] = value.slice(0, CAPTURE_HEADER_VALUE_MAX);
+                            }
+                        }
+                    }
+                    const status = Number(e.status);
 
                     this.captures.push({
                         id: `cap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
                         ts: Number(e.ts) || Date.now(),
-                        url: String(e.url || ''),
-                        method: String(e.method || 'GET').toUpperCase(),
-                        status: Number(e.status) || 200,
-                        statusText: String(e.statusText || ''),
-                        contentType: String(e.contentType || ''),
-                        headers: (e.headers && typeof e.headers === 'object') ? e.headers : {},
+                        url: String(e.url || '').slice(0, 4096),
+                        method: String(e.method || 'GET').toUpperCase().slice(0, 16),
+                        status: (Number.isInteger(status) && status >= 100 && status <= 999) ? status : 200,
+                        statusText: String(e.statusText || '').slice(0, LOG_TEXT_MAX),
+                        contentType: String(e.contentType || '').slice(0, LOG_TEXT_MAX),
+                        headers,
                         body: e.body,
                         tabId: (sender && sender.tab && typeof sender.tab.id === 'number') ? sender.tab.id : null
                     });
@@ -635,7 +910,7 @@ class SpliceTapBackground {
                     if (armResult && armResult.success === false) {
                         return { success: false, error: armResult.error || 'Failed to change capture state' };
                     }
-                    await this.broadcastState();
+                    this.broadcastState();
                     return { success: true, armed: !!this.settings.captureArmed };
                 }
 
@@ -648,7 +923,7 @@ class SpliceTapBackground {
                     return {
                         success: true,
                         intercepted: (this.stats && this.stats.intercepted) || 0,
-                        activeRules: (this.rules || []).filter((r) => r && r.enabled).length,
+                        activeRules: (this.rules || []).filter((r) => this._isEffective(r)).length, // B3-GROUPS
                         settings: this.settings
                     };
 
@@ -763,7 +1038,20 @@ class SpliceTapBackground {
 
         if (this._rulesDirty) {
             this._rulesDirty = false;
-            await this.storage.saveRules(this.rules);
+            // This wrote `this.rules` whole, outside storage's mutation chain,
+            // so it could land between a saveRule's write and the reload after
+            // it: storage got back a snapshot without the rule just saved, the
+            // reload adopted it, and the rule vanished from storage and from
+            // every tab while the save answered success (1 in 120 headless
+            // runs under load). Only the counts are written now, inside the
+            // chain, onto whatever is stored.
+            await this.storage.mergeHitCounts(() => {
+                const counts = {};
+                for (const rule of this.rules) {
+                    if (rule && rule.id && rule.hitCount) counts[rule.id] = rule.hitCount;
+                }
+                return counts;
+            });
         }
     }
 
@@ -785,9 +1073,319 @@ class SpliceTapBackground {
      * getRules can tell the popup which specific rule is not being applied.
      */
     async _syncNetworkRules() {
-        const outcome = await syncDnrRules(this.rules, this.isActive);
+        // REL-6: rules that were never read must not replace the ones Chrome holds.
+        if (this._loadError) return 'SpliceTap could not read its stored rules, so the network rules were left as they are.';
+        const outcome = await syncDnrRules(this.rules, this.isActive, this.groups); // B3-GROUPS
         this.dnrRejected = new Map((outcome.rejected || []).map((r) => [r.id, r.error]));
         return outcome.success ? undefined : outcome.error;
+    }
+
+    /**
+     * PER-31: the tail of every rule or on/off mutation, once the change is
+     * persisted. The network layer is synced before the caller is answered —
+     * its warning is part of the answer — while tabs are told without waiting.
+     */
+    async _syncThenBroadcast() {
+        const dnrWarning = await this._syncNetworkRules();
+        this.broadcastState();
+        return dnrWarning;
+    }
+
+    /**
+     * Decide what a bulk write (setRules) stores, rule by rule.
+     *
+     * PER-27: every incoming rule used to be re-validated, and any that failed
+     * was dropped — so Move up/down, Toggle-all and a merge import permanently
+     * deleted stored rules an earlier build had accepted, once a later build
+     * tightened the schema (a 120-character name, for one). Now:
+     *   - a rule identical to its stored copy (ignoring runtime-only fields)
+     *     is kept as stored, without re-validation — nothing about it changed;
+     *   - a new or changed rule is validated, and refused if invalid;
+     *   - a refused change to a stored rule keeps the stored copy, so a bulk
+     *     write can never delete a rule the caller did not leave out.
+     *
+     * PER-28: a replace-mode import could store two rules under one id, and
+     * toggle/delete by id then hit the wrong one or both. A repeated id is
+     * re-issued. Network-rule ids must be unique too (Chrome refuses the
+     * whole batch otherwise): stored copies keep theirs, and a new rule never
+     * trusts one it brought — it came from another profile's counter.
+     */
+    async _prepareBulkRules(incoming, stored) {
+        const storedById = new Map();
+        for (const rule of stored) {
+            if (rule && typeof rule.id === 'string' && !storedById.has(rule.id)) storedById.set(rule.id, rule);
+        }
+
+        const seenIds = new Set();
+        const rejected = [];
+        const chosen = []; // { rule, previous, asStored }
+        for (const raw of incoming) {
+            const rule = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? { ...raw } : raw;
+            let previous = null;
+            if (rule && typeof rule === 'object') {
+                if (typeof rule.id !== 'string' || !rule.id.trim() || seenIds.has(rule.id)) {
+                    rule.id = generateId();
+                } else {
+                    previous = storedById.get(rule.id) || null;
+                }
+                seenIds.add(rule.id);
+            }
+
+            if (previous && this._sameStoredRule(rule, previous)) {
+                chosen.push({ rule: previous, previous, asStored: true });
+                continue;
+            }
+
+            const validation = await this.validateRule(rule);
+            if (!validation.passed) {
+                rejected.push({
+                    id: rule && rule.id,
+                    name: rule && rule.name,
+                    errors: validation.results.map((r) => r.message),
+                    // The change was refused; the rule itself is still there.
+                    keptStored: previous ? true : undefined
+                });
+                if (previous) chosen.push({ rule: previous, previous, asStored: true });
+                continue;
+            }
+            chosen.push({ rule, previous, asStored: false });
+        }
+
+        const isDnr = (r) => isDnrRule(r); // F1: includes appliesTo:'all' redirect/block
+        const usedDnrIds = new Set();
+        const keepsOwnId = new Set();
+        for (const entry of chosen) {
+            const id = entry.rule.dnrRuleId;
+            if (entry.asStored && isDnr(entry.rule) && id && !usedDnrIds.has(id)) {
+                usedDnrIds.add(id);
+                keepsOwnId.add(entry);
+            }
+        }
+
+        const rules = [];
+        for (const entry of chosen) {
+            let rule = entry.rule;
+            if (isDnr(rule) && !keepsOwnId.has(entry)) {
+                const own = entry.previous && entry.previous.dnrRuleId;
+                const dnrRuleId = (own && !usedDnrIds.has(own)) ? own : await this.allocateDnrIdSerialized();
+                usedDnrIds.add(dnrRuleId);
+                rule = { ...rule, dnrRuleId };
+            }
+            rules.push(rule);
+        }
+        return { rules, rejected };
+    }
+
+    /**
+     * The saveRule message, and PER-65's restoreRuleVersion: both go through
+     * this one path, so a restored version meets the same checks as a save.
+     */
+    async _saveRule(rule) {
+        if (!rule) {
+            throw new Error('Rule data is required');
+        }
+
+        // S-2: server-side validation before persisting. The
+        // options page and overlay both validate client-side, but
+        // a client-side-only check can be bypassed (a hand-edited
+        // storage entry, a future caller, a compromised page
+        // context) — this is the one place ALL rule writes funnel
+        // through, so it's the actual trust boundary.
+        const validation = await this.validateRule(rule);
+        if (!validation.passed) {
+            return {
+                success: false,
+                error: validation.results.map((r) => r.message).join('; ')
+            };
+        }
+
+        const ruleToSave = { ...rule };
+        if (typeof ruleToSave.id !== 'string' || !ruleToSave.id.trim()) {
+            ruleToSave.id = generateId();
+        }
+        // F1: appliesTo:'all' redirect/block rules are network
+        // rules too. One flipped back to 'page' keeps its id; the
+        // sync withdraws its DNR rule.
+        if (isDnrRule(ruleToSave) && !ruleToSave.dnrRuleId) {
+            ruleToSave.dnrRuleId = await this.allocateDnrIdSerialized();
+        }
+        // QA-1: the storage layer's own result used to be discarded
+        // here, so a quota-exceeded write still answered
+        // success:true and the editor reported "Rule saved
+        // successfully!" over a rule that was never persisted.
+        const saveResult = await this.storage.saveRule(ruleToSave);
+        if (!saveResult || !saveResult.success) {
+            return { success: false, error: (saveResult && saveResult.error) || 'Failed to save rule' };
+        }
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        return { success: true, rule: saveResult.rule, dnrWarning };
+    }
+
+    /**
+     * PER-65: restoreRuleVersion {ruleId, savedAt} -> {success, rule}.
+     *
+     * The version becomes the rule's current state through _saveRule — the
+     * same validation as any save, so a version today's schema refuses is
+     * refused — and the current state is pushed to history first. What a
+     * version restores is what the rule does: whether it is on, its group
+     * and its hit count are not versioned, and stay as they are now. A rule
+     * deleted within the last 24 hours is re-created.
+     */
+    async _restoreRuleVersion(request) {
+        if (typeof request.ruleId !== 'string' || !request.ruleId) {
+            throw new Error('Rule ID is required');
+        }
+        if (typeof request.savedAt !== 'string' || !request.savedAt) {
+            return { success: false, error: 'savedAt is required' };
+        }
+        const versions = await this.storage.getRuleHistory(request.ruleId);
+        const version = versions.find((v) => v.savedAt === request.savedAt);
+        if (!version) return { success: false, error: 'That version is no longer kept' };
+
+        const rule = { ...version.rule, id: request.ruleId };
+        delete rule.hitCount;
+        delete rule.testStatus;
+        delete rule.lastModified;
+        delete rule.contentModified;
+        const current = this._ruleById(request.ruleId);
+        if (current) {
+            rule.enabled = current.enabled;
+            if (typeof current.groupId === 'string') rule.groupId = current.groupId;
+            else delete rule.groupId;
+            if (current.hitCount !== undefined) rule.hitCount = current.hitCount;
+            if (current.dnrRuleId) rule.dnrRuleId = current.dnrRuleId;
+        }
+        const saved = await this._saveRule(rule);
+        if (!saved.success) {
+            return { ...saved, error: `This version cannot be restored: ${saved.error}` };
+        }
+        return { ...saved, rule: this._ruleById(request.ruleId) || saved.rule };
+    }
+
+    /**
+     * B3-GROUPS: saveGroup {group} / deleteGroup {groupId, deleteRules?} /
+     * toggleGroup {groupId, enabled} / setRuleGroup {ruleId, groupId|null}.
+     *
+     * Each is a storage mutation on the same serialized chain as the rules
+     * (QA-2), then the same tail as a rule change: reload, sync the network
+     * layer — its warning is part of the answer — and tell tabs without
+     * waiting on them (PER-31).
+     */
+    async _groupMessage(request) {
+        let outcome;
+        if (request.type === 'saveGroup') {
+            const raw = request.group;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                return { success: false, error: 'Group data is required' };
+            }
+            const group = this._groupFrom(raw, { mintId: true });
+            const errors = this._validateGroup({ ...group, enabled: group.enabled === undefined ? true : group.enabled });
+            if (errors.length) return { success: false, error: errors.join('; ') };
+            outcome = await this.storage.saveGroup(group);
+        } else if (request.type === 'toggleGroup') {
+            if (typeof request.groupId !== 'string') return { success: false, error: 'Group id is required' };
+            if (typeof request.enabled !== 'boolean') return { success: false, error: 'Group "enabled" must be true or false' };
+            outcome = await this.storage.toggleGroup(request.groupId, request.enabled);
+        } else if (request.type === 'deleteGroup') {
+            if (typeof request.groupId !== 'string') return { success: false, error: 'Group id is required' };
+            outcome = await this.storage.deleteGroup(request.groupId, request.deleteRules === true);
+        } else {
+            if (typeof request.ruleId !== 'string' || !request.ruleId) return { success: false, error: 'Rule ID is required' };
+            const groupId = request.groupId === undefined ? null : request.groupId;
+            if (groupId !== null && (typeof groupId !== 'string' || !groupId || groupId.length > GROUP_ID_MAX)) {
+                return { success: false, error: `Group id must be text of at most ${GROUP_ID_MAX} characters, or null` };
+            }
+            outcome = await this.storage.setRuleGroup(request.ruleId, groupId);
+        }
+        if (!outcome || !outcome.success) {
+            return { success: false, error: (outcome && outcome.error) || 'Failed to change the group' };
+        }
+
+        await this.reloadRulesPreservingHits();
+        const dnrWarning = await this._syncThenBroadcast();
+        const answer = { success: true, groups: this.groups, dnrWarning };
+        if (outcome.group) answer.group = outcome.group;
+        if (outcome.rule) answer.rule = this._ruleById(outcome.rule.id) || outcome.rule;
+        if (outcome.deletedRuleIds) answer.deletedRuleIds = outcome.deletedRuleIds;
+        return answer;
+    }
+
+    /** B3-GROUPS: the stored fields of an incoming group; the name trimmed. */
+    _groupFrom(raw, { mintId } = {}) {
+        const group = {
+            id: raw.id,
+            name: typeof raw.name === 'string' ? raw.name.trim() : raw.name,
+            enabled: raw.enabled
+        };
+        if (mintId && (group.id === undefined || group.id === null || group.id === '')) {
+            group.id = generateId('group');
+        }
+        return group;
+    }
+
+    /**
+     * B3-GROUPS: a group's shape, by RuleSchema.validateGroup when this build
+     * has it, else by the same contract here. Returns error sentences, each
+     * opening "Group".
+     */
+    _validateGroup(group) {
+        if (RuleSchema && typeof RuleSchema.validateGroup === 'function') {
+            const out = RuleSchema.validateGroup(group);
+            return Array.isArray(out) ? out : ((out && out.errors) || []);
+        }
+        if (!group || typeof group !== 'object' || Array.isArray(group)) return ['Group data is required'];
+        const errors = [];
+        if (typeof group.id !== 'string' || !group.id || group.id.length > GROUP_ID_MAX || /[\u0000-\u001f\u007f]/.test(group.id)) {
+            errors.push(`Group id must be text of 1 to ${GROUP_ID_MAX} characters`);
+        }
+        if (typeof group.name !== 'string' || !group.name.trim()) {
+            errors.push('Group name is required');
+        } else if (group.name.length > GROUP_NAME_MAX) {
+            errors.push(`Group name must be ${GROUP_NAME_MAX} characters or less`);
+        }
+        if (typeof group.enabled !== 'boolean') errors.push('Group "enabled" must be true or false');
+        return errors;
+    }
+
+    /**
+     * B3-GROUPS: the groups a setRules call stores. A group without an id
+     * gets one; an invalid or repeated group is left out and reported, as an
+     * invalid rule is — the rules naming it then count as ungrouped.
+     */
+    _prepareGroups(list) {
+        const seen = new Set();
+        const groups = [];
+        const rejected = [];
+        for (const raw of list) {
+            const group = (raw && typeof raw === 'object' && !Array.isArray(raw))
+                ? this._groupFrom(raw, { mintId: true })
+                : raw;
+            if (group && typeof group === 'object' && group.enabled === undefined) group.enabled = true;
+            const errors = this._validateGroup(group);
+            if (errors.length === 0 && seen.has(group.id)) errors.push('Group id is used by another group in this list');
+            if (errors.length) {
+                rejected.push({ id: group && group.id, name: group && group.name, errors });
+                continue;
+            }
+            seen.add(group.id);
+            groups.push(group);
+        }
+        return { groups, rejected };
+    }
+
+    /**
+     * PER-27: is an incoming rule the stored rule, unchanged? hitCount moves
+     * on its own and testStatus is popup display state, so neither counts.
+     */
+    _sameStoredRule(incoming, stored) {
+        const comparable = (rule) => {
+            const copy = { ...this.storage.normalizeRule(rule) };
+            delete copy.hitCount;
+            delete copy.testStatus;
+            return copy;
+        };
+        return deepEqual(comparable(incoming), comparable(stored));
     }
 
     async validateRule(rule) {
@@ -802,9 +1400,10 @@ class SpliceTapBackground {
         // backreferences and oversized patterns are valid JS but rejected by
         // DNR — and a rejected rule takes its whole updateDynamicRules batch
         // down with it. Ask Chrome rather than approximate RE2 here.
-        const type = rule && (rule.type || 'mock');
         const pattern = rule && rule.match && rule.match.url;
-        const dnrBacked = type === 'headers' || type === 'queryparams';
+        // F1: an appliesTo:'all' redirect/block rule's regex runs in RE2 too.
+        const networkRule = isNetworkRule(rule);
+        const dnrBacked = isDnrRule(rule);
         if (errors.length === 0 && dnrBacked && RuleSchema.isRegexPattern(pattern)
             && chrome.declarativeNetRequest && typeof chrome.declarativeNetRequest.isRegexSupported === 'function') {
             try {
@@ -816,7 +1415,9 @@ class SpliceTapBackground {
                     const why = support.reason === 'memoryLimitExceeded'
                         ? "it is too complex for Chrome's network rules"
                         : "Chrome's network rules do not support its syntax (no lookarounds or backreferences)";
-                    errors.push(`Invalid URL pattern: this regex cannot be used for header or query-parameter rules — ${why}`);
+                    errors.push(networkRule
+                        ? `Invalid URL pattern: this regex cannot be used for a rule that applies to all requests — ${why}. Untick "all requests" or simplify it.`
+                        : `Invalid URL pattern: this regex cannot be used for header or query-parameter rules — ${why}`);
                 }
             } catch (error) {
                 // Availability check only; the resilient sync in dnr.js still
@@ -839,6 +1440,257 @@ class SpliceTapBackground {
     }
 
     /**
+     * B2-F10: "Try a URL". Would this rule match this request, condition by
+     * condition, and which earlier rules would win it instead?
+     *
+     * In:  { rule? | ruleId?, url?, method?, pageUrl?, resourceType?, body? }
+     * Out: { success, url, result, shadowedBy: [{ ruleId, ruleName }], network,
+     *        effective, group } — B3-GROUPS: effective is false for a rule
+     *        switched off or in a group that is off; group is { id, name,
+     *        enabled } of the rule's group, or null.
+     *
+     * With no url, one is made from a wildcard pattern (each * becomes x,
+     * https://example.test in front when there is no scheme), and the rest of
+     * the request from the rule — its method, page domain, resource type,
+     * header conditions and GraphQL/payload filter — so it describes a request
+     * the rule targets. A regex pattern cannot be turned into a URL:
+     * needsUrl:true.
+     *
+     * shadowedBy: earlier enabled rules, in stored order, of the same family
+     * (in-page: mock/block/delay/redirect; requestBody among its own kind;
+     * network: headers/queryparams/all-request — see familyFor) that also
+     * match. A rule not yet stored would be saved last, so every stored rule
+     * is earlier. network: the rule is applied by Chrome, so the result is
+     * SpliceTap's own judgement of what Chrome does.
+     */
+    _explainMatch(request) {
+        let rule = request.rule;
+        if (rule === undefined && request.ruleId !== undefined) {
+            rule = typeof request.ruleId === 'string' ? this._ruleById(request.ruleId) : null;
+            if (!rule) return { success: false, error: 'Rule not found' };
+        }
+        if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+            return { success: false, error: 'A rule or ruleId is required' };
+        }
+
+        const match = (rule.match && typeof rule.match === 'object') ? rule.match : {};
+        const network = ruleFamily(rule) === 'network';
+        const resourceTypes = Array.isArray(match.resourceTypes) ? match.resourceTypes : [];
+        // A request of a type the rule targets: the one named, else the
+        // rule's first, else a fetch/XHR call.
+        const resourceType = (typeof request.resourceType === 'string' && request.resourceType)
+            || (typeof resourceTypes[0] === 'string' ? resourceTypes[0] : 'fetch-xhr');
+        const family = familyFor(rule, resourceType);
+
+        if (request.url !== undefined && (typeof request.url !== 'string' || request.url.length > EXPLAIN_URL_MAX)) {
+            return { success: false, error: `The URL must be text of at most ${EXPLAIN_URL_MAX} characters` };
+        }
+        const given = typeof request.url === 'string' ? request.url.trim() : '';
+        const synthesized = !given;
+        let example = null;
+        if (synthesized) {
+            example = synthesizeUrl(match.url, family);
+            if (!example) {
+                return {
+                    success: false,
+                    needsUrl: true,
+                    error: RuleSchema.isRegexPattern(match.url)
+                        ? 'Enter a URL to try: an example cannot be made from a regex pattern'
+                        : 'Enter a URL to try',
+                    url: null,
+                    result: null,
+                    shadowedBy: [],
+                    network
+                };
+            }
+        }
+
+        const pageUrl = typeof request.pageUrl === 'string' ? request.pageUrl.slice(0, EXPLAIN_URL_MAX) : '';
+        let forms = example;
+        if (!forms) {
+            // A relative URL is resolved against the page, as the page would.
+            try {
+                forms = { absolute: new URL(given, hostOf(pageUrl) ? pageUrl : EXPLAIN_HOST + '/').href, raw: given };
+            } catch (error) {
+                return { success: false, error: 'That is not a URL that can be tried' };
+            }
+        }
+        const absolute = forms.absolute;
+
+        let bodyText = request.body;
+        if (bodyText !== undefined && bodyText !== null && typeof bodyText !== 'string') {
+            try {
+                bodyText = JSON.stringify(bodyText);
+            } catch (error) {
+                bodyText = undefined;
+            }
+        }
+        if (typeof bodyText !== 'string') bodyText = synthesized ? synthesizedBody(match) : undefined;
+        if (bodyText !== undefined && bodyText.length > EXPLAIN_BODY_MAX) {
+            return { success: false, error: 'The request body is too large to try' };
+        }
+
+        const methodGiven = typeof request.method === 'string' && request.method.trim();
+        const ruleMethod = String(match.method || '*').toUpperCase();
+        const pageDomains = Array.isArray(match.pageDomains) ? match.pageDomains : [];
+        const req = {
+            method: methodGiven ? request.method.trim().toUpperCase().slice(0, 16) : (ruleMethod !== '*' ? ruleMethod : 'GET'),
+            headers: (request.headers && typeof request.headers === 'object' && !Array.isArray(request.headers))
+                ? request.headers
+                : (synthesized ? synthesizedHeaders(match) : {}),
+            bodyText,
+            // The page making the request: the one named, else one the rule
+            // targets, else the request's own host (a same-origin call).
+            pageHost: hostOf(pageUrl)
+                || (typeof pageDomains[0] === 'string' ? pageDomains[0].toLowerCase() : '')
+                || hostOf(absolute),
+            resourceType
+        };
+
+        let result;
+        try {
+            result = explainRule(rule, req, forms);
+        } catch (error) {
+            return { success: false, error: 'This rule could not be tried: ' + String((error && error.message) || error) };
+        }
+
+        const stored = this.rules || [];
+        const ownIndex = typeof rule.id === 'string' ? stored.findIndex((r) => r && r.id === rule.id) : -1;
+        // BUG-7: in the page's first-match, an earlier rule wins. In Chrome's
+        // network layer the winner is the one with the higher DNR priority
+        // (an all-request block/redirect is 100000 - its list index, a query
+        // rule is 1), then the action type (dnrBeats), so a later query rule
+        // can lose to a block placed anywhere, and a block always beats a
+        // query rule. The candidates are then every other rule, not just the
+        // earlier ones; the rule's own place is its stored one, or last.
+        const ownPosition = ownIndex === -1 ? stored.length : ownIndex;
+        const earlier = family === 'network' ? stored : (ownIndex === -1 ? stored : stored.slice(0, ownIndex));
+        const shadowedBy = [];
+        // Chrome applies every matching modifyHeaders rule on top of whatever
+        // else wins, so a headers rule neither hides nor is hidden by another
+        // network rule; reporting it would put false "Shadowed by" chips in
+        // the popup. Query transforms and all-request block/redirect do
+        // compete — only one of those actions applies to a request.
+        const combines = (r) => r && r.type === 'headers';
+        for (let otherIndex = 0; otherIndex < earlier.length; otherIndex++) {
+            const other = earlier[otherIndex];
+            // B3-GROUPS: only a rule in force can win a request.
+            if (!family || !other || !this._isEffective(other) || other.id === rule.id || familyFor(other, resourceType) !== family) continue;
+            if (family === 'network' && (combines(rule) || combines(other))) continue;
+            if (family === 'network' && !dnrBeats(other, otherIndex, rule, ownPosition)) continue;
+            let hit = false;
+            try {
+                hit = !!explainRule(other, req, forms).matches;
+            } catch (error) {
+                hit = false; // a malformed stored rule matches nothing
+            }
+            if (hit) shadowedBy.push({ ruleId: other.id, ruleName: other.name });
+        }
+
+        // B3-GROUPS: whether the rule is in force at all. A rule can match
+        // and still never apply: switched off, or in a group that is off.
+        const group = typeof rule.groupId === 'string'
+            ? (this.groups || []).find((g) => g && g.id === rule.groupId) || null
+            : null;
+        return {
+            success: true,
+            url: absolute,
+            result,
+            shadowedBy,
+            network,
+            effective: this._isEffective(rule),
+            group: group ? { id: group.id, name: group.name, enabled: group.enabled } : null
+        };
+    }
+
+    /**
+     * PER-63: saveEditorDraft {draft} / getEditorDraft / clearEditorDraft.
+     *
+     * Only extension pages reach this (SWS-5): the options page ('options')
+     * and the framed in-page editor, which names its tab (`tabId`).
+     * Drafts live in chrome.storage.session under spliceTapDrafts — gone
+     * when the browser closes, not readable from content scripts — each at
+     * most DRAFT_MAX_BYTES and DRAFT_TTL_MS old.
+     */
+    async _editorDraft(request, sender) {
+        // SWS-5: content scripts never get here (the allowlist refuses them);
+        // the in-page editor is the framed embed page, which names its tab.
+        let key;
+        if (request.tabId === 'options') {
+            key = 'options';
+        } else if (Number.isInteger(request.tabId) && request.tabId >= 0) {
+            key = String(request.tabId);
+        } else {
+            return { success: false, error: 'tabId must be a tab id or "options"' };
+        }
+
+        if (request.type === 'getEditorDraft') {
+            let found = null;
+            await this._updateDrafts((drafts) => { found = drafts[key] || null; });
+            return { success: true, draft: found ? found.draft : null, savedAt: found ? found.ts : null };
+        }
+
+        if (request.type === 'clearEditorDraft') {
+            await this._updateDrafts((drafts) => { delete drafts[key]; });
+            return { success: true };
+        }
+
+        const draft = request.draft;
+        if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+            return { success: false, error: 'The draft must be an object' };
+        }
+        let size;
+        try {
+            size = new TextEncoder().encode(JSON.stringify(draft)).length;
+        } catch (error) {
+            return { success: false, error: 'The draft cannot be stored' };
+        }
+        if (size > DRAFT_MAX_BYTES) {
+            return { success: false, error: `The draft is too large to keep (over ${DRAFT_MAX_BYTES / 1024} KB)` };
+        }
+        const ts = Date.now();
+        await this._updateDrafts((drafts) => {
+            drafts[key] = { draft, ts };
+            // Past the count, the least recently saved go (tab-id keys are
+            // integer-like, so key order says nothing about age).
+            const byAge = Object.keys(drafts).sort((a, b) => drafts[a].ts - drafts[b].ts || (a === key) - (b === key));
+            for (const old of byAge.slice(0, Math.max(0, byAge.length - DRAFTS_MAX))) delete drafts[old];
+        });
+        return { success: true, savedAt: ts };
+    }
+
+    /**
+     * PER-63: read-modify-write the drafts map, one at a time, dropping
+     * expired drafts on the way. `change` edits the map in place.
+     */
+    _updateDrafts(change) {
+        const run = (this._draftChain || Promise.resolve()).then(async () => {
+            let stored = {};
+            try {
+                stored = (await chrome.storage.session.get(DRAFTS_KEY))[DRAFTS_KEY] || {};
+            } catch (error) {
+                stored = this._draftsFallback || {};
+            }
+            const now = Date.now();
+            const drafts = {};
+            for (const [key, entry] of Object.entries(stored)) {
+                if (entry && typeof entry.ts === 'number' && now - entry.ts < DRAFT_TTL_MS && entry.ts <= now) drafts[key] = entry;
+            }
+            const before = JSON.stringify(stored);
+            change(drafts);
+            if (JSON.stringify(drafts) === before) return;
+            this._draftsFallback = drafts;
+            try {
+                await chrome.storage.session.set({ [DRAFTS_KEY]: drafts });
+            } catch (error) {
+                // Kept in memory for this worker's lifetime instead.
+            }
+        });
+        this._draftChain = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
      * Broadcast current rules/settings to all content scripts with retry logic
      */
     /**
@@ -857,13 +1709,167 @@ class SpliceTapBackground {
      * after a newer push: two channels, no ordering guarantee between them.
      */
     _stateMessage() {
+        const rules = this._interceptorRules();
         return {
             type: 'syncState',
-            rules: this.rules,
+            rules,
+            regexVerdicts: this._regexVerdicts(rules), // RA-7
             active: this.isActive,
             settings: this.settings,
             version: this.stateVersion
         };
+    }
+
+    /**
+     * RA-7: the ReDoS verdict for each /regex/ pattern of `rules` — true when
+     * the matcher may run it, false when it refuses it — computed here once
+     * per pattern (the timing probe, isCatastrophicRegex) and sent with the
+     * rules. Every frame's relay used to run the probe itself at the frame's
+     * first request: 20-43 ms of the page's main thread with 50 regex rules.
+     * Kept for the worker's lifetime, for the patterns still in use.
+     */
+    _regexVerdicts(rules) {
+        const matcher = globalThis.SpliceTapMatcher;
+        const verdicts = {};
+        if (!matcher || typeof matcher.regexSafe !== 'function') return verdicts;
+        const previous = this._regexVerdictCache || new Map();
+        const cache = new Map();
+        for (const rule of rules || []) {
+            const pattern = rule && rule.match && rule.match.url;
+            if (!RuleSchema.isRegexPattern(pattern) || cache.has(pattern)) continue;
+            let safe = previous.get(pattern);
+            if (safe === undefined) {
+                try {
+                    safe = matcher.regexSafe(pattern) === true;
+                } catch (error) {
+                    safe = false;
+                }
+            }
+            cache.set(pattern, safe);
+            verdicts[pattern] = safe;
+        }
+        this._regexVerdictCache = cache;
+        return verdicts;
+    }
+
+    /**
+     * PER-34 (contract 3): what tabs are sent — enabled interceptor rules
+     * only. Every frame of every tab got the whole rule list, disabled rules'
+     * mock bodies included: 58 MB retained on a page with 20 iframes with
+     * every rule disabled, and more for PER-1/PER-2 to expose.
+     */
+    _interceptorRules() {
+        return (this.rules || []).filter((rule) =>
+            this._isEffective(rule) && INTERCEPTOR_TYPES.has(rule.type || 'mock') && !networkOnly(rule)); // B3-GROUPS
+    }
+
+    /**
+     * PER-6: is this message from a content script — code running in a web
+     * page's frame — rather than one of the extension's own pages? Extension
+     * pages (popup, options, DevTools panel) send from this extension's
+     * chrome-extension:// URL; a content script's sender URL is the page's.
+     * Anything not shown to be an extension page counts as a content script.
+     */
+    /**
+     * SWS-2: open an editor session for `tabId`. `payload` is what the editor
+     * opens with: { mode, rule?, prefillUrl?, referenceBody?, fromCapture? }. Returns
+     * { success, token }; the token goes to the tab's overlay, which frames
+     * options/embed.html#<token>, which claims the payload.
+     */
+    async _createEditorSession(tabId, payload) {
+        if (!Number.isInteger(tabId) || tabId < 0) {
+            return { success: false, error: 'tabId must be a tab id' };
+        }
+        const bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        const clean = payload && typeof payload === 'object' ? payload : {};
+        const entry = {
+            tabId,
+            ts: Date.now(),
+            payload: {
+                mode: clean.mode === 'edit' ? 'edit' : 'new',
+                rule: clean.rule && typeof clean.rule === 'object' ? clean.rule : null,
+                prefillUrl: typeof clean.prefillUrl === 'string' ? clean.prefillUrl : undefined,
+                referenceBody: typeof clean.referenceBody === 'string' ? clean.referenceBody : undefined,
+                // RD-1: opened from a capture, so Save switches the rule on.
+                fromCapture: clean.fromCapture === true
+            }
+        };
+        await this._updateEditorSessions((sessions) => { sessions[token] = entry; });
+        return { success: true, token };
+    }
+
+    async _claimEditorSession(token, sender) {
+        const base = this._extensionBase();
+        let path = '';
+        try {
+            path = new URL((sender && sender.url) || '').pathname;
+        } catch (e) {
+            path = '';
+        }
+        const tabId = sender && sender.tab && sender.tab.id;
+        if (typeof token !== 'string' || !token || path !== EDITOR_EMBED_PATH
+            || !String((sender && sender.url) || '').startsWith(base + '/') || !Number.isInteger(tabId)) {
+            return { success: false, error: 'No such editor session' };
+        }
+        let found = null;
+        await this._updateEditorSessions((sessions) => {
+            const entry = sessions[token];
+            if (entry && entry.tabId === tabId) {
+                found = entry;
+                delete sessions[token];
+            }
+        });
+        if (!found) return { success: false, error: 'No such editor session' };
+        return { success: true, tabId: found.tabId, payload: found.payload };
+    }
+
+    async _updateEditorSessions(mutate) {
+        const area = chrome.storage && chrome.storage.session;
+        if (!area) {
+            this._editorSessions = this._editorSessions || {};
+            mutate(this._editorSessions);
+            return;
+        }
+        this._editorSessionChain = (this._editorSessionChain || Promise.resolve()).then(async () => {
+            const stored = (await area.get(EDITOR_SESSIONS_KEY))[EDITOR_SESSIONS_KEY];
+            const sessions = stored && typeof stored === 'object' ? stored : {};
+            const now = Date.now();
+            for (const key of Object.keys(sessions)) {
+                if (!sessions[key] || now - sessions[key].ts > EDITOR_SESSION_TTL_MS) delete sessions[key];
+            }
+            mutate(sessions);
+            await area.set({ [EDITOR_SESSIONS_KEY]: sessions });
+        });
+        return this._editorSessionChain;
+    }
+
+    /**
+     * SWS-2: open the in-page editor on a tab from the background (context
+     * menu, shortcut). True when the tab's overlay framed it.
+     */
+    async _openEditorInTab(tabId, payload) {
+        try {
+            const { token } = await this._createEditorSession(tabId, payload);
+            if (!token) return false;
+            const response = await chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token }, { frameId: 0 });
+            return !!(response && response.success);
+        } catch (error) {
+            return false; // no overlay here
+        }
+    }
+
+    _extensionBase() {
+        return chrome.runtime.getURL
+            ? chrome.runtime.getURL('').replace(/\/$/, '')
+            : `chrome-extension://${chrome.runtime.id}`;
+    }
+
+    _isContentScript(sender) {
+        const base = this._extensionBase();
+        const from = (sender && (sender.url || sender.origin)) || '';
+        return !(from === base || from.startsWith(base + '/'));
     }
 
     /**
@@ -877,12 +1883,31 @@ class SpliceTapBackground {
         return this.stateVersion;
     }
 
-    async broadcastState() {
+    /**
+     * Push the current state to every tab. Callers do NOT await this.
+     *
+     * PER-31: every mutation used to await it, and it waited on
+     * tabs.sendMessage to every tab — which never settles for a tab paused at
+     * a breakpoint. Saving, toggling and the master switch all hung until the
+     * developer resumed, and switching off withdrew the network rules only
+     * after the broadcast. The version is bumped synchronously here, and each
+     * message is built when it is sent, so a late delivery is never stale:
+     * the relay drops anything older than what it already applied.
+     */
+    broadcastState() {
         // Every state change funnels through here, so this is the one place the
-        // badge needs to be refreshed from.
+        // badge needs to be refreshed from — and (F2) the network observer's
+        // candidate lists.
+        if (this._loadError) return Promise.resolve(); // REL-6: tabs keep what they have
         this.updateBadge();
+        this._refreshNetworkObserver();
         this._bumpStateVersion();
+        const sent = this._sendStateToTabs();
+        this._syncCodeResponses(); // SWS-4, after the tabs are on their way
+        return sent;
+    }
 
+    async _sendStateToTabs() {
         try {
             // PERF-6: this queried every tab in every window and sent the full
             // rules array to each on every edit — including chrome:// tabs,
@@ -890,10 +1915,8 @@ class SpliceTapBackground {
             // content script. The manifest only injects into http(s), so
             // filtering here removes work that could never have landed.
             const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
-            const broadcastPromises = tabs.map(tab => this.broadcastToTab(tab.id));
-            
-            // Wait for all broadcasts to complete (but don't fail if some tabs fail)
-            await Promise.allSettled(broadcastPromises);
+            // Settled per tab (with retries); one unresponsive tab delays nobody.
+            await Promise.allSettled(tabs.map((tab) => this.broadcastToTab(tab.id)));
         } catch (error) {
             console.error('Failed to query tabs for broadcast:', error);
         }
@@ -944,7 +1967,10 @@ class SpliceTapBackground {
             try {
                 chrome.contextMenus.create({
                     id: "splicetap-add-rule",
-                    title: "Mock this request",
+                    // PER-67: it opens a blank editor prefilled with this
+                    // site's host; "Mock this request" promised a request it
+                    // never had.
+                    title: "New SpliceTap rule for this site…",
                     contexts: ["action", "page"]
                 });
             } catch (error) {
@@ -964,16 +1990,9 @@ class SpliceTapBackground {
                     prefillUrl = undefined;
                 }
 
-                try {
-                    const response = await chrome.tabs.sendMessage(tab.id, {
-                        type: 'openRuleOverlay',
-                        mode: 'new',
-                        prefillUrl
-                    });
-                    if (response && response.success) return;
-                } catch (error) {
-                    // Content script unavailable here — fall through to the tab.
-                }
+                // SWS-2: through an editor session; false when the tab has
+                // no overlay to frame it (falls through to the tab).
+                if (await this._openEditorInTab(tab.id, { mode: 'new', prefillUrl })) return;
 
                 try {
                     await chrome.storage.local.set({
@@ -1005,10 +2024,10 @@ class SpliceTapBackground {
                 // already points at the toolbar, and the popup's empty state
                 // carries the getting-started copy.
                 this.updateBadge();
-            } else if (details.reason === 'update') {
-                console.log('SpliceTap updated to version', chrome.runtime.getManifest().version);
-                // Could trigger migration here if needed
             }
+            // REL-9: an update needs nothing here — stored data is migrated
+            // on every load (loadStoredData), which also covers a worker that
+            // wakes before this event arrives.
         });
 
         // Handle tab updates - broadcast state to newly loaded pages
@@ -1033,6 +2052,8 @@ class SpliceTapBackground {
         // Clean up retry counts when tabs close
         chrome.tabs.onRemoved.addListener((tabId) => {
             this.broadcastRetryCount.delete(tabId);
+            // PER-63: a closed tab's draft can never be restored.
+            this._updateDrafts((drafts) => { delete drafts[String(tabId)]; }).catch(() => undefined);
         });
     }
 
@@ -1049,8 +2070,7 @@ class SpliceTapBackground {
                     await this.ready;
                     this.isActive = !this.isActive;
                     await this.storage.saveActiveState(this.isActive);
-                    await this.broadcastState();
-                    await this._syncNetworkRules();
+                    await this._syncThenBroadcast();
                 } else if (command === 'new-rule') {
                     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
                     if (tab && tab.id && tab.url && /^https?:/i.test(tab.url)) {
@@ -1060,14 +2080,7 @@ class SpliceTapBackground {
                         } catch (e) {
                             prefillUrl = undefined;
                         }
-                        try {
-                            const response = await chrome.tabs.sendMessage(tab.id, {
-                                type: 'openRuleOverlay', mode: 'new', prefillUrl
-                            });
-                            if (response && response.success) return;
-                        } catch (error) {
-                            // Content script unavailable — fall through to the options tab.
-                        }
+                        if (await this._openEditorInTab(tab.id, { mode: 'new', prefillUrl })) return;
                     }
                     chrome.runtime.openOptionsPage();
                 }
@@ -1091,6 +2104,466 @@ class SpliceTapBackground {
             });
         }
     }
+
+    /**
+     * F2: header, query-param and all-request rules run inside Chrome (DNR),
+     * which reports nothing back, so they never reached the log (PER-54).
+     * With the optional webRequest permission and the observeNetworkRules
+     * setting, non-blocking listeners match each request against those rules
+     * independently and log the ones Chrome applied. They only observe:
+     * nothing waits on them, and they never read storage.
+     *
+     * The listeners are attached here, in the first turn, whenever the
+     * permission is held, so the event that woke the worker is not lost; it
+     * is queued until the rules have loaded, and the listeners are detached
+     * then if the setting is off.
+     */
+    setupNetworkObserver() {
+        const permissions = chrome.permissions;
+        if (permissions && permissions.onAdded && permissions.onRemoved) {
+            const refresh = () => this.ready.then(() => this._refreshNetworkObserver());
+            permissions.onAdded.addListener(refresh);
+            permissions.onRemoved.addListener(refresh);
+        }
+        if (chrome.webRequest) {
+            for (const phase of OBSERVER_PHASES) this._setObserverListener(phase, true);
+        }
+    }
+
+    _setObserverListener(phase, on) {
+        const api = chrome.webRequest;
+        const event = api && api[OBSERVER_EVENTS[phase]];
+        if (!event) return;
+        const handler = this._observerHandlers[phase];
+        const attached = event.hasListener(handler);
+        if (on && !attached) event.addListener(handler, { urls: ['<all_urls>'] });
+        else if (!on && attached) event.removeListener(handler);
+    }
+
+    /**
+     * F2: rebuild each listener's candidate list and attach only the
+     * listeners that have candidates. Called from broadcastState (every rule,
+     * settings and on/off change) and on permission changes.
+     *
+     * A candidate is a rule as Chrome holds it: compiled by ruleToDnr, so the
+     * resource types and methods are exactly the DNR rule's, and skipped when
+     * Chrome refused it (this.dnrRejected).
+     */
+    _refreshNetworkObserver() {
+        const candidates = { beforeRequest: [], sendHeaders: [], headersReceived: [] };
+        const queryRedirects = [];
+        const on = !!chrome.webRequest && this.isActive
+            && !!this.settings && this.settings.observeNetworkRules === true;
+
+        if (on) {
+            const rejected = this.dnrRejected || new Map();
+            (this.rules || []).forEach((rule, index) => {
+                if (!this._isEffective(rule) || rejected.has(rule.id)) return; // B3-GROUPS
+                const compiled = ruleToDnr(rule, index);
+                if (!compiled) return;
+                const { condition, action } = compiled;
+                const candidate = {
+                    rule,
+                    pattern: rule.match && rule.match.url,
+                    types: new Set(condition.resourceTypes),
+                    methods: condition.requestMethods ? new Set(condition.requestMethods) : null,
+                    // B2-F7: the DNR rule's initiatorDomains (match.pageDomains).
+                    domains: condition.initiatorDomains || null,
+                    // A query-param rule's transform (queryTransform, or
+                    // B2-F9's whole-query replacement).
+                    transform: action.redirect && action.redirect.transform ? action.redirect.transform : null
+                };
+                if (rule.type === 'headers') {
+                    if (action.requestHeaders) candidates.sendHeaders.push(candidate);
+                    if (action.responseHeaders) candidates.headersReceived.push(candidate);
+                } else if (isNetworkRule(rule)) {
+                    candidates.beforeRequest.push(candidate);
+                } else {
+                    queryRedirects.push(candidate);
+                }
+            });
+            // Network rules (priority 100000 - index) outrank every
+            // query-param redirect (priority 1), wherever they sit in the list.
+            candidates.beforeRequest.push(...queryRedirects);
+        }
+
+        this._observerCandidates = candidates;
+        // While the stored state is still loading, stay attached to queue.
+        if (this._observerPending) return;
+        try {
+            for (const phase of OBSERVER_PHASES) {
+                this._setObserverListener(phase, candidates[phase].length > 0);
+            }
+        } catch (error) {
+            // The log is a view; never let it fail a rule or settings change.
+            console.error('SpliceTap: could not update the network observer:', error);
+        }
+    }
+
+    /** Replay what arrived before the rules loaded, then settle the listeners. */
+    _drainObserverPending() {
+        const pending = this._observerPending || [];
+        this._observerPending = null;
+        // `ready` must resolve whatever happens here: every handler awaits it.
+        try {
+            this._refreshNetworkObserver();
+            for (const [phase, details] of pending) this._observeRequest(phase, details);
+        } catch (error) {
+            console.error('SpliceTap: could not replay network events:', error);
+        }
+    }
+
+    _observeRequest(phase, details) {
+        if (this._observerPending) {
+            if (this._observerPending.length < OBSERVER_PENDING_MAX) this._observerPending.push([phase, details]);
+            return;
+        }
+        const candidates = this._observerCandidates[phase];
+        if (!candidates || candidates.length === 0 || !details) return;
+
+        const url = details.url;
+        const method = String(details.method || '').toLowerCase();
+        let logged = 0;
+        for (const candidate of candidates) {
+            if (!candidate.types.has(details.type)) continue;
+            if (candidate.methods && !candidate.methods.has(method)) continue;
+            if (candidate.domains && !initiatorInDomains(details.initiator, candidate.domains)) continue;
+            if (!observedUrlMatches(url, candidate.pattern)) continue;
+            // Chrome skips a query transform that would not change the URL —
+            // including on the request it just redirected.
+            if (candidate.transform && !queryTransformChanges(url, candidate.transform)) continue;
+
+            if (this._markObserved(details.requestId, candidate.rule.id) && this._logObserved(candidate.rule, phase, details)) {
+                logged++;
+            }
+            // Only one block or redirect applies to a request: the highest
+            // priority, i.e. the first network rule, else a query-param
+            // redirect. Every matching headers rule applies.
+            if (phase === 'beforeRequest') break;
+        }
+        if (logged > 0) this._persistVolatile().catch(() => undefined);
+    }
+
+    /** True the first time this rule is seen for this request. */
+    _markObserved(requestId, ruleId) {
+        const key = String(requestId);
+        let ruleIds = this._observerSeen.get(key);
+        if (!ruleIds) {
+            ruleIds = new Set();
+            this._observerSeen.set(key, ruleIds);
+            if (this._observerSeen.size > OBSERVER_SEEN_MAX) {
+                this._observerSeen.delete(this._observerSeen.keys().next().value);
+            }
+        }
+        if (ruleIds.has(ruleId)) return false;
+        ruleIds.add(ruleId);
+        return true;
+    }
+
+    /** One hit, through the same path (and checks) as the interceptor's. */
+    _logObserved(rule, phase, details) {
+        const entry = {
+            ts: Date.now(),
+            kind: 'rule',
+            ruleId: rule.id,
+            ruleName: rule.name,
+            ruleType: rule.type,
+            method: String(details.method || 'GET').toUpperCase(),
+            url: redactUrl(details.url),
+            note: OBSERVED_NOTE
+        };
+        if (phase === 'headersReceived' && Number.isInteger(details.statusCode)) {
+            entry.finalStatus = details.statusCode;
+        }
+        const sender = (typeof details.tabId === 'number' && details.tabId >= 0) ? { tab: { id: details.tabId } } : null;
+        return this._recordLogEntry(entry, sender);
+    }
+}
+
+/**
+ * F2: does a URL Chrome reports match a rule's pattern, as the DNR condition
+ * does? matchUrl compares the absolute URL; a wildcard pattern starting with
+ * '/' is matched from the path (and '//' from after the scheme), as the DNR
+ * condition anchors it (PER-21) and the interceptor matches a relative URL.
+ */
+function observedUrlMatches(url, pattern) {
+    return networkUrlForm(url, pattern) !== null;
+}
+
+/**
+ * The form of `url` a network rule's pattern matches, as the DNR condition
+ * judges it — the URL itself, or for a wildcard pattern starting with '/' its
+ * path ('//': from after the scheme) — or null when it does not match.
+ */
+function networkUrlForm(url, pattern) {
+    if (typeof url !== 'string' || !pattern) return null;
+    if (url.length > OBSERVER_REGEX_URL_MAX && RuleSchema.isRegexPattern(pattern)) return null;
+    if (matchUrl(url, pattern)) return url;
+    if (pattern[0] !== '/' || RuleSchema.isRegexPattern(pattern) || pattern.indexOf('*') === -1) return null;
+    const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(url);
+    if (!scheme) return null;
+    const afterScheme = url.slice(scheme[0].length);
+    const form = pattern.startsWith('//') ? afterScheme : afterScheme.replace(/^\/\/[^/?#]*/, '');
+    return matchUrl(form, pattern) ? form : null;
+}
+
+// ---- B2-F10: explainMatch -----------------------------------------------------
+
+// BUG-7: Chrome's order among declarativeNetRequest actions at EQUAL priority.
+// Only block, redirect and modifyHeaders are generated (dnr.js), but the whole
+// documented order is kept so a new action type slots in correctly.
+const DNR_ACTION_RANK = {
+    allow: 0, allowAllRequests: 1, block: 2, upgradeScheme: 3, redirect: 4, modifyHeaders: 5
+};
+
+/**
+ * BUG-7: the priority and action type Chrome would hold for `rule` at list
+ * position `index`, built by the same ruleToDnr the sync uses (a not-yet-saved
+ * rule has no dnrRuleId, so a stand-in id is given just to compile it). null
+ * when the rule compiles to nothing.
+ */
+function dnrStanding(rule, index) {
+    let compiled = null;
+    try {
+        compiled = ruleToDnr({ ...rule, dnrRuleId: rule.dnrRuleId || 1 }, index);
+    } catch (error) {
+        compiled = null;
+    }
+    if (!compiled || !compiled.action) return null;
+    const rank = DNR_ACTION_RANK[compiled.action.type];
+    return { priority: compiled.priority, rank: rank === undefined ? Number.MAX_SAFE_INTEGER : rank };
+}
+
+/**
+ * BUG-7: would Chrome pick `a` (at list index `ai`) over `b` (at `bi`) for a
+ * request both match? Higher priority wins; at equal priority the action type
+ * (DNR_ACTION_RANK); at equal action type Chrome does not say, so the earlier
+ * list position is taken. A rule that compiles to nothing is judged by list
+ * order alone.
+ */
+function dnrBeats(a, ai, b, bi) {
+    const x = dnrStanding(a, ai);
+    const y = dnrStanding(b, bi);
+    if (!x || !y) return ai < bi;
+    if (x.priority !== y.priority) return x.priority > y.priority;
+    if (x.rank !== y.rank) return x.rank < y.rank;
+    return ai < bi;
+}
+
+const PAGE_FAMILY_TYPES = new Set(['mock', 'block', 'delay', 'redirect']);
+
+/**
+ * B2-F10: which rules can shadow which. 'page': the interceptor's
+ * first-match (mock/block/delay/redirect); 'requestBody': its own pass;
+ * 'network': what Chrome applies (headers, queryparams, all-request
+ * redirect/block). null for a type SpliceTap does not know.
+ */
+function ruleFamily(rule) {
+    const type = (rule && rule.type) || 'mock';
+    if (type === 'requestBody') return 'requestBody';
+    if (type === 'headers' || type === 'queryparams' || isNetworkRule(rule)) return 'network';
+    return PAGE_FAMILY_TYPES.has(type) ? 'page' : null;
+}
+
+/**
+ * The family a rule competes in for a request of this resource type. An
+ * all-request redirect/block is a network rule, except for a fetch/XHR call
+ * the interceptor runs it for: there it is in the page's first-match, where
+ * an earlier mock wins over it and it wins over a later one.
+ */
+function familyFor(rule, resourceType) {
+    const family = ruleFamily(rule);
+    if (family === 'network' && resourceType === 'fetch-xhr' && isNetworkRule(rule) && !networkOnly(rule)) return 'page';
+    return family;
+}
+
+/**
+ * The form of the tried URL a rule's pattern is judged on: the interceptor
+ * tries the absolute URL and the URL as the page wrote it (PER-8); Chrome
+ * judges the absolute URL, a '/'-wildcard from the path (PER-21). The
+ * absolute URL when no form matches, so the url check says so.
+ */
+function urlFormFor(rule, forms, family) {
+    const pattern = rule.match && rule.match.url;
+    if (family === 'network') return networkUrlForm(forms.absolute, pattern) || forms.absolute;
+    if (matchUrl(forms.absolute, pattern)) return forms.absolute;
+    if (forms.raw && forms.raw !== forms.absolute && matchUrl(forms.raw, pattern)) return forms.raw;
+    return forms.absolute;
+}
+
+/**
+ * One rule against one request: { matches, checks }. Uses the matcher's
+ * explainRuleMatch (B2-F10, src/matcher.js) when it exists; until then, a
+ * url and method check built here.
+ */
+function explainRule(rule, req, forms) {
+    const family = familyFor(rule, req.resourceType);
+    const full = { ...req, url: urlFormFor(rule, forms, family) };
+    // RB-1: Chrome matches a network rule against the absolute URL only, so
+    // the page's relative spelling must not be tried on its behalf.
+    if (family === 'network') full.absoluteOnly = true;
+    const matcher = globalThis.SpliceTapMatcher;
+    if (matcher && typeof matcher.explainRuleMatch === 'function') {
+        return matcher.explainRuleMatch(rule, full);
+    }
+    const match = rule.match || {};
+    const urlOk = matchUrl(full.url, match.url);
+    const ruleMethod = String(match.method || '*').toUpperCase();
+    const methodOk = ruleMethod === '*' || ruleMethod === String(full.method || '').toUpperCase();
+    const checks = [
+        {
+            condition: 'url',
+            ok: urlOk,
+            detail: urlOk ? `The URL matches "${match.url}".` : `The URL does not match "${match.url}".`
+        },
+        {
+            condition: 'method',
+            ok: methodOk,
+            detail: ruleMethod === '*'
+                ? 'Any method matches.'
+                : (methodOk ? `The method is ${ruleMethod}.` : `The rule needs ${ruleMethod}, not ${full.method}.`)
+        }
+    ];
+    return { matches: urlOk && methodOk, checks };
+}
+
+/**
+ * B2-F10: an example request URL for a wildcard or substring pattern, as
+ * { absolute, raw } (raw: the URL as a page would write it). Each * becomes
+ * x, with https://example.test in front when there is no scheme. A pattern
+ * starting with '/' is a call the page makes to its own origin ('/api/x'),
+ * and one starting with '//' a scheme-relative call (https:). '*://host/*'
+ * is tried as https://host/x, whose scheme the rule matches. null for a
+ * regex pattern, which has no example.
+ */
+function synthesizeUrl(pattern, family) {
+    if (typeof pattern !== 'string' || !pattern.trim() || RuleSchema.isRegexPattern(pattern)) return null;
+    const trimmed = pattern.trim();
+    const filled = trimmed.replace(/\*/g, 'x');
+    const parse = (u) => {
+        try {
+            return new URL(u).href;
+        } catch (error) {
+            return null;
+        }
+    };
+
+    if (filled.startsWith('/')) {
+        const absolute = parse(filled.startsWith('//') ? 'https:' + filled : EXPLAIN_HOST + filled);
+        return absolute ? { absolute, raw: filled } : null;
+    }
+
+    const candidates = [];
+    if (trimmed.startsWith('*://')) candidates.push('https://' + filled.slice(4));
+    candidates.push(/^[a-z][a-z0-9+.-]*:/i.test(filled) ? filled : EXPLAIN_HOST + filled);
+    let first = null;
+    for (const candidate of candidates) {
+        const absolute = parse(candidate);
+        if (!absolute) continue;
+        const forms = { absolute, raw: candidate };
+        if (!first) first = forms;
+        const hit = family === 'network'
+            ? networkUrlForm(absolute, trimmed) !== null
+            : matchUrl(absolute, trimmed) || matchUrl(candidate, trimmed);
+        if (hit) return forms;
+    }
+    return first;
+}
+
+/** B2-F10: the rule's own header conditions, as a request that meets them. */
+function synthesizedHeaders(match) {
+    const headers = {};
+    if (match.headers && typeof match.headers === 'object' && !Array.isArray(match.headers)) {
+        for (const [name, value] of Object.entries(match.headers)) {
+            if (typeof value === 'string') headers[name] = value;
+        }
+    }
+    return headers;
+}
+
+/**
+ * B2-F10: a JSON body meeting the rule's GraphQL operation and payload
+ * filter (a dot path holding the value), or undefined when it has neither.
+ */
+function synthesizedBody(match) {
+    const body = {};
+    let any = false;
+    if (match.graphql && typeof match.graphql.operationName === 'string' && match.graphql.operationName) {
+        body.operationName = match.graphql.operationName;
+        any = true;
+    }
+    const payload = match.payload;
+    if (payload && typeof payload.path === 'string' && payload.path && typeof payload.value === 'string') {
+        const keys = payload.path.split('.');
+        let at = body;
+        for (let i = 0; i < keys.length - 1; i++) {
+            const key = keys[i];
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') return any ? JSON.stringify(body) : undefined;
+            if (!at[key] || typeof at[key] !== 'object') at[key] = {};
+            at = at[key];
+        }
+        const last = keys[keys.length - 1];
+        if (last !== '__proto__' && last !== 'constructor' && last !== 'prototype') {
+            at[last] = payload.value;
+            any = true;
+        }
+    }
+    return any ? JSON.stringify(body) : undefined;
+}
+
+/**
+ * B2-F7: an appliesTo:'all' rule whose resource types leave out 'fetch-xhr'
+ * is Chrome's alone — the interceptor has nothing to do with it, so it is not
+ * sent to tabs (PER-34).
+ */
+function networkOnly(rule) {
+    const types = rule.match && rule.match.resourceTypes;
+    return isNetworkRule(rule) && Array.isArray(types) && !types.includes('fetch-xhr');
+}
+
+/**
+ * B2-F7: is the request's initiator (an origin, as webRequest reports it) on
+ * one of these domains or a subdomain, as DNR's initiatorDomains judges it?
+ * No initiator (a navigation from the address bar) or an opaque one never is.
+ */
+function initiatorInDomains(initiator, domains) {
+    const host = hostOf(initiator);
+    if (!host) return false;
+    return domains.some((domain) => host === domain || host.endsWith('.' + domain));
+}
+
+/** Lowercase hostname of a URL or origin, or '' when it has none. */
+function hostOf(url) {
+    if (typeof url !== 'string' || !url || url === 'null') return '';
+    try {
+        return new URL(url).hostname.toLowerCase();
+    } catch (error) {
+        return '';
+    }
+}
+
+/** F2: would Chrome's queryTransform (B2-F9: or query replacement) change this URL? */
+function queryTransformChanges(url, transform) {
+    if (typeof transform.query === 'string') {
+        // B2-F9: removeAll. The query as the URL spells it, '?' included.
+        const noFragment = String(url).split('#')[0];
+        const at = noFragment.indexOf('?');
+        return (at === -1 ? '' : noFragment.slice(at)) !== transform.query;
+    }
+    const queryTransform = transform.queryTransform || {};
+    let params;
+    try {
+        params = new URL(url).searchParams;
+    } catch (error) {
+        return true;
+    }
+    for (const key of queryTransform.removeParams || []) {
+        if (params.has(key)) return true;
+    }
+    for (const param of queryTransform.addOrReplaceParams || []) {
+        if (params.get(param.key) !== param.value) return true;
+    }
+    return false;
 }
 
 // Initialize

@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "data": [
+    {
+      "id": "d1",
+      "matchUrl": "*",
+      "on": true,
+      "rules": [
+        { "type": "normalOverride", "match": "https://cdn.example.com/lib/v1/*", "replace": "http://localhost:8080/lib/*", "on": true },
+        { "type": "normalOverride", "match": "https://api.example.com/*/users/**", "replace": "https://staging.example.com/v2/users/**?from=*", "on": true },
+        { "type": "normalOverride", "match": "https://old.example.com/page.html", "replace": "https://new.example.com/page.html", "on": false },
+        { "type": "fileOverride", "match": "https://cdn.example.com/app.js", "file": "console.log('overridden');\n", "fileId": "f1", "on": true },
+        { "type": "fileOverride", "match": "https://api.example.com/config*", "file": "{\n  \"flag\": true,\n  \"items\": [1, 2, 3]\n}\n", "fileId": "f2", "on": true },
+        { "type": "fileOverride", "match": "https://example.com/theme/*", "file": "/* mime: text/css */\nbody { color: red; }\n", "fileId": "f3", "on": true },
+        { "type": "fileInject", "fileName": "inject.js", "file": "alert(1)", "fileId": "f4", "fileType": "js", "injectLocation": "head", "on": true },
+        { "type": "headerRule", "match": "https://api.example.com/*", "requestRules": "set X-Debug: 1;set Authorization: Bearer%20abc%20def;remove Accept-Language", "responseRules": "set Access-Control-Allow-Origin: *;remove X-Frame-Options", "on": true }
+      ]
+    },
+    {
+      "id": "d2",
+      "matchUrl": "https://app.example.com/*",
+      "on": true,
+      "rules": [
+        { "type": "headerRule", "match": "https://api.example.com/v1/me", "requestRules": "", "responseRules": "set Cache-Control: no-store", "on": true }
+      ]
+    },
+    {
+      "id": "d3",
+      "matchUrl": "*",
+      "on": false,
+      "rules": [
+        { "type": "normalOverride", "match": "https://off.example.com/*", "replace": "https://on.example.com/*", "on": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en" class="embed">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SpliceTap — Rule editor</title>
+    <link rel="stylesheet" href="embed.css">
+</head>
+
+<!-- SWS-2: the in-page rule editor. content/overlay.js frames this page over
+     the tab (the only web-accessible resource), so the editor runs on the
+     extension's origin: the page cannot read its fields (window.find, the
+     DOM), hear its keystrokes, or script it, and what it saves goes to the
+     background as an extension page's request, not a content script's. It
+     opens only with a one-shot editor session (the #token) the background
+     issued for this tab; framed any other way it shows nothing. -->
+<body>
+    <script src="../src/common.js"></script>
+    <script src="../src/matcher.js"></script>
+    <script src="../src/templates.js"></script>
+    <script src="../src/rule-schema.js"></script>
+    <script src="../src/rule-editor.js"></script>
+    <script src="embed.js"></script>
+</body>
+
+</html>

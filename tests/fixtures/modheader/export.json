@@ -1,0 +1,66 @@
+[
+  {
+    "version": 2,
+    "title": "Staging Auth",
+    "shortTitle": "S",
+    "headers": [
+      { "enabled": true, "name": "Authorization", "value": "Bearer staging-token-0000", "comment": "staging token" },
+      { "enabled": false, "name": "X-Debug", "value": "1" },
+      { "enabled": true, "name": "X-Strip-Me", "value": "" },
+      { "enabled": true, "name": "", "value": "" }
+    ],
+    "respHeaders": [
+      { "enabled": true, "name": "Access-Control-Allow-Origin", "value": "*" },
+      { "enabled": true, "name": "Vary", "value": "Origin", "appendMode": "comma" }
+    ],
+    "urlFilters": [
+      { "enabled": true, "urlRegex": ".*://.*\\.example\\.com/.*", "comment": "" },
+      { "enabled": true, "urlRegex": "^https://api\\.partner\\.test/v[0-9]+/" },
+      { "enabled": false, "urlRegex": "never-applies" }
+    ],
+    "resourceFilters": [
+      { "enabled": true, "resourceType": ["xmlhttprequest", "main_frame"] }
+    ]
+  },
+  {
+    "title": "Legacy Profile",
+    "shortTitle": "3",
+    "appendMode": "comma",
+    "sendEmptyHeader": true,
+    "headers": [
+      { "enabled": true, "name": "X-Legacy", "value": "old" },
+      { "enabled": true, "name": "X-Blank", "value": "" }
+    ],
+    "respHeaders": [
+      { "enabled": true, "name": "X-Legacy-Resp", "value": "old" }
+    ],
+    "urlReplacements": [],
+    "filters": [
+      { "type": "urls", "enabled": true, "urlRegex": ".*://legacy\\.example\\.com/.*", "resourceType": [] },
+      { "type": "excludeUrls", "enabled": true, "urlRegex": ".*/health.*", "resourceType": [] },
+      { "type": "types", "enabled": true, "urlRegex": "ignored", "resourceType": ["script"] }
+    ]
+  },
+  {
+    "version": 2,
+    "title": "Cookies, CSP and rewrites",
+    "shortTitle": "C",
+    "headers": [
+      { "enabled": true, "name": "Cookie", "value": "a=1" },
+      { "enabled": true, "name": "X-Only-Me", "value": "yes" }
+    ],
+    "respHeaders": [],
+    "cookieHeaders": [
+      { "enabled": true, "name": "session", "value": "example-session-id-1234" }
+    ],
+    "setCookieHeaders": [
+      { "enabled": true, "name": "tracking", "value": "off" }
+    ],
+    "cspHeaders": [
+      { "enabled": true, "name": "script-src", "value": "'self'" }
+    ],
+    "urlReplacements": [
+      { "enabled": true, "name": "https://prod.example.com", "value": "https://staging.example.com" }
+    ]
+  }
+]

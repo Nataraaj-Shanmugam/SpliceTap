@@ -49,17 +49,21 @@
       </div>
     </header>
 
+    <!-- PER-58: what has been intercepted on the active tab (not the global
+         counter in the footer). Filled by popup.js from getInterceptionLog. -->
+    <p class="tab-status" id="tabStatus" hidden></p>
+
     <!-- Tab strip: Rules / Data / Settings. All three moved here from the
          options page so everyday work never requires opening a new tab. -->
     <div class="tabs" role="tablist" aria-label="SpliceTap sections">
-      <button type="button" class="tab" id="tabRules" role="tab" aria-selected="true" aria-controls="paneRules">
+      <button type="button" class="tab" id="tabRules" role="tab" aria-selected="true" aria-controls="paneRules" tabindex="0">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
           <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
         </svg>
         Rules
         <span class="tab-count" id="tabRuleCount" aria-hidden="true">0</span>
       </button>
-      <button type="button" class="tab" id="tabData" role="tab" aria-selected="false" aria-controls="paneData">
+      <button type="button" class="tab" id="tabData" role="tab" aria-selected="false" aria-controls="paneData" tabindex="-1">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <ellipse cx="12" cy="5.5" rx="8" ry="3" />
           <path d="M4 5.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
@@ -67,7 +71,7 @@
         </svg>
         Data
       </button>
-      <button type="button" class="tab" id="tabSettings" role="tab" aria-selected="false" aria-controls="paneSettings">
+      <button type="button" class="tab" id="tabSettings" role="tab" aria-selected="false" aria-controls="paneSettings" tabindex="-1">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
@@ -88,6 +92,45 @@
           <input type="text" id="searchInput" placeholder="Search rules" />
         </div>
       </div>
+
+      <!-- B3-GROUPS: one chip per group (on/off switch, rule count, rename,
+           delete), a "New group" button and a filter. Built by popup.js. -->
+      <section class="group-bar" id="groupBar" aria-labelledby="groupBarTitle">
+        <div class="group-bar-head">
+          <h2 class="group-bar-title" id="groupBarTitle">Groups</h2>
+          <label class="group-filter" id="groupFilterWrap" hidden>
+            <span class="group-filter-label">Show</span>
+            <select id="groupFilter"></select>
+          </label>
+          <button type="button" class="mini-btn" id="newGroupBtn" aria-expanded="false" aria-controls="groupForm">New group</button>
+        </div>
+        <p class="group-help" id="groupHelp" hidden>Groups switch rules on and off together. They never change precedence: the first matching rule in the full list below still wins.</p>
+        <ul class="group-chips" id="groupChips" aria-label="Groups"></ul>
+
+        <form class="sub-panel group-form" id="groupForm" aria-labelledby="groupFormTitle" novalidate hidden>
+          <p class="group-form-title" id="groupFormTitle">New group</p>
+          <label class="group-form-label" for="groupNameInput">Group name</label>
+          <input type="text" id="groupNameInput" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="groupNameError">
+          <p class="sub-warn is-danger" id="groupNameError" hidden></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="groupFormCancel">Cancel</button>
+            <button type="submit" class="mini-btn is-primary" id="groupFormSave">Create group</button>
+          </div>
+        </form>
+
+        <div class="sub-panel group-delete" id="groupDeletePanel" role="group" aria-labelledby="groupDeleteTitle" hidden>
+          <p class="sub-warn" id="groupDeleteTitle"></p>
+          <label class="check-row">
+            <input type="checkbox" id="groupDeleteRules">
+            <span id="groupDeleteRulesLabel">Also delete its rules</span>
+          </label>
+          <p class="sub-warn is-danger" id="groupDeleteWarn" hidden></p>
+          <div class="sub-actions">
+            <button type="button" class="mini-btn" id="groupDeleteCancel">Cancel</button>
+            <button type="button" class="mini-btn is-danger" id="groupDeleteConfirm">Delete group</button>
+          </div>
+        </div>
+      </section>
 
       <!-- Rules List -->
       <!-- A11Y-12: role="list" used to sit on <main>, which overrides an
@@ -157,7 +200,7 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Export rules</div>
-            <p class="set-desc"><span id="exportCount">0</span> rules &middot; downloads a JSON file</p>
+            <p class="set-desc"><span id="exportCount">0</span> rules<span id="exportGroups"></span> &middot; downloads a JSON file</p>
           </div>
           <button type="button" class="mini-btn" id="exportRulesBtn">Export</button>
         </div>
@@ -168,22 +211,30 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Import rules</div>
-            <p class="set-desc">Paste previously exported JSON</p>
+            <p class="set-desc">Paste SpliceTap JSON, or an export from Requestly, ModHeader, Resource Override or Charles</p>
           </div>
           <button type="button" class="mini-btn" id="importToggleBtn" aria-expanded="false" aria-controls="importPanel">Import</button>
         </div>
 
         <div class="sub-panel" id="importPanel" hidden>
-          <textarea id="importJson" rows="4" spellcheck="false" aria-label="Rules JSON to import" placeholder='{ "rules": [ ... ] }'></textarea>
+          <textarea id="importJson" rows="4" spellcheck="false" aria-label="Rules to import (JSON, or Charles XML)" placeholder='{ "rules": [ ... ] }'></textarea>
+          <!-- B2-F6 / B3-IMPORTERS: shown when the pasted text is an export from another tool. -->
+          <p class="sub-warn import-offer" id="importOffer" hidden></p>
           <label class="check-row">
             <input type="checkbox" id="importMerge" checked>
             <span>Keep existing rules</span>
           </label>
+          <p class="sub-warn is-danger" id="importReplaceWarn" hidden></p>
           <div class="sub-actions">
             <button type="button" class="mini-btn" id="importCancelBtn">Cancel</button>
             <button type="button" class="mini-btn is-primary" id="importConfirmBtn">Import</button>
+            <button type="button" class="mini-btn is-primary" id="importConvertBtn" hidden>Convert Requestly rules</button>
           </div>
         </div>
+
+        <!-- PER-62: what the last import skipped, and why. A 3-second toast
+             named nothing; this stays until dismissed or the next import. -->
+        <div class="import-report" id="importReport" hidden></div>
       </section>
 
       <section class="set-group" aria-labelledby="setStorage">
@@ -268,6 +319,49 @@
         </div>
       </section>
 
+      <!-- F2: header, query-param and "all requests" rules are applied by
+           Chrome itself, so SpliceTap can only see them through the optional
+           webRequest permission. The switch asks for it (in the click, as
+           Chrome requires) and gives it back when switched off. -->
+      <section class="set-group" aria-labelledby="setLog">
+        <h2 class="set-label" id="setLog">Request log</h2>
+        <div class="set-row">
+          <label class="set-info" for="observeNetworkRules">
+            <span class="set-title">Show header, query-param and all-request rules in the log</span>
+            <span class="set-desc">Needs Chrome's optional "webRequest" permission, which SpliceTap asks for when you switch this on. It only reads requests; it never changes them.</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="observeNetworkRules" aria-describedby="observeNote">
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <p class="set-note" id="observeNote" hidden></p>
+      </section>
+
+      <!-- F4: code responses run the rule author's JavaScript inside the page
+           under test, so they are off until this is switched on. -->
+      <section class="set-group" aria-labelledby="setCode">
+        <h2 class="set-label" id="setCode">Code responses</h2>
+        <div class="set-row">
+          <label class="set-info" for="allowCodeResponses">
+            <span class="set-title">Allow code responses (runs your JavaScript inside the pages you test)</span>
+            <span class="set-desc">Off by default. While it is off, a mock rule set to Code lets the request through to the network.</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="allowCodeResponses" aria-describedby="codeWarn">
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <p class="set-note is-warn" id="codeWarn" hidden>Code rules now run JavaScript in the pages they match.</p>
+        <!-- SWS-4: code responses run through Chrome's User Scripts API, which
+             Chrome opens only once the user allows it for SpliceTap. -->
+        <p class="set-note is-warn" id="codeUserScripts" role="status" hidden>
+          Chrome holds code responses back until you turn on <strong>Allow User Scripts</strong> for SpliceTap
+          (on Chrome before 138: <strong>Developer mode</strong>).
+          <button type="button" class="set-note-action" id="openExtensionDetails">Open SpliceTap&rsquo;s details</button>
+        </p>
+      </section>
+
       <section class="set-group" aria-labelledby="setDebug">
         <h2 class="set-label" id="setDebug">Troubleshooting</h2>
         <div class="set-row">
@@ -279,6 +373,35 @@
             <input type="checkbox" id="debugMode">
             <span class="switch-track" aria-hidden="true"></span>
           </label>
+        </div>
+      </section>
+
+      <!-- REL-8: SpliceTap has no telemetry, so a report from the person who
+           hit the problem is the only failure signal. The version is shown,
+           the diagnostics are copied only on request and carry no URLs, rule
+           names, bodies, headers or captures, and the issue link is a
+           template with nothing of the user's in it. -->
+      <section class="set-group" aria-labelledby="setAbout">
+        <h2 class="set-label" id="setAbout">About and support</h2>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title">Version</span>
+            <span class="set-desc" id="aboutVersion">…</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="diagTitle">Copy diagnostics</span>
+            <span class="set-desc" id="diagDesc">Copies the version, Chrome version, rule counts by type and which settings are on. No URLs, rule names, bodies, headers or captures.</span>
+          </div>
+          <button type="button" class="mini-btn" id="copyDiagBtn" aria-labelledby="diagTitle" aria-describedby="diagDesc">Copy</button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <span class="set-title" id="bugTitle">Report a bug</span>
+            <span class="set-desc" id="bugDesc">Opens a new GitHub issue with a template. Nothing from your rules is added; paste the diagnostics only if you choose to.</span>
+          </div>
+          <a class="mini-btn" id="reportBugLink" href="https://github.com/Nataraaj-Shanmugam/SpliceTap/issues/new" target="_blank" rel="noopener noreferrer" aria-labelledby="bugTitle" aria-describedby="bugDesc">Report</a>
         </div>
       </section>
 
@@ -329,6 +452,19 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="../src/common.js"></script>
+  <!-- B2-F6: the Requestly converter (another file; popup.js reads
+       window.SpliceTapImporters.requestly when it is time to import). It
+       validates what it produces with the schema, so the matcher and the
+       schema load first, in this order. -->
+  <script src="../src/matcher.js"></script>
+  <script src="../src/rule-schema.js"></script>
+  <script src="../src/importers/requestly.js"></script>
+  <!-- B3-IMPORTERS: written by another group; popup.js offers whichever of
+       these loaded (SpliceTapImporters.*) when the pasted text matches. -->
+  <script src="../src/importers/modheader.js"></script>
+  <script src="../src/importers/resource-override.js"></script>
+  <script src="../src/importers/charles.js"></script>
+  <script src="popup-helpers.js"></script>
   <script src="popup.js"></script>
   <script src="popup-host.js"></script>
 </body>

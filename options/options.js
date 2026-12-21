@@ -60,9 +60,12 @@ const editor = window.SpliceTapRuleEditor.create({
     // so the shadow root can be open (which also lets accessibility tooling
     // audit the editor here).
     shadowMode: 'open',
+    // PER-63: drafts of an unsaved rule are kept under this key (an extension
+    // page has no tab of its own to the background's way of thinking).
+    draftKey: 'options',
     onClose({ saved, rule }) {
         if (saved) {
-            setStatus(`Saved "${rule && rule.name}". You can close this tab, or create another rule.`, 'success');
+            setStatus(`Saved "${rule && rule.name}"${rule && rule.enabled === false ? ' (switched off: it does nothing until you enable it)' : ''}. You can close this tab, or create another rule.`, 'success');
         } else {
             setStatus('Closed without saving.');
         }
@@ -112,7 +115,7 @@ async function init() {
     } else if (editRuleId) {
         const rule = state && Array.isArray(state.rules) && state.rules.find((r) => r.id === editRuleId);
         if (rule) {
-            editor.open({ rule });
+            editor.open({ rule, enableOnSave: params.get('fromCapture') === '1' });
         } else {
             setStatus('That rule no longer exists — it may have been deleted. You can create a new one instead.', 'error');
         }

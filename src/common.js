@@ -58,12 +58,26 @@
     const LIMITS = {
         NAME_MAX: 100,
         URL_MAX: 500,
-        STATUS_MIN: 100,
+        STATUS_MIN: 200, // PER-52: 1xx are interim responses, never a final one
         STATUS_MAX: 599,
         DELAY_MIN: 0,        // response delay on a mock rule
         DELAY_MAX: 30000,
         DELAY_MS_MIN: 1,     // the delay rule type's own wait
-        DELAY_MS_MAX: 30000
+        DELAY_MS_MAX: 30000,
+        CODE_MAX: 20000,     // F4: characters of a mock rule's code response
+        // B2-F7: targeting filters on a rule's `match`.
+        PAGE_DOMAINS_MAX: 20,    // hostnames in match.pageDomains
+        PAYLOAD_PATH_MAX: 200,   // characters of match.payload.path
+        PAYLOAD_VALUE_MAX: 1000, // characters of match.payload.value
+        // B2-PER-66: match.callFilter.n
+        CALL_FILTER_N_MIN: 1,
+        CALL_FILTER_N_MAX: 1000,
+        // B3-GROUPS: rule groups.
+        GROUP_NAME_MAX: 60,      // characters of a group's name
+        GROUP_ID_MAX: 64,        // characters of a group id / a rule's groupId
+        // B3-PER-65: edit history, kept in chrome.storage.local.
+        HISTORY_PER_RULE: 5,         // versions kept per rule, newest first
+        HISTORY_BYTES_MAX: 512000    // about 500 KB across all rules; oldest trimmed first
     };
 
     const api = { escapeHtml, generateId, LIMITS };

@@ -9,7 +9,7 @@
          Selector contract with panel.js is unchanged: #totalRequests,
          #mockedRequests, #activeRules, #successRate, #errorContainer,
          #logAnnouncer, #requestsList, #requestTable, #requestItems,
-         #emptyState, #pauseBtn, #clearRequestsBtn, #filterText, #filterType,
+         #emptyState, #pauseBtn, #exportHarBtn, #clearRequestsBtn, #filterText, #filterType,
          .request-item(.request-item-header), .col-header, .request-method +
          .method-*, .request-url/.url-toggle, .rule-info/.rule-name,
          .rule-type-badge[data-type], .request-status + .status-*, .timestamp,
@@ -219,7 +219,10 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 12px;
+            /* F5: three actions no longer fit beside the heading in a narrow
+               DevTools dock, so the row wraps instead of squeezing a label. */
+            flex-wrap: wrap;
+            gap: 8px 12px;
         }
 
         .section-header h2 {
@@ -234,8 +237,9 @@
             gap: 6px;
         }
 
-        /* ── Pause / Clear ────────────────────────────────────────────── */
+        /* ── Pause / Export / Clear ───────────────────────────────────── */
         .pause-btn,
+        .export-btn,
         .clear-btn {
             display: inline-flex;
             align-items: center;
@@ -246,6 +250,7 @@
             font-family: var(--font-main);
             font-size: 11px;
             font-weight: 600;
+            white-space: nowrap;
             cursor: pointer;
             transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
         }
@@ -287,6 +292,25 @@
         .pause-btn[aria-pressed="false"]::before {
             background: var(--signal);
             box-shadow: 0 0 0 3px rgba(11, 188, 212, 0.18);
+        }
+
+        /* PER-80: the label stays "Pause" and aria-pressed carries the state
+           (the old "Resume" + pressed read as "Resume, pressed"); paused is
+           shown as a filled, pressed-in button instead of different words. */
+        .pause-btn[aria-pressed="true"] {
+            background: rgba(148, 163, 184, 0.28);
+            border-color: var(--text-muted);
+        }
+
+        /* F5: a plain action — neutral like Pause, but without its live dot. */
+        .export-btn {
+            background: rgba(148, 163, 184, 0.10);
+            color: var(--text-main);
+            border: 1px solid var(--border);
+        }
+
+        .export-btn:hover {
+            background: rgba(148, 163, 184, 0.18);
         }
 
         .clear-btn {
@@ -345,7 +369,13 @@
         }
 
         /* ── Log list ─────────────────────────────────────────────────── */
+        /* The narrow layout switches on the list's own width, not the
+           window's: a classic scrollbar (Windows, Linux) takes ~25 px out of
+           the list, and with a window breakpoint the URL column shrank to
+           ~80 px just above it. 526 px is the list's width in a 560 px panel
+           with overlay scrollbars, so that case is unchanged. */
         .requests-list {
+            container-type: inline-size;
             max-height: 460px;
             overflow-y: auto;
             scrollbar-width: thin;
@@ -362,12 +392,18 @@
         }
 
         /* Dense hairline rows, mirroring the popup's rule list. */
+        /* A grid of fixed columns (it was a flex line with fixed-width cells,
+           which is the same thing until a cell is wider than its pill: a long
+           outcome pushed the rule column out of line with the rows around it).
+           method | url | rule | status | time | dismiss */
         .request-item {
             padding: 8px 14px;
             border-bottom: 1px solid var(--hairline);
-            display: flex;
+            display: grid;
+            grid-template-columns: 60px minmax(0, 1fr) 140px 64px 56px 24px;
             align-items: center;
-            gap: 10px;
+            column-gap: 10px;
+            row-gap: 4px;
             transition: background-color 0.15s var(--ease);
         }
 
@@ -467,6 +503,166 @@
         .status-success { background: rgba(34, 197, 94, 0.14); color: #6ee7a0; }
         .status-error { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
         .status-pending { background: rgba(148, 163, 184, 0.14); color: #a8b6c9; }
+        /* PER-56: a redirect that worked is not an error. Same quiet hue as
+           "pending", but its own class so the two can drift apart. */
+        .status-neutral { background: rgba(148, 163, 184, 0.14); color: #a8b6c9; }
+
+        /* PER-54 / PER-56: the longer outcomes ("→ 200 via https://dest/",
+           "200 after 1500 ms", "failed (chaos)") do not fit the status column.
+           They wrap, keep their case (a URL is not upper-case), sit left-aligned
+           and take a second line under the URL and rule columns, so every
+           column on the first line stays in line with the rows around it. */
+        .request-status.status-detail {
+            justify-self: start;
+            max-width: 100%;
+            text-align: left;
+            text-transform: none;
+            letter-spacing: 0.02em;
+            line-height: 1.4;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        /* PER-57: a row with actions under its URL is taller than its other
+           cells, so they line up with the URL's first line instead of floating
+           to the middle of the taller cell. */
+        @container not (max-width: 526px) {
+            .request-item:has(.row-tools:not([hidden])) {
+                align-items: start;
+            }
+        }
+
+        @container not (max-width: 526px) {
+            .request-item-detail .request-method { grid-column: 1; grid-row: 1; }
+            .request-item-detail .request-url { grid-column: 2; grid-row: 1; }
+            .request-item-detail .rule-info { grid-column: 3; grid-row: 1; }
+            .request-item-detail .request-status { grid-column: 2 / 4; grid-row: 2; }
+            .request-item-detail .timestamp { grid-column: 5; grid-row: 1; }
+            .request-item-detail .request-actions { grid-column: 6; grid-row: 1; }
+        }
+
+        /* PER-54: the note under a request's URL: what the interceptor did
+           instead of what the rule says. */
+        .request-note {
+            margin-top: 3px;
+            font-family: var(--font-main);
+            font-size: 11px;
+            line-height: 1.4;
+            color: var(--text-muted);
+            overflow-wrap: anywhere;
+        }
+
+        /* PER-57: the rule's name is a button that opens it in the editor.
+           Styled as the plain name it replaces; only hover and focus say more. */
+        .rule-name-btn {
+            appearance: none;
+            background: none;
+            border: 0;
+            padding: 0;
+            margin: 0;
+            font-family: inherit;
+            color: var(--text-main);
+            text-align: left;
+            cursor: pointer;
+            border-radius: 3px;
+        }
+
+        .rule-name-btn:hover,
+        .rule-name-btn:focus-visible {
+            text-decoration: underline;
+            text-underline-offset: 2px;
+        }
+
+        .rule-name-btn:focus-visible,
+        .row-tool-btn:focus-visible,
+        .response-pre:focus-visible {
+            outline: 2px solid var(--accent-bright);
+            outline-offset: 2px;
+        }
+
+        /* PER-57: View response / Disable rule, under the URL. */
+        .row-tools {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-start;
+            gap: 4px 6px;
+            margin-top: 5px;
+            font-family: var(--font-main);
+        }
+
+        .row-tools[hidden] {
+            display: none;
+        }
+
+        .row-tool-btn {
+            min-height: 24px;
+            padding: 2px 9px;
+            border-radius: 6px;
+            border: 1px solid var(--border-strong);
+            background: transparent;
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.3;
+            cursor: pointer;
+            transition: background-color 0.15s;
+        }
+
+        .row-tool-btn:hover {
+            background: rgba(148, 163, 184, 0.14);
+        }
+
+        .row-tool-btn[aria-busy="true"] {
+            opacity: 0.6;
+            cursor: progress;
+        }
+
+        .response-view {
+            flex-basis: 100%;
+            min-width: 0;
+            padding: 8px 10px;
+            border-radius: 6px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            font-family: var(--font-main);
+            font-size: 11px;
+        }
+
+        .response-view[hidden] {
+            display: none;
+        }
+
+        .response-status {
+            margin: 0 0 6px;
+            font-family: var(--font-mono);
+            font-weight: 700;
+            color: var(--text-main);
+        }
+
+        .response-label {
+            margin: 6px 0 2px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-muted);
+        }
+
+        .response-pre {
+            margin: 0;
+            max-height: 180px;
+            overflow: auto;
+            padding: 6px 8px;
+            border-radius: 4px;
+            background: var(--bg-app);
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 11px;
+            line-height: 1.45;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
 
         /* Hidden until panel.js's first render decides between the table and
            the empty state, so there is no flash of a bare header row. Gated
@@ -512,7 +708,7 @@
             color: var(--text-muted);
         }
 
-        /* Six per-type hues, identical to popup/popup.css so a rule type
+        /* Per-type hues, identical to popup/popup.css so a rule type
            reads the same on every surface. */
         .rule-type-badge[data-type="mock"] { background: rgba(47, 125, 250, 0.16); color: #8ab6ff; }
         .rule-type-badge[data-type="block"] { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
@@ -520,6 +716,8 @@
         .rule-type-badge[data-type="redirect"] { background: rgba(2, 132, 199, 0.18); color: #7dd3fc; }
         .rule-type-badge[data-type="headers"] { background: rgba(34, 197, 94, 0.16); color: #6ee7a0; }
         .rule-type-badge[data-type="queryparams"] { background: rgba(167, 139, 250, 0.16); color: #c9a2fb; }
+        .rule-type-badge[data-type="requestBody"] { background: rgba(244, 114, 182, 0.16); color: #f9a8d4; }
+        .rule-type-badge[data-type="chaos"] { background: rgba(217, 70, 239, 0.16); color: #f0abfc; }
 
         .timestamp {
             font-family: var(--font-mono);
@@ -557,6 +755,70 @@
         .dismiss-btn:focus-visible {
             background: var(--bg-chip);
             color: var(--text-main);
+        }
+
+        /* PER-79: a narrow panel (a docked DevTools, or 320 px). The one-line
+           row needs ~430 px of fixed-width cells, so below that the URL column
+           collapsed to nothing, one character per line. Rows stack instead:
+             method  status        time  dismiss
+             url (full width, wraps)
+             rule + type
+           The column-header row cannot line up with stacked rows, so it is
+           kept for assistive tech and hidden from view. */
+        @container (max-width: 526px) {
+            .request-item {
+                display: grid;
+                grid-template-columns: auto auto 1fr auto;
+                grid-template-areas:
+                    "method status time actions"
+                    "url url url url"
+                    "rule rule rule rule";
+                column-gap: 8px;
+                row-gap: 6px;
+                align-items: center;
+            }
+
+            .request-method { grid-area: method; }
+            .request-status { grid-area: status; }
+            .timestamp { grid-area: time; }
+            .request-actions { grid-area: actions; }
+            .request-url { grid-area: url; }
+
+            /* A wrapping outcome gets a line of its own, full width. */
+            .request-item-detail {
+                grid-template-columns: auto 1fr auto;
+                grid-template-areas:
+                    "method time actions"
+                    "status status status"
+                    "url url url"
+                    "rule rule rule";
+            }
+
+            .rule-info {
+                grid-area: rule;
+                flex-direction: row;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 4px 8px;
+                min-width: 0;
+            }
+
+            .request-item-header {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
+            }
+
+            .rule-name {
+                white-space: normal;
+                overflow-wrap: anywhere;
+            }
         }
 
         /* ── Empty state ──────────────────────────────────────────────── */
@@ -608,6 +870,7 @@
 
         /* ── Focus ────────────────────────────────────────────────────── */
         .pause-btn:focus-visible,
+        .export-btn:focus-visible,
         .clear-btn:focus-visible,
         .dismiss-btn:focus-visible,
         .url-toggle:focus-visible,
@@ -622,7 +885,8 @@
         }
 
         /* ── Light-theme overrides for hardcoded tints ────────────────── */
-        body.theme-light .request-method { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+        /* #526274: 4.8:1 on a hovered row's chip (#5b6b7f was 4.39). */
+        body.theme-light .request-method { background: rgba(15, 23, 42, 0.08); color: #526274; }
         body.theme-light .method-get { background: rgba(2, 132, 199, 0.12); color: #0369a1; }
         body.theme-light .method-post { background: rgba(21, 128, 61, 0.12); color: #166534; }
         body.theme-light .method-put { background: rgba(217, 119, 6, 0.14); color: #92400e; }
@@ -630,18 +894,24 @@
 
         body.theme-light .status-success { background: rgba(21, 128, 61, 0.12); color: #166534; }
         body.theme-light .status-error { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
-        body.theme-light .status-pending { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+        body.theme-light .status-pending { background: rgba(15, 23, 42, 0.08); color: #526274; }
+        body.theme-light .status-neutral { background: rgba(15, 23, 42, 0.08); color: #526274; }
 
-        body.theme-light .rule-type-badge { background: rgba(15, 23, 42, 0.08); color: #5b6b7f; }
+        body.theme-light .rule-type-badge { background: rgba(15, 23, 42, 0.08); color: #526274; }
         body.theme-light .rule-type-badge[data-type="mock"] { background: rgba(30, 99, 245, 0.12); color: #1d4fd7; }
         body.theme-light .rule-type-badge[data-type="block"] { background: rgba(220, 38, 38, 0.12); color: #b91c1c; }
         body.theme-light .rule-type-badge[data-type="delay"] { background: rgba(217, 119, 6, 0.14); color: #92400e; }
         body.theme-light .rule-type-badge[data-type="redirect"] { background: rgba(2, 132, 199, 0.12); color: #0369a1; }
         body.theme-light .rule-type-badge[data-type="headers"] { background: rgba(21, 128, 61, 0.12); color: #166534; }
         body.theme-light .rule-type-badge[data-type="queryparams"] { background: rgba(124, 58, 237, 0.12); color: #6d28d9; }
+        body.theme-light .rule-type-badge[data-type="requestBody"] { background: rgba(190, 24, 93, 0.10); color: #9d174d; }
+        body.theme-light .rule-type-badge[data-type="chaos"] { background: rgba(192, 38, 211, 0.12); color: #86198f; }
 
-        body.theme-light .pause-btn { background: rgba(15, 23, 42, 0.05); color: var(--text-main); }
-        body.theme-light .pause-btn:hover { background: rgba(15, 23, 42, 0.09); }
+        body.theme-light .pause-btn,
+        body.theme-light .export-btn { background: rgba(15, 23, 42, 0.05); color: var(--text-main); }
+        body.theme-light .pause-btn:hover,
+        body.theme-light .export-btn:hover { background: rgba(15, 23, 42, 0.09); }
+        body.theme-light .pause-btn[aria-pressed="true"] { background: rgba(15, 23, 42, 0.16); border-color: var(--text-muted); }
         body.theme-light .pause-btn[aria-pressed="false"] {
             color: var(--signal-text);
             background: rgba(6, 148, 170, 0.10);
@@ -676,6 +946,7 @@
             .filter-input,
             .filter-select,
             .pause-btn,
+            .export-btn,
             .clear-btn,
             .error-state {
                 border-color: CanvasText;
@@ -683,7 +954,9 @@
 
             .request-method,
             .request-status,
-            .rule-type-badge {
+            .rule-type-badge,
+            .row-tool-btn,
+            .response-view {
                 border: 1px solid CanvasText;
             }
 
@@ -736,7 +1009,8 @@
 
             <div class="stat-card">
                 <div class="stat-value" id="mockedRequests">0</div>
-                <div class="stat-label">Intercepted (all time)</div>
+                <!-- PER-53: the background's counter resets daily, so "all time" overstated it -->
+                <div class="stat-label">Intercepted today</div>
             </div>
 
             <div class="stat-card">
@@ -755,6 +1029,8 @@
                 <h2 id="logHeading">Intercepted Requests</h2>
                 <div class="section-header-actions">
                     <button type="button" class="pause-btn" id="pauseBtn" aria-pressed="false">Pause</button>
+                    <!-- F5: downloads the whole log, plus any captured response bodies, as a HAR file -->
+                    <button type="button" class="export-btn" id="exportHarBtn" title="Download the log as a HAR file, with captured response bodies">Export HAR</button>
                     <button type="button" class="clear-btn" id="clearRequestsBtn">Clear</button>
                 </div>
             </div>
@@ -769,10 +1045,13 @@
                     <option value="redirect">Redirect</option>
                     <option value="headers">Headers</option>
                     <option value="queryparams">Query params</option>
+                    <option value="requestBody">Request body</option>
+                    <option value="chaos">Chaos</option>
                 </select>
             </div>
 
-            <div class="requests-list" id="requestsList">
+            <!-- tabindex="-1": panel.js moves focus here when dismissing the last row (PER-80) -->
+            <div class="requests-list" id="requestsList" tabindex="-1">
                 <div class="empty-state" id="emptyState">
                     <div class="empty-icon">
                         <svg viewBox="0 0 24 24" fill="none" stroke="url(#tmIconGrad)" stroke-width="1.5">
@@ -810,6 +1089,8 @@
     </main>
 
     <script src="../src/common.js"></script>
+    <script src="har.js"></script>
+    <script src="panel-helpers.js"></script>
     <script src="panel.js"></script>
 </body>
 </html>

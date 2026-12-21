@@ -106,7 +106,8 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
 
         expect(rules[0]).toMatchObject({
             name: 'Created mock', type: 'mock', enabled: true,
-            match: { url: '*/api/created*', method: 'GET' },
+            // PER-55: a new rule's method defaults to Any (*), no longer GET.
+            match: { url: '*/api/created*', method: '*' },
             response: { statusCode: 201, body: { created: true } }
         });
         expect(rules[0].response.statusText).toBe('Created');
@@ -128,7 +129,7 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
             expect(r.headersMod.request).toEqual([{ op: 'set', name: 'X-Test', value: '1' }]);
             expect(typeof r.dnrRuleId).toBe('number');
         }],
-        ['queryparams', [['tmQpAdd', '[{"key":"debug","value":"1"}]'], ['tmQpRemove', 'token, sid']], (r) => {
+        ['queryparams', [['tmQpAdd', '[{"key":"debug","value":"1"}]'], ['tmQpRemove', '["token", "sid"]']], (r) => {
             expect(r.queryParams).toEqual({ add: [{ key: 'debug', value: '1' }], remove: ['token', 'sid'] });
         }]
     ];
@@ -221,7 +222,7 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
             match: { url: '*/api/x*', method: 'GET', headers: { 'X-Env': 'dev' } },
             response: undefined
         }));
-        expect(await ed.visibleFieldIds(page)).toContain('tmMatchHeaders');
+        expect(await ed.visibleFieldIds(page)).toContain('tmMatchHeadersJson');
         await ed.fill(page, 'tmName', 'Block dev only (edited)');
         const rules = await saveAndWait((r) => r[0] && r[0].name === 'Block dev only (edited)', 'the edit to save');
         expect(rules[0].match.headers).toEqual({ 'X-Env': 'dev' });
