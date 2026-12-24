@@ -71,6 +71,9 @@ All notable changes to SpliceTap are recorded here. The format follows
   now replaces the one before it.
 - The DevTools panel offered "Disable rule" for a rule that had been switched
   off in the popup or an editor. The button now follows the rule's own switch.
+- The Data tab always showed "0 captured" with a Clear button, and deleting an
+  empty group offered to "Also delete its 0 rules". Both now hide when there is
+  nothing to clear or delete.
 
 ### Changed
 - Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,

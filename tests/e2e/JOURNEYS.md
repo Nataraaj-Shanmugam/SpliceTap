@@ -134,7 +134,7 @@ a part of the test's name.
 | CAP-04 | Turn a captured response into a patch: add a change, save, and the page gets the real body with it | no | yes | journeys-data: `CAP-04: a captured response becomes a patch` |
 | CAP-05 | The captured response is shown beside the form while the rule is written | yes | yes | b2-ui: `%s: opens the editor on the active tab with the rule and the captured body` |
 | CAP-06 | A rule made from a capture stays off until Save, and Save switches it on | yes | yes | rt-ui: `Save from a capture hand-off enables the rule` |
-| CAP-07 | Clear the captured responses | no | yes, bug 4 | journeys-data: `CAP-07: Clear removes the captured responses`<br>journeys-data: `CAP-07: with nothing captured` |
+| CAP-07 | Clear the captured responses | no | yes | journeys-data: `CAP-07: Clear removes the captured responses`<br>journeys-data: `CAP-07: with nothing captured` |
 | CAP-08 | Only the newest 25 responses are kept | no | yes | journeys-data: `CAP-08: only the newest 25` |
 | CAP-09 | Responses over 100 KB and ones that are not text are not recorded | no | yes | journeys-data: `CAP-09: a response over 100 KB` |
 | CAP-10 | Secret values in a captured URL are hidden | no | yes | journeys-data: `CAP-10: secret values` |
@@ -444,13 +444,18 @@ the panel already asks for every three seconds (`getRuleStats`), and the button
 goes by that. A change made in the popup or an editor shows in the open panel
 too.
 
-### Bug 4: "0 captured" and its Clear button never go away (low)
+### Bug 4: "0 captured" and its Clear button never went away (low)
 
 1. Open the popup's Data tab with nothing captured.
 
 The code hides that row when there is nothing to clear (`popup/popup.js:2858`),
 but `.set-row { display: flex }` (`popup/popup.css:432`) outranks the `hidden`
 attribute, and no `[hidden]` rule puts it back as other elements have.
+
+**Fixed:** `.set-row[hidden]` is now `display: none` in `popup/popup.css`. The
+same slip showed "Also delete its 0 rules" when deleting an empty group;
+`.check-row[hidden]` fixes that. After Clear, focus moves to the recording
+switch, because the button that had it is gone.
 
 ### Bug 5: "its 1 rule are paused" (low)
 

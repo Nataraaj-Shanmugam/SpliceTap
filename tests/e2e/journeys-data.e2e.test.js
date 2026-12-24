@@ -87,10 +87,11 @@ describe('journeys: the Data tab', () => {
         expect(await captures()).toEqual([]);
         expect(await textOf(popup, '#captureCount')).toBe('0');
         expect(await popup.$eval('#captureArmed', (e) => e.checked)).toBe(true); // still recording
+        await waitFor(async () => !(await shown(popup, '#clearCapturesBtn')), { label: 'the Clear button to go' });
+        await waitFor(async () => (await popup.evaluate(() => document.activeElement.id)) === 'captureArmed', { label: 'focus to stay in the section' });
     });
 
-    // Bug 4 in JOURNEYS.md.
-    test.failing('CAP-07: with nothing captured there is no Clear button to press', async () => {
+    test('CAP-07: with nothing captured there is no Clear button to press', async () => {
         popup = await openPopup(h);
         await popup.click('#tabData');
         expect(await popup.$$('.capture-item')).toHaveLength(0);

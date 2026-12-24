@@ -355,7 +355,11 @@ class SpliceTapPopup {
         this.addListener('captureArmed', 'change', (e) => this.setCaptureArmed(e.target.checked));
         this.addListener('clearCapturesBtn', 'click', async () => {
             await this.sendMessage({ type: 'clearCaptures' });
-            this.renderCaptureSection();
+            await this.renderCaptureSection();
+            // The button goes with the list; leave focus on what is next to it.
+            const row = document.getElementById('captureActionsRow');
+            const armed = document.getElementById('captureArmed');
+            if (row && row.hidden && armed) armed.focus();
         });
 
         // Data management (moved out of the options page)

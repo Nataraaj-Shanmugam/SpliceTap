@@ -443,6 +443,12 @@ body.is-active .status-dot {
   border-bottom: none;
 }
 
+/* As for .footer above: `display: flex` would outrank the attribute. */
+.set-row[hidden],
+.check-row[hidden] {
+  display: none;
+}
+
 /* Failure rate is inert while chaos mode is off. Dimmed via colour rather
    than `opacity`, so the text keeps a real, measurable contrast ratio
    instead of an unpredictable composited one (A-12). */

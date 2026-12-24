@@ -404,6 +404,18 @@ describe('journeys: the popup', () => {
         expect(await isMocked('/api/kept')).toBe(true);
     });
 
+    test('GRP-07: deleting a group with no rules does not offer to delete them', async () => {
+        await seedGroup('g1', 'Empty');
+        popup = await openPopup(h);
+        await popup.click(groupButton('g1', 'delete'));
+        expect(await textOf(popup, '#groupDeleteTitle')).toBe('Delete group "Empty"? It has no rules.');
+        expect(await shown(popup, '#groupDeleteRules')).toBe(false);
+        expect(await shown(popup, '#groupDeleteRulesLabel')).toBe(false);
+        await popup.click('#groupDeleteConfirm');
+        await untilToast(popup, /^Deleted group "Empty"$/);
+        expect(await storedGroups(h)).toEqual([]);
+    });
+
     test('GRP-08: deleting a group with its rules removes them from the list and the page, and no others', async () => {
         await seedGroup('g1', 'Checkout');
         await h.saveRule(mock('in', { groupId: 'g1' }));
