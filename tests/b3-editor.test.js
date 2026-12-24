@@ -342,6 +342,105 @@ describe('PER-64 JSON toggle', () => {
     });
 });
 
+describe('picking a template after another one', () => {
+    const ids = window.SpliceTapTemplates.listTemplates().map((t) => t.id);
+
+    /** The whole form, hidden fields too, and the rule it makes. */
+    const state = () => {
+        const values = {};
+        h.root().querySelectorAll('input, select, textarea').forEach((el) => {
+            if (el.id && el.id !== 'tmTemplate') values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+        });
+        const rule = { ...h.editor.collect().rule };
+        delete rule.id;
+        delete rule.created;
+        return { values, rule, rows: Object.keys(KV_FIELDS).map((key) => h.rows(key)) };
+    };
+    const pick = (...picked) => {
+        h.editor.open({});
+        for (const id of picked) h.set('tmTemplate', id);
+        return state();
+    };
+
+    test.each(ids)('%s is the same whichever template was picked before it', (id) => {
+        h = mount();
+        const alone = pick(id);
+        for (const first of ids) expect({ first, ...pick(first, id) }).toEqual({ first, ...alone });
+        expect(pick('corsUnblock', 'graphqlMock', 'modifyRequestBody', id)).toEqual(alone);
+    });
+
+    test('it takes back only what the first one filled: the rest of the form is kept', () => {
+        h = mount();
+        h.editor.open({});
+        h.set('tmName', 'Mine');
+        h.set('tmGraphql', 'getOrders');
+        h.set('tmDelay', '250');
+        h.set('tmTemplate', 'graphqlMock');
+        expect(h.$('tmGraphql').value).toBe('getUsers');
+        h.set('tmPageDomains', 'a.test');
+        h.set('tmTemplate', 'patchResponse');
+
+        const { rule } = h.editor.collect();
+        expect(rule.name).toBe('Mine');
+        expect(rule.match.graphql).toEqual({ operationName: 'getOrders' }); // typed before any template
+        expect(rule.match.pageDomains).toEqual(['a.test']);
+        expect(rule.response.delay).toBe(250);
+        expect(rule.response.patch).toEqual({ data: null });
+    });
+
+    test('a header list goes back to its rows, or to the JSON it was left as', () => {
+        h = mount();
+        h.editor.open({ rule: headersRule() });
+        const before = h.rows('tmHdrRes');
+        h.set('tmTemplate', 'corsUnblock');
+        h.set('tmTemplate', 'customUserAgent');
+        expect(h.rows('tmHdrRes')).toEqual(before);
+
+        h.editor.open({});
+        h.set('tmType', 'headers');
+        h.set('tmHdrRes', '[{"op": "set"'); // JSON view, not finished
+        h.set('tmTemplate', 'corsUnblock');
+        expect(h.$('tmHdrResJson').checked).toBe(false);
+        h.set('tmTemplate', 'customUserAgent');
+        expect(h.$('tmHdrResJson').checked).toBe(true);
+        expect(h.$('tmHdrRes').value).toBe('[{"op": "set"');
+    });
+
+    test('nothing is carried over to the next rule opened', () => {
+        h = mount();
+        pick('corsUnblock');
+        h.editor.open({ rule: headersRule() });
+        const before = h.rows('tmHdrRes');
+        h.set('tmTemplate', 'customUserAgent');
+        expect(h.rows('tmHdrRes')).toEqual(before);
+    });
+
+    test('it still works on a restored draft', async () => {
+        let draft = null;
+        h = mount({
+            handlers: {
+                saveEditorDraft: (m) => { draft = JSON.parse(JSON.stringify(m.draft)); return { success: true }; },
+                getEditorDraft: () => ({ success: true, draft })
+            }
+        });
+        h.editor.open({});
+        await flush();
+        h.set('tmTemplate', 'corsUnblock');
+        window.dispatchEvent(new window.Event('pagehide')); // hands the draft over at once
+        await flush();
+        expect(draft).not.toBeNull();
+        h.mountPoint.remove(); // the page reloads: this editor is gone, its draft is not
+        const kept = draft;
+        h = mount({ handlers: { getEditorDraft: () => ({ success: true, draft: kept }) } });
+        h.editor.open({});
+        await flush();
+        h.click('tmDraftRestore');
+        expect(h.editor.collect().rule.headersMod.response).toHaveLength(3);
+        h.set('tmTemplate', 'customUserAgent');
+        expect(h.editor.collect().rule.headersMod.response).toEqual([]);
+    });
+});
+
 describe('PER-64 errors land on the row', () => {
     test.each([
         ['Request header #2: "op" must be "set" or "remove"', 'tmHdrReq_2'],

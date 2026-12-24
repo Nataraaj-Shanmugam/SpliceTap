@@ -1517,7 +1517,7 @@
                 if (!el.id || DRAFT_SKIP.test(el.id)) return;
                 values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
             });
-            return { v: 1, name: values.tmName || '', editingRule, values };
+            return { v: 1, name: values.tmName || '', editingRule, values, templateUndo };
         }
 
         function flushDraft() {
@@ -1657,43 +1657,66 @@
             document.addEventListener('keydown', onKeydown, true);
         }
 
+        // The form control each template field fills.
+        const TEMPLATE_CONTROLS = {
+            type: 'tmType',
+            method: 'tmMethod',
+            url: 'tmUrl',
+            status: 'tmStatus',
+            mode: 'tmMode',
+            body: 'tmBody',
+            patch: 'tmPatch',
+            delayMs: 'tmDelayMs',
+            redirectDestination: 'tmRedirect',
+            // F3: the flat form of a template's requestBody object.
+            requestBodyMode: 'tmReqMode',
+            requestBodyBody: 'tmReqBody',
+            requestBodyPatch: 'tmReqPatch',
+            graphqlOperation: 'tmGraphql',
+            headersModRequest: 'tmHdrReq',
+            headersModResponse: 'tmHdrRes'
+        };
+
+        // What each control the last template filled held before it did, by
+        // control id: {value, json}, json being a header list's view. Null when
+        // no template has been picked for the rule in the form.
+        let templateUndo = null;
+
+        function setTemplateControl(id, value, json) {
+            $(id).value = value;
+            if (!KV_FIELDS[id]) return;
+            // PER-64: a list is written as JSON text; show it as rows.
+            $(id + 'Json').checked = json === true;
+            kvRestore(id);
+        }
+
         /**
          * PROD-3: fill the form from a shared template definition. Only fields
          * the template specifies are written, so picking one after typing a
          * name keeps the name.
+         *
+         * A template replaces the one picked before it: what that one filled
+         * first goes back to what it was. Left in place, its headers or its
+         * GraphQL operation became part of the new template's rule.
          */
         function applyTemplate(id) {
             const t = global.SpliceTapTemplates && global.SpliceTapTemplates.getTemplate(id);
             if (!t) return;
 
-            const set = (elId, value) => {
-                if (value === undefined || value === null) return;
-                const el = $(elId);
-                if (el) el.value = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-            };
+            for (const [controlId, was] of Object.entries(templateUndo || {})) {
+                if ($(controlId)) setTemplateControl(controlId, was.value, was.json);
+            }
 
-            set('tmType', t.type);
-            set('tmMethod', t.method);
-            set('tmUrl', t.url);
-            set('tmStatus', t.status);
-            set('tmMode', t.mode);
-            set('tmBody', t.body);
-            set('tmPatch', t.patch);
-            set('tmDelayMs', t.delayMs);
-            set('tmRedirect', t.redirectDestination);
-            // F3: the flat form of a template's requestBody object.
-            set('tmReqMode', t.requestBodyMode);
-            set('tmReqBody', t.requestBodyBody);
-            set('tmReqPatch', t.requestBodyPatch);
-            set('tmGraphql', t.graphqlOperation);
-            set('tmHdrReq', t.headersModRequest);
-            set('tmHdrRes', t.headersModResponse);
-            // PER-64: the templates carry these as JSON text; show them as rows.
-            for (const key of ['tmHdrReq', 'tmHdrRes']) {
-                if ((key === 'tmHdrReq' ? t.headersModRequest : t.headersModResponse) !== undefined) {
-                    $(key + 'Json').checked = false;
-                    kvRestore(key);
-                }
+            kvSyncJson(); // a list shown as rows is kept as its JSON
+            templateUndo = {};
+            for (const [field, controlId] of Object.entries(TEMPLATE_CONTROLS)) {
+                const value = t[field];
+                if (value === undefined || value === null) continue;
+                templateUndo[controlId] = {
+                    value: $(controlId).value,
+                    json: !!KV_FIELDS[controlId] && kvMode(controlId) === 'json'
+                };
+                setTemplateControl(controlId, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
             }
 
             applyTypeVisibility();
@@ -2521,6 +2544,7 @@
             const r = rule || {};
             const type = r.type || 'mock';
             const match = r.match || {};
+            templateUndo = null; // the form is this rule's now, not a template's
 
             $('tmTitle').textContent = rule ? 'Edit Rule' : 'New Rule';
             $('tmType').value = type;
@@ -3143,6 +3167,8 @@
                 } else el.value = String(value);
             }
             for (const key of kvKeys) kvRestore(key); // PER-64
+            // The template the draft was started from is still the one to replace.
+            templateUndo = isPlainObj(draft.templateUndo) ? draft.templateUndo : null;
             hideDraftOffer();
             applyTypeVisibility();
             clearError();

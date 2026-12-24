@@ -147,8 +147,7 @@ describe('journeys: the rule editor over a page', () => {
         expect((await pageFetch(page, WITH_DATA)).body).toEqual({ kept: 2 });
     });
 
-    // Bug 2 in JOURNEYS.md: a field the second template does not name keeps the first one's value.
-    test.failing('EDT-30: CORS Unblock, then Custom User-Agent: the CORS headers are gone', async () => {
+    test('EDT-30: CORS Unblock, then Custom User-Agent: the CORS headers are gone', async () => {
         await openEditor();
         await ed.fill(page, 'tmTemplate', 'corsUnblock');
         await ed.fill(page, 'tmTemplate', 'customUserAgent');
@@ -156,7 +155,7 @@ describe('journeys: the rule editor over a page', () => {
         expect(rule.headersMod.response || []).toEqual([]);
     });
 
-    test.failing('EDT-30: GraphQL Mock, then Patch Response: the patch applies', async () => {
+    test('EDT-30: GraphQL Mock, then Patch Response: the patch applies', async () => {
         await openEditor();
         await ed.fill(page, 'tmTemplate', 'graphqlMock');
         await ed.fill(page, 'tmTemplate', 'patchResponse');

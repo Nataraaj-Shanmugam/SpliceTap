@@ -240,7 +240,7 @@ a part of the test's name.
 | EDT-27 | Saving a rule switched off says that it is not intercepting | yes | yes | rt-ui: `the saved toast says when the rule was saved switched off` |
 | EDT-28 | While the editor is open, Tab stays inside it and the page behind does not scroll | no | yes | journeys-editor: `EDT-28: Tab goes round` |
 | EDT-29 | A template fills the form and keeps the name already typed | yes | yes | editors: `a template fills the form without overwriting a typed name` |
-| EDT-30 | Picking a second template leaves nothing behind from the first | no | yes, bug 2 | journeys-editor: `EDT-30: CORS Unblock, then Custom User-Agent`<br>journeys-editor: `EDT-30: GraphQL Mock, then Patch Response` |
+| EDT-30 | Picking a second template leaves nothing behind from the first | no | yes | journeys-editor: `EDT-30: CORS Unblock, then Custom User-Agent`<br>journeys-editor: `EDT-30: GraphQL Mock, then Patch Response` |
 
 ### Templates: each does what its label says (11 journeys, 7 covered before, 11 now)
 
@@ -414,7 +414,7 @@ hours after the last restart, not at midnight.
 was started on another day, and runs before the popup or the panel is given the
 number as well as before a request is counted.
 
-### Bug 2: a second template keeps parts of the first (medium)
+### Bug 2: a second template kept parts of the first (medium)
 
 1. New rule, pick the template "CORS Unblock", then pick "Custom User-Agent".
 2. Save.
@@ -424,6 +424,11 @@ response headers from the first template. In the same way "GraphQL Mock" and the
 "Patch Response" leaves the operation name `getUsers` in the rule, so the patch
 never applies and nothing says why. `src/rule-editor.js:1665` (`applyTemplate`)
 writes only the fields that the new template names and clears none.
+
+**Fixed:** `applyTemplate` in `src/rule-editor.js` remembers what each field
+held before a template filled it, and puts that back before it applies the next
+one. What you typed in fields the template did not touch stays. A restored draft
+remembers it too.
 
 ### Bug 3: "Disable rule" for a rule that is already off (low)
 

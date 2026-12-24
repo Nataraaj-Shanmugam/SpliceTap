@@ -65,6 +65,10 @@ All notable changes to SpliceTap are recorded here. The format follows
   number until a rule answered another request, and restarted 24 hours after the
   last restart. It now restarts at midnight, and is checked each time it is
   read.
+- Picking a second template in the editor kept the fields of the first that it
+  did not name: "CORS Unblock" then "Custom User-Agent" also added the CORS
+  headers, and "GraphQL Mock" then "Patch Response" never applied. A template
+  now replaces the one before it.
 
 ### Changed
 - Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,
