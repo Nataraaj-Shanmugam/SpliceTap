@@ -69,6 +69,8 @@ All notable changes to SpliceTap are recorded here. The format follows
   did not name: "CORS Unblock" then "Custom User-Agent" also added the CORS
   headers, and "GraphQL Mock" then "Patch Response" never applied. A template
   now replaces the one before it.
+- The DevTools panel offered "Disable rule" for a rule that had been switched
+  off in the popup or an editor. The button now follows the rule's own switch.
 
 ### Changed
 - Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,

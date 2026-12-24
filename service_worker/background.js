@@ -926,6 +926,9 @@ class SpliceTapBackground {
                         success: true,
                         intercepted: (this.stats && this.stats.intercepted) || 0,
                         activeRules: (this.rules || []).filter((r) => this._isEffective(r)).length, // B3-GROUPS
+                        // Whose own switch is off, for the panel's Enable/Disable
+                        // button. Ids only, for the same reason as above.
+                        disabledRuleIds: (this.rules || []).filter((r) => r && r.enabled !== true).map((r) => r.id),
                         settings: this.settings
                     };
 

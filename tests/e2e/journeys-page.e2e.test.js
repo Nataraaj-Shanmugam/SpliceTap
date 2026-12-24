@@ -173,10 +173,16 @@ describe('journeys: the page and the DevTools panel', () => {
         expect(await panel.$$(`${rowFor('users')} [data-tool="toggle"]`)).toHaveLength(1);
     });
 
-    // Bug 3 in JOURNEYS.md: the panel only knows what it switched off itself.
-    test.failing('DEV-12: a rule that is already off is offered "Enable rule"', async () => {
+    test('DEV-12: a rule that is already off is offered "Enable rule"', async () => {
         await panelWithRuleOff();
-        await waitFor(async () => (await textOf(panel, `${rowFor('users')} [data-tool="toggle"]`)) === 'Enable rule', { timeout: 4000, label: 'Enable rule' });
+        const label = () => textOf(panel, `${rowFor('users')} [data-tool="toggle"]`);
+        await waitFor(async () => (await label()) === 'Enable rule', { timeout: 4000, label: 'Enable rule' });
+        // It does what it says, and follows a change made elsewhere while the panel is open.
+        await panel.click(`${rowFor('users')} [data-tool="toggle"]`);
+        await waitFor(async () => (await label()) === 'Disable rule', { timeout: 4000, label: 'Disable rule' });
+        expect((await h.bg({ type: 'getRules' })).rules.map((r) => r.enabled)).toEqual([true]);
+        await h.bg({ type: 'toggleRule', ruleId: 'users', enabled: false });
+        await waitFor(async () => (await label()) === 'Enable rule', { timeout: 8000, label: 'Enable rule again' });
     });
 
     test('ran without errors', () => {

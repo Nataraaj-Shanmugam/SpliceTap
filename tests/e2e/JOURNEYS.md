@@ -344,7 +344,7 @@ a part of the test's name.
 | DEV-09 | The four totals match what happened on the page | no | yes | journeys-page: `DEV-09: the four totals` |
 | DEV-10 | Open a row's rule in the editor | yes | yes | b2-ui: `the rule name is a button that opens options.html` |
 | DEV-11 | Switch a row's rule off and on | yes | yes | b2-ui: `Disable rule turns the rule off, says so, and offers Enable rule` |
-| DEV-12 | A rule that is already off is not offered "Disable rule" | no | yes, bug 3 | journeys-page: `DEV-12: a rule that is already off` |
+| DEV-12 | A rule that is already off is not offered "Disable rule" | no | yes | journeys-page: `DEV-12: a rule that is already off` |
 | DEV-13 | See a captured response in its row | yes | yes | b2-ui: `View response is offered only for a URL that was captured` |
 | DEV-14 | Export the log as a HAR file, with captured bodies | yes | yes | feat-ui: `downloads splicetap-YYYYMMDD-HHMMSS.har` |
 | DEV-15 | Exporting an empty log says there is nothing to export | yes | yes | feat-ui: `an empty log downloads nothing and says so` |
@@ -430,7 +430,7 @@ held before a template filled it, and puts that back before it applies the next
 one. What you typed in fields the template did not touch stays. A restored draft
 remembers it too.
 
-### Bug 3: "Disable rule" for a rule that is already off (low)
+### Bug 3: "Disable rule" for a rule that was already off (low)
 
 1. Let a rule answer a request, then switch the rule off in the popup.
 2. Open the DevTools panel and look at that request's row.
@@ -438,6 +438,11 @@ remembers it too.
 Expected "Enable rule". The button says "Disable rule", and pressing it changes
 nothing. The panel only remembers what it switched off itself
 (`devtools/panel.js:75`, used at line 428).
+
+**Fixed:** the background names the rules that are switched off with the totals
+the panel already asks for every three seconds (`getRuleStats`), and the button
+goes by that. A change made in the popup or an editor shows in the open panel
+too.
 
 ### Bug 4: "0 captured" and its Clear button never go away (low)
 

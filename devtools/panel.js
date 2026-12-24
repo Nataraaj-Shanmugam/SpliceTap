@@ -66,9 +66,10 @@
 
     let filterState = { text: '', type: 'all' };
 
-    // PER-57: captured responses (for "View response"), the rules this panel
-    // has switched off (so their button reads "Enable rule"), and which rows
-    // have their response open. Captures are fetched when new rows arrive, not
+    // PER-57: captured responses (for "View response"), the rules whose switch
+    // is off (so their button reads "Enable rule"; read with the totals, since
+    // the popup or an editor can switch a rule too), and which rows have their
+    // response open. Captures are fetched when new rows arrive, not
     // on every poll: they can be large.
     let captures = [];
     let capturesKeySignature = null;
@@ -324,6 +325,10 @@
             ruleStats.intercepted = response.intercepted || 0;
             ruleStats.activeRules = response.activeRules || 0;
             updateRuleStats();
+            if (Array.isArray(response.disabledRuleIds)) {
+                disabledRuleIds = new Set(response.disabledRuleIds);
+                refreshAllTools(); // touches only the rows whose button changes
+            }
             lastSettings = response.settings || lastSettings;
             applyTheme(lastSettings);
         }
@@ -415,8 +420,8 @@
     }
 
     // PER-57: the row's own actions. "View response" exists only while a capture
-    // for the same method and URL does; "Disable rule" (which turns into "Enable
-    // rule" once this panel has used it) only for a row that came from a rule.
+    // for the same method and URL does; "Disable rule" ("Enable rule" while the
+    // rule is off) only for a row that came from a rule.
     // Rebuilt only when what it shows changes, so a poll tick leaves a focused
     // button, and an open response a reader is scrolling, alone.
     function updateRowTools(row, entry) {

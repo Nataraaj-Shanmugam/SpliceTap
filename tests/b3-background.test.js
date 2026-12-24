@@ -285,6 +285,20 @@ describe('B3-GROUPS: a rule in a group that is off is not in force', () => {
         expect(lastSyncState(mock).rules.map((r) => r.id)).toEqual(['off-group', 'unknown-group', 'ungrouped']);
     });
 
+    test('getRuleStats names the rules whose own switch is off, not the ones their group turns off', async () => {
+        const { send } = await setup({ initial: initial() });
+        const off = async () => (await send({ type: 'getRuleStats' })).disabledRuleIds;
+        const before = (await send({ type: 'getRules' })).rules.filter((r) => r.enabled === false).map((r) => r.id);
+        expect(await off()).toEqual(before);
+
+        await send({ type: 'toggleRule', ruleId: 'on-group', enabled: false });
+        await send({ type: 'toggleGroup', groupId: 'g1', enabled: false });
+        expect((await off()).sort()).toEqual([...new Set([...before, 'on-group'])].sort());
+
+        await send({ type: 'toggleRule', ruleId: 'on-group', enabled: true });
+        expect(await off()).toEqual(before);
+    });
+
     test('the badge and getRuleStats count effective rules', async () => {
         const { mock, send } = await setup({ initial: initial() });
         await send({ type: 'toggleRule', ruleId: 'ungrouped', enabled: true });
