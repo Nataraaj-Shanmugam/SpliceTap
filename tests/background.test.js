@@ -676,3 +676,43 @@ describe('badge', () => {
         expect(mock.badge.text).toBe('REC');
     });
 });
+
+describe('the "today" count belongs to one calendar day', () => {
+    /** A moment on the local day `days` from today, as storage holds it. */
+    const localTime = (days, ...clock) => {
+        const now = new Date();
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, ...clock).toISOString();
+    };
+    const withCount = (lastReset) => setup({
+        initial: { spliceTapRules: [validMockRule({ id: 'a' })], spliceTapStats: { intercepted: 7, lastReset } }
+    });
+    const counts = async (send) => [
+        (await send({ type: 'getRules' })).stats.intercepted,
+        (await send({ type: 'getRuleStats' })).intercepted
+    ];
+
+    test.each([
+        ['two days ago', () => localTime(-2, 12)],
+        ['one second before last midnight, however few hours ago that is', () => localTime(-1, 23, 59, 59)],
+        ['tomorrow, by a clock that has since been put right', () => localTime(1, 12)],
+        ['nobody knows when', () => 'not a date']
+    ])('a count started %s reads 0, in the popup and in the panel', async (label, lastReset) => {
+        expect(await counts((await withCount(lastReset())).send)).toEqual([0, 0]);
+        // Each read does it, not only the first one made.
+        expect((await (await withCount(lastReset())).send({ type: 'getRuleStats' })).intercepted).toBe(0);
+    });
+
+    test('a count started at last midnight is still today\'s', async () => {
+        const { send } = await withCount(localTime(0, 0, 0, 0));
+        expect(await counts(send)).toEqual([7, 7]);
+        await send({ type: 'logInterceptionBatch', entries: [{ url: 'https://example.test/1', method: 'GET', ruleId: 'a' }] });
+        expect(await counts(send)).toEqual([8, 8]);
+    });
+
+    test('the first request of a new day counts as 1', async () => {
+        const { bg, send } = await withCount(localTime(-1, 23, 59, 59));
+        await send({ type: 'logInterceptionBatch', entries: [{ url: 'https://example.test/1', method: 'GET', ruleId: 'a' }] });
+        expect(await counts(send)).toEqual([1, 1]);
+        expect(new Date(bg.stats.lastReset).toDateString()).toBe(new Date().toDateString());
+    });
+});

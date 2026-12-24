@@ -61,6 +61,10 @@ All notable changes to SpliceTap are recorded here. The format follows
 - Test tooling: `waitForRulesInPage` finds the content script's world after a
   code response has run in the page, instead of taking the user-script world,
   which is a second isolated context with the same origin (TT-1).
+- The "today" count in the popup and the DevTools panel showed an old day's
+  number until a rule answered another request, and restarted 24 hours after the
+  last restart. It now restarts at midnight, and is checked each time it is
+  read.
 
 ### Changed
 - Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,

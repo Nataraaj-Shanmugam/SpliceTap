@@ -600,6 +600,7 @@ class SpliceTapBackground {
                     const interceptorOnly = request.scope === 'interceptor'
                         || this._isContentScript(sender);
                     const interceptorRules = interceptorOnly ? this._interceptorRules() : null;
+                    this._startNewDay();
                     return {
                         success: true,
                         version: this.stateVersion,
@@ -915,6 +916,7 @@ class SpliceTapBackground {
                 }
 
                 case 'getRuleStats':
+                    this._startNewDay();
                     // PERF-2: the DevTools panel polls every 3s and needs two
                     // integers, but 'getRules' hands back every rule object —
                     // including embedded mock bodies — to be structured-cloned
@@ -963,34 +965,24 @@ class SpliceTapBackground {
     }
 
     /**
-     * Apply a stats increment, honoring the daily-reset rule: if a day or
-     * more has passed since `this.stats.lastReset`, stats restart at
-     * `incrementBy` (default 1) instead of accumulating. Called by the
-     * 'logInterception' handler.
+     * The count is labelled "today" wherever it is shown, so it belongs to one
+     * calendar day in the user's time zone: restart it at 0 when it was started
+     * on any other day. Called before every read as well as before a count, or
+     * an old number would be shown as today's until the next request.
      */
-    _applyStatsIncrement(incrementBy) {
-        const amount = incrementBy || 1;
-        const lastReset = new Date(this.stats.lastReset);
+    _startNewDay() {
         const now = new Date();
-        // Q-31: an unparseable/missing lastReset produces an Invalid Date;
-        // (now - lastReset) is then NaN, and `NaN >= 1` is false, so the
-        // reset silently never fires again for the lifetime of that stats
-        // object. Treat "can't tell how long it's been" as "reset is due".
-        const lastResetValid = !isNaN(lastReset.getTime());
-        const daysSinceReset = lastResetValid
-            ? Math.floor((now - lastReset) / (1000 * 60 * 60 * 24))
-            : Infinity;
+        // Q-31: a missing or unparseable lastReset gives "Invalid Date", which
+        // equals no day, so the count restarts instead of never restarting.
+        const startedOn = new Date(this.stats.lastReset).toDateString();
+        if (startedOn === now.toDateString()) return;
+        this.stats = { intercepted: 0, lastReset: now.toISOString() };
+    }
 
-        if (daysSinceReset >= 1) {
-            // Reset stats for new day
-            this.stats = {
-                intercepted: amount,
-                lastReset: now.toISOString()
-            };
-        } else {
-            // Increment existing stats
-            this.stats.intercepted = (this.stats.intercepted || 0) + amount;
-        }
+    /** Add to today's count (default 1). Called by _recordLogEntry. */
+    _applyStatsIncrement(incrementBy) {
+        this._startNewDay();
+        this.stats.intercepted = (this.stats.intercepted || 0) + (incrementBy || 1);
     }
 
     /**

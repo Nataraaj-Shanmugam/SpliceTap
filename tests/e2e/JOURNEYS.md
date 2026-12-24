@@ -64,7 +64,7 @@ a part of the test's name.
 | POP-05 | Move between the tabs with the arrow keys | yes | yes | popup: `arrow keys move between tabs` |
 | POP-06 | "This tab" line says how many requests were intercepted on this tab and how long ago | yes | yes | b2-ui: `counts what was intercepted on that tab and says how long ago` |
 | POP-07 | The footer's "intercepts today" goes up as the page's requests are answered | no | yes | journeys-popup: `POP-07: "intercepts today" counts` |
-| POP-08 | The "today" count starts again on a new day | no | yes, bug 1 | journeys-settings: `POP-08: a count from two days ago` |
+| POP-08 | The "today" count starts again on a new day | no | yes | journeys-settings: `POP-08: a count from two days ago` |
 | POP-09 | Refresh shows rules changed elsewhere | no | yes | journeys-popup: `%s shows a rule added elsewhere since the popup opened` |
 | POP-10 | Ctrl+R refreshes the list | no | yes | journeys-popup: `%s shows a rule added elsewhere since the popup opened` |
 | POP-11 | Ctrl+N opens the editor | yes | yes | deep-workflows: `Ctrl+N opens the editor` |
@@ -391,11 +391,12 @@ a part of the test's name.
 
 DEV-01 runs on current Chrome only: Chrome 120 gives a test no way into DevTools.
 
-## Bugs these tests show
+## Bugs these tests found
 
-None of them loses rules or data. Line numbers are for 0.1.0.
+None of them lost rules or data. The steps, and the line numbers, are for 0.1.0
+as it was before the fix; each bug ends with what changed.
 
-### Bug 1: yesterday's count is still called "today" (medium)
+### Bug 1: yesterday's count was still called "today" (medium)
 
 1. Use SpliceTap until the popup's footer says "7 intercepts today".
 2. Come back two days later and open the popup before any rule has answered a
@@ -407,6 +408,11 @@ when the next request is logged (`service_worker/background.js:971`,
 `_applyStatsIncrement`), and nothing checks its age when it is read
 (`service_worker/background.js:925`, `popup/popup.js:2434`). It also restarts 24
 hours after the last restart, not at midnight.
+
+**Fixed:** the count belongs to one calendar day in the user's time zone.
+`_startNewDay` in `service_worker/background.js` restarts it at 0 whenever it
+was started on another day, and runs before the popup or the panel is given the
+number as well as before a request is counted.
 
 ### Bug 2: a second template keeps parts of the first (medium)
 

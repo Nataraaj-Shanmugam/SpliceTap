@@ -361,8 +361,7 @@ describe('journeys: closing the browser and opening it again', () => {
         expect(await textOf(popup, '#statsText')).toBe('7 intercepts today');
     }, 90000);
 
-    // Bug 1 in JOURNEYS.md: it starts again only once another request is logged.
-    test.failing('POP-08: a count from two days ago is not shown as today\'s', async () => {
+    test('POP-08: a count from two days ago is not shown as today\'s', async () => {
         const popup = await countFrom(48);
         expect(await textOf(popup, '#statsText')).toBe('0 intercepts today');
     }, 90000);
