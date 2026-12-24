@@ -666,10 +666,11 @@ class SpliceTapPopup {
             this.applySearchFilter();
             this.updateStatus();
             this.scheduleShadowChips();
-            const n = this.helpers.plural(this.groupRuleCount(group.id), 'rule');
+            const count = this.groupRuleCount(group.id);
+            const n = this.helpers.plural(count, 'rule');
             this.showNotification(enabled
-                ? `Group "${group.name}" on — its ${n} apply again`
-                : `Group "${group.name}" off — its ${n} are paused`);
+                ? `Group "${group.name}" on — its ${n} ${count === 1 ? 'applies' : 'apply'} again`
+                : `Group "${group.name}" off — its ${n} ${count === 1 ? 'is' : 'are'} paused`);
         } catch (error) {
             console.error('Failed to toggle the group:', error);
             input.checked = !enabled;
@@ -795,8 +796,8 @@ class SpliceTapPopup {
         const text = count === 0
             ? `Delete group "${group.name}"? It has no rules.`
             : alsoDelete
-                ? `Delete group "${group.name}" and its ${rules}? The rules are deleted too and this cannot be undone.`
-                : `Delete group "${group.name}"? Its ${rules} stay, ungrouped.`;
+                ? `Delete group "${group.name}" and its ${rules}? ${count === 1 ? 'The rule is' : 'The rules are'} deleted too and this cannot be undone.`
+                : `Delete group "${group.name}"? Its ${rules} ${count === 1 ? 'stays' : 'stay'}, ungrouped.`;
         if (title) title.textContent = text;
         const confirm = document.getElementById('groupDeleteConfirm');
         if (confirm) confirm.textContent = alsoDelete ? `Delete group and ${rules}` : 'Delete group';
@@ -833,7 +834,9 @@ class SpliceTapPopup {
             this.updateTabCount();
             this.renderDataSection();
             const rules = this.helpers.plural(count, 'rule');
-            const after = count === 0 ? '' : (deleteRules ? `; its ${rules} were deleted` : `; its ${rules} are now ungrouped`);
+            const after = count === 0 ? '' : (deleteRules
+                ? `; its ${rules} ${count === 1 ? 'was' : 'were'} deleted`
+                : `; its ${rules} ${count === 1 ? 'is' : 'are'} now ungrouped`);
             (document.getElementById('newGroupBtn') || document.body).focus();
             this.showNotification(`Deleted group "${group.name}"${after}`);
         } catch (error) {

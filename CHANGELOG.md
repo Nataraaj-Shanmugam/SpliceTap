@@ -74,6 +74,8 @@ All notable changes to SpliceTap are recorded here. The format follows
 - The Data tab always showed "0 captured" with a Clear button, and deleting an
   empty group offered to "Also delete its 0 rules". Both now hide when there is
   nothing to clear or delete.
+- Messages about a group with one rule read "its 1 rule are paused", "apply
+  again" and "stay, ungrouped". They now agree with the count.
 
 ### Changed
 - Documentation corrected after the sixth pass: PARITY.md names version 0.1.0,

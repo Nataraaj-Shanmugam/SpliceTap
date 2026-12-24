@@ -27,7 +27,8 @@ The list was written from the code before any of the tests in
   the arguments it sends, and everything after that is real.
 - "yes, bug" means that the journey is tested and the test shows a bug. The
   test is a Jest `test.failing`: it passes while the bug is there and goes red
-  once the bug is fixed, which is the time to turn it into a plain `test`.
+  once the bug is fixed, which is the time to turn it into a plain `test`. No
+  journey is marked so now; the five bugs found are fixed (see the end).
 - `tests/journeys-map.test.js` checks this file: every test named here exists,
   no ID is used twice, and the totals above match the rows.
 
@@ -109,9 +110,9 @@ a part of the test's name.
 | GRP-02 | An empty or repeated group name is refused with a reason | no | yes | journeys-popup: `GRP-02: an empty name` |
 | GRP-03 | Rename a group | no | yes | journeys-popup: `GRP-03: rename a group` |
 | GRP-04 | Move a rule into a group, and out again | no | yes | journeys-popup: `GRP-04: move a rule into a group` |
-| GRP-05 | Switch a group off: its rules stop on the page; on: they apply again | no | yes, bug 5 | journeys-popup: `GRP-05: switching a group off`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
+| GRP-05 | Switch a group off: its rules stop on the page; on: they apply again | no | yes | journeys-popup: `GRP-05: switching a group off`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
 | GRP-06 | Show only one group's rules, or only ungrouped ones | no | yes | journeys-popup: `GRP-06: show one group` |
-| GRP-07 | Delete a group and keep its rules | no | yes, bug 5 | journeys-popup: `GRP-07: deleting a group keeps its rules`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
+| GRP-07 | Delete a group and keep its rules | no | yes | journeys-popup: `GRP-07: deleting a group keeps its rules`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
 | GRP-08 | Delete a group together with its rules | no | yes | journeys-popup: `GRP-08: deleting a group with its rules` |
 
 ### Rule history (5 journeys, 1 covered before, 5 now)
@@ -463,3 +464,7 @@ switch, because the button that had it is gone.
 
 The messages read "its 1 rule are paused" (`popup/popup.js:668`; "its 1 rule
 apply again" one line up) and "Its 1 rule stay, ungrouped." (`popup/popup.js:795`).
+
+**Fixed:** the messages in `popup/popup.js` agree with the count: "its 1 rule is
+paused", "applies again", "stays, ungrouped". So do the ones for deleting the
+rules along with the group.

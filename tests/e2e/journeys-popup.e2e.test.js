@@ -434,19 +434,29 @@ describe('journeys: the popup', () => {
         expect(await isMocked('/api/out')).toBe(true);
     });
 
-    // Bug 5 in JOURNEYS.md.
-    test.failing('GRP-05, GRP-07: with one rule in the group, the messages are about one rule', async () => {
+    test('GRP-05, GRP-07: with one rule in the group, the messages are about one rule', async () => {
         await seedGroup('g1', 'Checkout');
         await h.saveRule(mock('only', { groupId: 'g1' }));
         popup = await openPopup(h);
         await popup.click(groupButton('g1', 'delete'));
         const question = await textOf(popup, '#groupDeleteTitle');
+        await popup.click('#groupDeleteRules');
+        const both = await textOf(popup, '#groupDeleteTitle');
         await popup.click('#groupDeleteCancel');
-        await popup.click('.group-chip[data-group-id="g1"] .group-switch');
+        const flip = () => popup.click('.group-chip[data-group-id="g1"] .group-switch');
+        await flip();
         const off = await untilToast(popup, /^Group "Checkout" off/);
-        expect([question, off]).toEqual([
+        await flip();
+        const on = await untilToast(popup, /^Group "Checkout" on/);
+        await popup.click(groupButton('g1', 'delete'));
+        await popup.click('#groupDeleteConfirm');
+        const deleted = await untilToast(popup, /^Deleted group "Checkout"/);
+        expect([question, both, off, on, deleted]).toEqual([
             expect.stringContaining('Its 1 rule stays, ungrouped.'),
-            expect.stringContaining('its 1 rule is paused')
+            expect.stringContaining('and its 1 rule? The rule is deleted too'),
+            expect.stringContaining('its 1 rule is paused'),
+            expect.stringContaining('its 1 rule applies again'),
+            expect.stringContaining('its 1 rule is now ungrouped')
         ]);
     });
 
