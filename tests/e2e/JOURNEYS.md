@@ -8,7 +8,7 @@ The list was written from the code before any of the tests in
 |---|---|---|
 | In the list | 246 | |
 | Covered before | 166 | 67.5% |
-| Covered now | 166 | 67.5% |
+| Covered now | 244 | 99.2% |
 
 ## How it is counted
 
@@ -22,6 +22,9 @@ The list was written from the code before any of the tests in
   worker's answer, an importer, Chrome's permission question) does not count.
   Telling a popup opened in a tab which tab is active does: a popup opened from
   the toolbar is over that tab, and a test cannot press the toolbar button.
+- A test cannot press a browser-level shortcut or an entry in Chrome's own
+  right-click menu. Those tests start at the event Chrome sends for them, with
+  the arguments it sends, and everything after that is real.
 - "yes, bug" means that the journey is tested and the test shows a bug. The
   test is a Jest `test.failing`: it passes while the bug is there and goes red
   once the bug is fixed, which is the time to turn it into a plain `test`.
@@ -35,7 +38,7 @@ a part of the test's name.
 ## The list
 
 
-### Install, updates and restarts (10 journeys, 7 covered before, 7 now)
+### Install, updates and restarts (10 journeys, 7 covered before, 10 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -43,36 +46,36 @@ a part of the test's name.
 | INS-02 | Install the packaged Web Store ZIP: it starts without errors and answers a page's request | yes | yes | install: `the packaged build installs and intercepts` |
 | INS-03 | Installing opens no tab on its own | yes | yes | install: `installing does not open a page on its own` |
 | INS-04 | Rules, settings and the on/off switch survive Chrome stopping the background worker | yes | yes | reliability: `interception, network rules, the log and state all survive it` |
-| INS-05 | Rules stay, and still answer the page, after the browser is closed and opened again | no | no |  |
-| INS-06 | The log and the captured response bodies are gone after the browser is closed and opened again | no | no |  |
+| INS-05 | Rules stay, and still answer the page, after the browser is closed and opened again | no | yes | journeys-settings: `INS-05, INS-06: the rules are still there` |
+| INS-06 | The log and the captured response bodies are gone after the browser is closed and opened again | no | yes | journeys-settings: `INS-05, INS-06: the rules are still there` |
 | INS-07 | Rules saved by an older version load, answer the page and show in the popup | yes | yes | reliability: `legacy-shaped rules load, intercept, and show in the popup` |
-| INS-08 | Data saved by a newer version is left alone, and the popup says why nothing applies | no | no |  |
+| INS-08 | Data saved by a newer version is left alone, and the popup says why nothing applies | no | yes | journeys-settings: `INS-08: data from a newer version is not applied` |
 | INS-09 | Reloading the extension under an open tab stops its old mocks without page errors | yes | yes | fix-interceptor: `the orphaned tab stops mocking and raises no errors` |
 | INS-10 | The toolbar badge shows the enabled-rule count, OFF when switched off, REC while recording | yes | yes | features: `badge shows the enabled-rule count, OFF when switched off, REC while capturing` |
 
-### Popup: header, tabs and footer (17 journeys, 7 covered before, 7 now)
+### Popup: header, tabs and footer (17 journeys, 7 covered before, 17 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | POP-01 | Switch SpliceTap off and on in the header; the open page gets the real response, then the mock | yes | yes | popup: `the master switch turns the extension off`<br>interception: `the master switch stops interception in an open page` |
 | POP-02 | The header says how many rules are active | yes | yes | fix-popup: `PER-69: with rules but none enabled` |
-| POP-03 | The header names the site the popup was opened on | no | no |  |
-| POP-04 | Move between Rules, Data and Settings with the mouse; the rule buttons show only on Rules | no | no |  |
+| POP-03 | The header names the site the popup was opened on | no | yes | journeys-popup: `POP-03: the header names the site` |
+| POP-04 | Move between Rules, Data and Settings with the mouse; the rule buttons show only on Rules | no | yes | journeys-popup: `POP-04: each tab shows its own pane` |
 | POP-05 | Move between the tabs with the arrow keys | yes | yes | popup: `arrow keys move between tabs` |
 | POP-06 | "This tab" line says how many requests were intercepted on this tab and how long ago | yes | yes | b2-ui: `counts what was intercepted on that tab and says how long ago` |
-| POP-07 | The footer's "intercepts today" goes up as the page's requests are answered | no | no |  |
-| POP-08 | The "today" count starts again on a new day | no | no |  |
-| POP-09 | Refresh shows rules changed elsewhere | no | no |  |
-| POP-10 | Ctrl+R refreshes the list | no | no |  |
+| POP-07 | The footer's "intercepts today" goes up as the page's requests are answered | no | yes | journeys-popup: `POP-07: "intercepts today" counts` |
+| POP-08 | The "today" count starts again on a new day | no | yes, bug 1 | journeys-settings: `POP-08: a count from two days ago` |
+| POP-09 | Refresh shows rules changed elsewhere | no | yes | journeys-popup: `%s shows a rule added elsewhere since the popup opened` |
+| POP-10 | Ctrl+R refreshes the list | no | yes | journeys-popup: `%s shows a rule added elsewhere since the popup opened` |
 | POP-11 | Ctrl+N opens the editor | yes | yes | deep-workflows: `Ctrl+N opens the editor` |
 | POP-12 | Ctrl+F goes to the search box | yes | yes | deep-workflows: `Ctrl+F focuses search` |
-| POP-13 | Ctrl+T checks every enabled rule | no | no |  |
-| POP-14 | Escape closes one thing at a time: message, open panel, search text, then the popup | no | no |  |
+| POP-13 | Ctrl+T checks every enabled rule | no | yes | journeys-popup: `POP-13: Ctrl+T checks the enabled rules` |
+| POP-14 | Escape closes one thing at a time: message, open panel, search text, then the popup | no | yes | journeys-popup: `POP-14: Escape closes the message` |
 | POP-15 | Messages can be dismissed and never block the button under them | yes | yes | fix-popup: `PER-81: Escape dismisses the toast first`<br>popup: `a toast never leaves the control beneath it unreachable` |
-| POP-16 | When Chrome withholds access to the current site, the popup says so and offers to grant it | no | no |  |
-| POP-17 | On a tab SpliceTap cannot reach yet, New rule offers to reload the tab, and the reload makes it work | no | no |  |
+| POP-16 | When Chrome withholds access to the current site, the popup says so and offers to grant it | no | yes | journeys-popup: `POP-16: when Chrome withholds the site` |
+| POP-17 | On a tab SpliceTap cannot reach yet, New rule offers to reload the tab, and the reload makes it work | no | yes | journeys-popup: `POP-17: on a tab with no content script` |
 
-### Popup: the rule list (21 journeys, 15 covered before, 15 now)
+### Popup: the rule list (21 journeys, 15 covered before, 21 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -80,131 +83,131 @@ a part of the test's name.
 | RUL-02 | With no rules, "Record a real response" starts recording and shows the Data tab | yes | yes | fix-popup: `PER-61: the empty state offers "Create a rule" and "Record a real response"` |
 | RUL-03 | The list shows each rule in order with its name, type, method, URL and outcome | yes | yes | popup: `lists saved rules in order, with the count on the tab` |
 | RUL-04 | Switch one rule off and on with the mouse; a rule that is off lets the request through | yes | yes | popup: `the rule checkbox disables and re-enables a rule`<br>interception: `a disabled rule passes through` |
-| RUL-05 | Switch one rule off and on with the keyboard | no | no |  |
-| RUL-06 | New rule opens the editor over the page you are on, with that site already filled in | no | no |  |
+| RUL-05 | Switch one rule off and on with the keyboard | no | yes | journeys-popup: `RUL-05: Space and Enter on a rule` |
+| RUL-06 | New rule opens the editor over the page you are on, with that site already filled in | no | yes | journeys-popup: `RUL-06: New rule opens the editor over the page` |
 | RUL-07 | New rule on a page that cannot show the editor opens it in a tab | yes | yes | deep-workflows: `Ctrl+N opens the editor` |
-| RUL-08 | Edit a rule from its pencil, its name or anywhere on its row | no | no |  |
+| RUL-08 | Edit a rule from its pencil, its name or anywhere on its row | no | yes | journeys-popup: `RUL-08: a rule opens in the editor from %s` |
 | RUL-09 | Duplicate a rule: the copy is switched off and has its own identity | yes | yes | popup: `duplicate adds a disabled copy with its own identity` |
 | RUL-10 | Delete a rule, then undo it | yes | yes | popup: `delete removes the rule, and Undo restores it unchanged` |
 | RUL-11 | Move a rule up or down, which changes which rule answers | yes | yes | popup: `move up/down reorders rules` |
 | RUL-12 | Move a rule to the top | yes | yes | fix-popup: `PER-59: "Move to top" puts a rule first` |
 | RUL-13 | Check one rule: valid, or invalid with the reason | yes | yes | fix-popup: `PER-55: an invalid rule is reported as Invalid with the reason`<br>deep-workflows: `Check marks a rule valid` |
-| RUL-14 | Check every enabled rule with the button, and read the summary | no | no |  |
+| RUL-14 | Check every enabled rule with the button, and read the summary | no | yes | journeys-popup: `RUL-14: the check button counts` |
 | RUL-15 | Switch every rule off, then on, with one button | yes | yes | deep-workflows: `toggle-all disables every rule` |
 | RUL-16 | Search the list | yes | yes | popup: `search filters the list` |
-| RUL-17 | Clear the search and get the whole list back | no | no |  |
+| RUL-17 | Clear the search and get the whole list back | no | yes | journeys-popup: `RUL-17: clearing the search` |
 | RUL-18 | A rule's row counts its hits as the page's requests match | yes | yes | features: `hit counts accumulate on the rule`<br>fix-popup: `hits are the evidence` |
 | RUL-19 | A rule an earlier rule always beats says "Shadowed by" that rule | yes | yes | b2-ui: `with the real background: a broad rule above a narrow one puts the chip on the narrow one` |
 | RUL-20 | A rule Chrome refused is marked "Not applied" on its row | yes | yes | popup: `a rule Chrome refused is flagged on its own row` |
-| RUL-21 | Rows mark rules that reach all requests, change the request body or run code | no | no |  |
+| RUL-21 | Rows mark rules that reach all requests, change the request body or run code | no | yes | journeys-popup: `RUL-21: rows say which rules` |
 
-### Popup: groups (8 journeys, 0 covered before, 0 now)
-
-| ID | Journey | Before | Now | Test |
-|---|---|---|---|---|
-| GRP-01 | Create a group | no | no |  |
-| GRP-02 | An empty or repeated group name is refused with a reason | no | no |  |
-| GRP-03 | Rename a group | no | no |  |
-| GRP-04 | Move a rule into a group, and out again | no | no |  |
-| GRP-05 | Switch a group off: its rules stop on the page; on: they apply again | no | no |  |
-| GRP-06 | Show only one group's rules, or only ungrouped ones | no | no |  |
-| GRP-07 | Delete a group and keep its rules | no | no |  |
-| GRP-08 | Delete a group together with its rules | no | no |  |
-
-### Rule history (5 journeys, 1 covered before, 1 now)
+### Popup: groups (8 journeys, 0 covered before, 8 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
-| HIS-01 | See a rule's earlier versions from its row | no | no |  |
-| HIS-02 | Restore an earlier version from the popup; the page gets the old answer again | no | no |  |
+| GRP-01 | Create a group | no | yes | journeys-popup: `GRP-01: create a group` |
+| GRP-02 | An empty or repeated group name is refused with a reason | no | yes | journeys-popup: `GRP-02: an empty name` |
+| GRP-03 | Rename a group | no | yes | journeys-popup: `GRP-03: rename a group` |
+| GRP-04 | Move a rule into a group, and out again | no | yes | journeys-popup: `GRP-04: move a rule into a group` |
+| GRP-05 | Switch a group off: its rules stop on the page; on: they apply again | no | yes, bug 5 | journeys-popup: `GRP-05: switching a group off`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
+| GRP-06 | Show only one group's rules, or only ungrouped ones | no | yes | journeys-popup: `GRP-06: show one group` |
+| GRP-07 | Delete a group and keep its rules | no | yes, bug 5 | journeys-popup: `GRP-07: deleting a group keeps its rules`<br>journeys-popup: `GRP-05, GRP-07: with one rule in the group` |
+| GRP-08 | Delete a group together with its rules | no | yes | journeys-popup: `GRP-08: deleting a group with its rules` |
+
+### Rule history (5 journeys, 1 covered before, 5 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| HIS-01 | See a rule's earlier versions from its row | no | yes | journeys-popup: `HIS-01, HIS-02: a rule` |
+| HIS-02 | Restore an earlier version from the popup; the page gets the old answer again | no | yes | journeys-popup: `HIS-01, HIS-02: a rule` |
 | HIS-03 | See and restore an earlier version inside the editor | yes | yes | b3-editor: `PER-65 / BUG-2: Versions lists the stored earlier version` |
-| HIS-04 | A rule never changed says it has no earlier versions | no | no |  |
-| HIS-05 | Only the last five versions are kept | no | no |  |
+| HIS-04 | A rule never changed says it has no earlier versions | no | yes | journeys-popup: `HIS-04: a rule that was never changed` |
+| HIS-05 | Only the last five versions are kept | no | yes | journeys-popup: `HIS-05: after seven changes` |
 
-### Capture (10 journeys, 5 covered before, 5 now)
+### Capture (10 journeys, 5 covered before, 10 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | CAP-01 | Switch recording on and off: real responses are recorded only while it is on | yes | yes | features: `capture records real responses only while armed` |
 | CAP-02 | The list shows each captured call and offers Patch only for a JSON object | yes | yes | fix-popup: `PER-82 / PER-19: capture buttons name their request` |
 | CAP-03 | Turn a captured response into a mock that serves the same body | yes | yes | deep-workflows: `capture a real response in the popup, turn it into a mock` |
-| CAP-04 | Turn a captured response into a patch: add a change, save, and the page gets the real body with it | no | no |  |
+| CAP-04 | Turn a captured response into a patch: add a change, save, and the page gets the real body with it | no | yes | journeys-data: `CAP-04: a captured response becomes a patch` |
 | CAP-05 | The captured response is shown beside the form while the rule is written | yes | yes | b2-ui: `%s: opens the editor on the active tab with the rule and the captured body` |
 | CAP-06 | A rule made from a capture stays off until Save, and Save switches it on | yes | yes | rt-ui: `Save from a capture hand-off enables the rule` |
-| CAP-07 | Clear the captured responses | no | no |  |
-| CAP-08 | Only the newest 25 responses are kept | no | no |  |
-| CAP-09 | Responses over 100 KB and ones that are not text are not recorded | no | no |  |
-| CAP-10 | Secret values in a captured URL are hidden | no | no |  |
+| CAP-07 | Clear the captured responses | no | yes, bug 4 | journeys-data: `CAP-07: Clear removes the captured responses`<br>journeys-data: `CAP-07: with nothing captured` |
+| CAP-08 | Only the newest 25 responses are kept | no | yes | journeys-data: `CAP-08: only the newest 25` |
+| CAP-09 | Responses over 100 KB and ones that are not text are not recorded | no | yes | journeys-data: `CAP-09: a response over 100 KB` |
+| CAP-10 | Secret values in a captured URL are hidden | no | yes | journeys-data: `CAP-10: secret values` |
 
-### Backup (14 journeys, 9 covered before, 9 now)
+### Backup (14 journeys, 9 covered before, 14 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | BAK-01 | Export the rules as JSON | yes | yes | popup: `export produces the rules as JSON` |
 | BAK-02 | Import an exported file and get the same rules | yes | yes | popup: `an exported file imports back to the same rules` |
-| BAK-03 | Export and import carry groups, their on/off state and which rules are in them | no | no |  |
-| BAK-04 | Exporting with no rules says there is nothing to export | no | no |  |
+| BAK-03 | Export and import carry groups, their on/off state and which rules are in them | no | yes | journeys-data: `BAK-03: an export carries groups` |
+| BAK-04 | Exporting with no rules says there is nothing to export | no | yes | journeys-data: `BAK-04: exporting with no rules` |
 | BAK-05 | Import beside the existing rules | yes | yes | fix-popup: `PER-5: "Keep existing rules" appends the import` |
 | BAK-06 | Exact duplicates are skipped and named | yes | yes | fix-popup: `PER-62: exact duplicates are skipped and reported by name` |
 | BAK-07 | Replace all rules, after a second click to confirm | yes | yes | fix-popup: `PER-62: Replace mode says how many rules it replaces`<br>deep-workflows: `import with "Keep existing rules" unticked replaces the rule set` |
 | BAK-08 | Invalid rules are skipped with the reason and the rest are imported | yes | yes | popup: `an import containing a rule the network layer would reject tells the user` |
 | BAK-09 | Text that is not JSON is refused with a message | yes | yes | popup: `invalid import JSON is reported, not silently ignored` |
-| BAK-10 | Importing an empty box, or JSON with no rules in it, says so | no | no |  |
+| BAK-10 | Importing an empty box, or JSON with no rules in it, says so | no | yes | journeys-data: `BAK-10: importing nothing` |
 | BAK-11 | Import a file from version 1 | yes | yes | deep-workflows: `a v1 rule file (no type, no mode) imports and works` |
-| BAK-12 | The Data tab shows how much is stored | no | no |  |
+| BAK-12 | The Data tab shows how much is stored | no | yes | journeys-data: `BAK-12: the Data tab says how much` |
 | BAK-13 | Delete everything: rules, settings, log and captures | yes | yes | popup: `Reset deletes everything` |
-| BAK-14 | Cancel "Delete everything" and lose nothing | no | no |  |
+| BAK-14 | Cancel "Delete everything" and lose nothing | no | yes | journeys-data: `BAK-14: Cancel on "Delete everything"` |
 
-### Import from other tools (9 journeys, 2 covered before, 2 now)
+### Import from other tools (9 journeys, 2 covered before, 9 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | IMP-01 | Convert a Requestly export; the converted rules work on real requests | yes | yes | deep-workflows: `a Requestly export converts on import` |
 | IMP-02 | What a Requestly export cannot carry over is listed with the reason | yes | yes | b2-ui: `with the real converter: a Requestly export becomes rules` |
-| IMP-03 | Requestly groups come in as groups, on or off as they were | no | no |  |
-| IMP-04 | Convert a ModHeader profile; its headers reach the server | no | no |  |
-| IMP-05 | Convert a Resource Override export; its redirect and file rules answer the page | no | no |  |
-| IMP-06 | Convert a Charles rewrite set; its header reaches the server | no | no |  |
-| IMP-07 | Convert a Charles Map Remote; the request goes to the mapped host | no | no |  |
-| IMP-08 | Convert a Charles Block List; the request is blocked | no | no |  |
-| IMP-09 | XML that is not a Charles export, or is cut short, is refused with a message | no | no |  |
+| IMP-03 | Requestly groups come in as groups, on or off as they were | no | yes | journeys-data: `IMP-03: Requestly groups` |
+| IMP-04 | Convert a ModHeader profile; its headers reach the server | no | yes | journeys-data: `IMP-04: a ModHeader profile` |
+| IMP-05 | Convert a Resource Override export; its redirect and file rules answer the page | no | yes | journeys-data: `IMP-05: a Resource Override export` |
+| IMP-06 | Convert a Charles rewrite set; its header reaches the server | no | yes | journeys-data: `IMP-06: a Charles rewrite set` |
+| IMP-07 | Convert a Charles Map Remote; the request goes to the mapped host | no | yes | journeys-data: `IMP-07: a Charles Map Remote` |
+| IMP-08 | Convert a Charles Block List; the request is blocked | no | yes | journeys-data: `IMP-08: a Charles Block List` |
+| IMP-09 | XML that is not a Charles export, or is cut short, is refused with a message | no | yes | journeys-data: `IMP-09: XML from something else` |
 
-### Settings (16 journeys, 7 covered before, 7 now)
+### Settings (16 journeys, 7 covered before, 14 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | SET-01 | Pick the light or dark theme; it is kept | yes | yes | popup: `theme choice persists across popup openings` |
 | SET-02 | The auto theme follows the system | yes | yes | deep-workflows: `the "auto" theme follows the system preference` |
-| SET-03 | Switch chaos mode on in Settings with a failure rate, and off again | no | no |  |
-| SET-04 | A failure rate outside 1 to 100 is not accepted | no | no |  |
-| SET-05 | The toolbar shows CHAOS while chaos mode is on | no | no |  |
-| SET-06 | Switch on the log for header, query and all-request rules, and see such a rule in the log | no | no |  |
+| SET-03 | Switch chaos mode on in Settings with a failure rate, and off again | no | yes | journeys-settings: `SET-03, SET-05: chaos mode at 100%` |
+| SET-04 | A failure rate outside 1 to 100 is not accepted | no | yes | journeys-settings: `SET-04: a failure rate of 0` |
+| SET-05 | The toolbar shows CHAOS while chaos mode is on | no | yes | journeys-settings: `SET-03, SET-05: chaos mode at 100%` |
+| SET-06 | Switch on the log for header, query and all-request rules, and see such a rule in the log | no | yes | journeys-settings: `SET-06: switched on in Settings` |
 | SET-07 | Say no to Chrome's permission question: the switch goes back off and says why | no | no |  |
 | SET-08 | Switching that log off gives Chrome's permission back | no | no |  |
-| SET-09 | If the permission is taken away later, the switch shows off and says why | no | no |  |
+| SET-09 | If the permission is taken away later, the switch shows off and says why | no | yes | journeys-settings: `SET-09: with the setting on` |
 | SET-10 | Allow code responses, with a warning while they are on | yes | yes | feat-ui: `switching on sends allowCodeResponses:true and shows a one-line warning` |
 | SET-11 | If Chrome's "Allow User Scripts" is off, Settings says so | yes | yes | sws4-code-responses: `before the user allows user scripts: passed through, with the way to turn it on` |
-| SET-12 | The button beside that note opens SpliceTap's page in chrome://extensions | no | no |  |
-| SET-13 | Debug mode writes to the page's console, and stops when switched off | no | no |  |
+| SET-12 | The button beside that note opens SpliceTap's page in chrome://extensions | no | yes | journeys-settings: `SET-12: the button beside the note` |
+| SET-13 | Debug mode writes to the page's console, and stops when switched off | no | yes | journeys-settings: `SET-13: debug mode writes` |
 | SET-14 | See the version | yes | yes | rel8-support: `shows the manifest version` |
 | SET-15 | Copy diagnostics, with nothing private in them | yes | yes | rel8-support: `Copy diagnostics copies redacted JSON` |
 | SET-16 | Report a bug through a link with nothing private in it | yes | yes | rel8-support: `Report a bug is a safe external link` |
 
-### Shortcuts, right-click menu and the editor tab (9 journeys, 1 covered before, 1 now)
+### Shortcuts, right-click menu and the editor tab (9 journeys, 1 covered before, 9 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | SHO-01 | Chrome assigns both shortcuts on install | yes | yes | deep-workflows: `both browser-level shortcuts are actually assigned by Chrome` |
-| SHO-02 | The on/off shortcut switches SpliceTap off and on for the open page | no | no |  |
-| SHO-03 | The new-rule shortcut opens the editor over the page, with the site filled in | no | no |  |
-| SHO-04 | The new-rule shortcut opens the editor tab where a page cannot show the editor | no | no |  |
-| SHO-05 | "New SpliceTap rule for this site" opens the editor over the page, with the site filled in | no | no |  |
-| SHO-06 | The same menu entry, on a page that cannot show the editor, opens the editor tab with the site filled in | no | no |  |
-| SHO-07 | In the editor tab, saving a rule says so, and New rule starts another | no | no |  |
-| SHO-08 | The editor tab says so when the rule to edit no longer exists | no | no |  |
-| SHO-09 | "Close this tab" closes the editor tab | no | no |  |
+| SHO-02 | The on/off shortcut switches SpliceTap off and on for the open page | no | yes | journeys-settings: `SHO-02: the on/off shortcut` |
+| SHO-03 | The new-rule shortcut opens the editor over the page, with the site filled in | no | yes | journeys-settings: `SHO-03: the new-rule shortcut` |
+| SHO-04 | The new-rule shortcut opens the editor tab where a page cannot show the editor | no | yes | journeys-settings: `SHO-04: the new-rule shortcut` |
+| SHO-05 | "New SpliceTap rule for this site" opens the editor over the page, with the site filled in | no | yes | journeys-settings: `SHO-05: the menu entry` |
+| SHO-06 | The same menu entry, on a page that cannot show the editor, opens the editor tab with the site filled in | no | yes | journeys-settings: `SHO-06, SHO-09: the menu entry` |
+| SHO-07 | In the editor tab, saving a rule says so, and New rule starts another | no | yes | journeys-settings: `SHO-07: in the editor tab` |
+| SHO-08 | The editor tab says so when the rule to edit no longer exists | no | yes | journeys-settings: `SHO-08: the editor tab says so` |
+| SHO-09 | "Close this tab" closes the editor tab | no | yes | journeys-settings: `SHO-06, SHO-09: the menu entry` |
 
-### Rule editor (30 journeys, 26 covered before, 26 now)
+### Rule editor (30 journeys, 26 covered before, 30 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -229,17 +232,17 @@ a part of the test's name.
 | EDT-19 | A rule that would answer a whole site needs a second Save | yes | yes | b3-editor: `PER-61: a whole-site mock is held with a warning` |
 | EDT-20 | Cancel closes without saving | yes | yes | editors: `Cancel closes without saving` |
 | EDT-21 | Escape with unsaved changes asks first | yes | yes | editors: `Escape with unsaved changes asks first` |
-| EDT-22 | A click outside the form with unsaved changes asks first | no | no |  |
+| EDT-22 | A click outside the form with unsaved changes asks first | no | yes | journeys-editor: `EDT-22: a click outside the form asks`<br>journeys-editor: `EDT-22: with nothing changed` |
 | EDT-23 | Unsaved work is offered back after the page reloads | yes | yes | b2-editor: `PER-63: with the real background, a draft survives a reload and is offered back` |
 | EDT-24 | A rule deleted elsewhere is not brought back by saving an old edit | yes | yes | editors: `a rule deleted elsewhere is not resurrected` |
-| EDT-25 | The first-time tip shows until it is dismissed, and then never again | no | no |  |
+| EDT-25 | The first-time tip shows until it is dismissed, and then never again | no | yes | journeys-editor: `EDT-25: the first-time tip` |
 | EDT-26 | After Save the page says "Rule saved" | yes | yes | fix-editor: `PER-61: saving shows a confirmation toast` |
 | EDT-27 | Saving a rule switched off says that it is not intercepting | yes | yes | rt-ui: `the saved toast says when the rule was saved switched off` |
-| EDT-28 | While the editor is open, Tab stays inside it and the page behind does not scroll | no | no |  |
+| EDT-28 | While the editor is open, Tab stays inside it and the page behind does not scroll | no | yes | journeys-editor: `EDT-28: Tab goes round` |
 | EDT-29 | A template fills the form and keeps the name already typed | yes | yes | editors: `a template fills the form without overwriting a typed name` |
-| EDT-30 | Picking a second template leaves nothing behind from the first | no | no |  |
+| EDT-30 | Picking a second template leaves nothing behind from the first | no | yes, bug 2 | journeys-editor: `EDT-30: CORS Unblock, then Custom User-Agent`<br>journeys-editor: `EDT-30: GraphQL Mock, then Patch Response` |
 
-### Templates: each does what its label says (11 journeys, 7 covered before, 7 now)
+### Templates: each does what its label says (11 journeys, 7 covered before, 11 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -250,10 +253,10 @@ a part of the test's name.
 | TPL-05 | Redirect to localhost | yes | yes | deep-rule-types: `Redirect to localhost sends a cross-host absolute /api/ call` |
 | TPL-06 | CORS Unblock | yes | yes | deep-rule-types: `CORS Unblock lets a page call a localhost API on a port` |
 | TPL-07 | Custom User-Agent | yes | yes | deep-rule-types: `Custom User-Agent reaches a localhost API on a port` |
-| TPL-08 | User-Agent: iPhone (Safari) | no | no |  |
-| TPL-09 | User-Agent: Android (Chrome) | no | no |  |
-| TPL-10 | User-Agent: Googlebot | no | no |  |
-| TPL-11 | Modify request body (JSON patch) | no | no |  |
+| TPL-08 | User-Agent: iPhone (Safari) | no | yes | journeys-editor: `%s: the template "%s"` |
+| TPL-09 | User-Agent: Android (Chrome) | no | yes | journeys-editor: `%s: the template "%s"` |
+| TPL-10 | User-Agent: Googlebot | no | yes | journeys-editor: `%s: the template "%s"` |
+| TPL-11 | Modify request body (JSON patch) | no | yes | journeys-editor: `TPL-11: the template` |
 
 ### What the page gets: mock rules (17 journeys, 17 covered before, 17 now)
 
@@ -277,13 +280,13 @@ a part of the test's name.
 | MOC-16 | Code that fails lets the real response through and logs why | yes | yes | feat-interceptor: `code that throws: the request goes to the network` |
 | MOC-17 | Code does not run while it is off in Settings | yes | yes | feat-interceptor: `off in Settings: the request goes to the network` |
 
-### What the page gets: block, delay and redirect (10 journeys, 9 covered before, 9 now)
+### What the page gets: block, delay and redirect (10 journeys, 9 covered before, 10 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | BDR-01 | Block: fetch and XMLHttpRequest fail as if offline | yes | yes | interception: `block: fetch rejects and nothing reaches the server`<br>interception: `block: xhr errors and nothing reaches the server` |
 | BDR-02 | Block, all requests: an image or script does not load | yes | yes | feat-network: `a block rule stops an <img> loading` |
-| BDR-03 | Block, all requests: a page or frame does not open | no | no |  |
+| BDR-03 | Block, all requests: a page or frame does not open | no | yes | journeys-page: `BDR-03: a page blocked for all requests`<br>journeys-page: `BDR-03: so is a frame` |
 | BDR-04 | Block, all requests: beacons, WebSockets and event streams are stopped | yes | yes | b2-network: `an appliesTo:"all" block stops sendBeacon, WebSocket and EventSource` |
 | BDR-05 | Delay: the real response arrives after the wait | yes | yes | deep-rule-types: `delay: holds the request, then the real response arrives` |
 | BDR-06 | Delay: an event stream opens after the wait | yes | yes | b3-interceptor: `delay: CONNECTING until delayMs` |
@@ -326,27 +329,27 @@ a part of the test's name.
 | MAT-12 | Only the first calls, only later calls, or every nth call | yes | yes | b2-interceptor: `fail once, then succeed`<br>b2-interceptor: `every:2 gives real, mock, real, mock`<br>b2-interceptor: `after:1 on a request-body rule` |
 | MAT-13 | The first enabled rule that matches answers | yes | yes | deep-matching: `the first enabled matching rule wins; a disabled one is skipped` |
 
-### DevTools panel (15 journeys, 11 covered before, 11 now)
+### DevTools panel (15 journeys, 11 covered before, 15 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
-| DEV-01 | The panel appears in Chrome's DevTools and lists only the inspected tab's requests | no | no |  |
+| DEV-01 | The panel appears in Chrome's DevTools and lists only the inspected tab's requests | no | yes | journeys-page: `DEV-01: DevTools gets a SpliceTap panel` |
 | DEV-02 | Intercepted requests are listed as they happen | yes | yes | devtools: `lists intercepted requests as they happen` |
 | DEV-03 | Rows say how each request ended: redirected to, delayed for, failed by chaos | yes | yes | fix-panel-2: `a redirect reads` |
 | DEV-04 | Filter by text and by rule type | yes | yes | devtools: `filters by text and by rule type` |
-| DEV-05 | Click a URL to see its query | no | no |  |
+| DEV-05 | Click a URL to see its query | no | yes | journeys-page: `DEV-05: a row hides the query` |
 | DEV-06 | Dismiss one row | yes | yes | fix-editor: `PER-80: dismissing a row moves focus` |
 | DEV-07 | Pause and resume | yes | yes | devtools: `Pause stops the list updating until resumed` |
 | DEV-08 | Clear the list | yes | yes | devtools: `Clear empties the log` |
-| DEV-09 | The four totals match what happened on the page | no | no |  |
+| DEV-09 | The four totals match what happened on the page | no | yes | journeys-page: `DEV-09: the four totals` |
 | DEV-10 | Open a row's rule in the editor | yes | yes | b2-ui: `the rule name is a button that opens options.html` |
 | DEV-11 | Switch a row's rule off and on | yes | yes | b2-ui: `Disable rule turns the rule off, says so, and offers Enable rule` |
-| DEV-12 | A rule that is already off is not offered "Disable rule" | no | no |  |
+| DEV-12 | A rule that is already off is not offered "Disable rule" | no | yes, bug 3 | journeys-page: `DEV-12: a rule that is already off` |
 | DEV-13 | See a captured response in its row | yes | yes | b2-ui: `View response is offered only for a URL that was captured` |
 | DEV-14 | Export the log as a HAR file, with captured bodies | yes | yes | feat-ui: `downloads splicetap-YYYYMMDD-HHMMSS.har` |
 | DEV-15 | Exporting an empty log says there is nothing to export | yes | yes | feat-ui: `an empty log downloads nothing and says so` |
 
-### Pages, frames and many rules (10 journeys, 8 covered before, 8 now)
+### Pages, frames and many rules (10 journeys, 8 covered before, 10 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -357,9 +360,9 @@ a part of the test's name.
 | REL-05 | Requests a page makes while it is still loading are answered | yes | yes | b3-interceptor: `an inline <head> script's fetch, XHR and EventSource at load get the mocks` |
 | REL-06 | A page Chrome loaded in advance uses the current rules | yes | yes | fix-interceptor: `PER-35: a prerendered page activated after a rule change` |
 | REL-07 | 300 mocks and 40 network rules at once | yes | yes | reliability: `handles 300 mock rules and 40 network rules` |
-| REL-08 | On a page run by a service worker, the page's own calls are still mocked | no | no |  |
+| REL-08 | On a page run by a service worker, the page's own calls are still mocked | no | yes | journeys-page: `REL-08: on a page run by a service worker` |
 | REL-09 | Documented limit: a mock or delay does not touch scripts, styles or images | yes | yes | parity-limits: `a mock that matches a <script>, stylesheet and image leaves their real bodies alone` |
-| REL-10 | Documented limit: a call from a web worker is not mocked, but header rules reach it | no | no |  |
+| REL-10 | Documented limit: a call from a web worker is not mocked, but header rules reach it | no | yes | journeys-page: `REL-10: a call from a web worker` |
 
 ### Safety (5 journeys, 5 covered before, 5 now)
 
@@ -380,3 +383,62 @@ a part of the test's name.
 | ACC-03 | The DevTools panel passes WCAG A and AA checks in both themes | yes | yes | devtools: `has no WCAG A/AA violations` |
 | ACC-04 | The popup works at 400% zoom | yes | yes | fix-popup: `PER-72: at 400% zoom` |
 | ACC-05 | Switches and chips stay visible in Windows high contrast | yes | yes | fix-popup: `PER-74: rule switches differ on vs off in forced colours` |
+
+## Not covered
+
+- **SET-07:** Chrome asks its permission question in its own window, which a test can neither see nor answer. `feat-ui` checks what the switch does after a "no" that the test supplies.
+- **SET-08:** Giving the permission back needs it to have been granted through that same question first. On the copy the tests use, the permission comes with the install and Chrome will not take it back.
+
+DEV-01 runs on current Chrome only: Chrome 120 gives a test no way into DevTools.
+
+## Bugs these tests show
+
+None of them loses rules or data. Line numbers are for 0.1.0.
+
+### Bug 1: yesterday's count is still called "today" (medium)
+
+1. Use SpliceTap until the popup's footer says "7 intercepts today".
+2. Come back two days later and open the popup before any rule has answered a
+   request.
+
+Expected "0 intercepts today". The footer still says "7 intercepts today", and
+so does "Intercepted today" in the DevTools panel. The count only starts again
+when the next request is logged (`service_worker/background.js:971`,
+`_applyStatsIncrement`), and nothing checks its age when it is read
+(`service_worker/background.js:925`, `popup/popup.js:2434`). It also restarts 24
+hours after the last restart, not at midnight.
+
+### Bug 2: a second template keeps parts of the first (medium)
+
+1. New rule, pick the template "CORS Unblock", then pick "Custom User-Agent".
+2. Save.
+
+Expected a rule that sets the User-Agent only. The rule also adds the three CORS
+response headers from the first template. In the same way "GraphQL Mock" and then
+"Patch Response" leaves the operation name `getUsers` in the rule, so the patch
+never applies and nothing says why. `src/rule-editor.js:1665` (`applyTemplate`)
+writes only the fields that the new template names and clears none.
+
+### Bug 3: "Disable rule" for a rule that is already off (low)
+
+1. Let a rule answer a request, then switch the rule off in the popup.
+2. Open the DevTools panel and look at that request's row.
+
+Expected "Enable rule". The button says "Disable rule", and pressing it changes
+nothing. The panel only remembers what it switched off itself
+(`devtools/panel.js:75`, used at line 428).
+
+### Bug 4: "0 captured" and its Clear button never go away (low)
+
+1. Open the popup's Data tab with nothing captured.
+
+The code hides that row when there is nothing to clear (`popup/popup.js:2858`),
+but `.set-row { display: flex }` (`popup/popup.css:432`) outranks the `hidden`
+attribute, and no `[hidden]` rule puts it back as other elements have.
+
+### Bug 5: "its 1 rule are paused" (low)
+
+1. Put one rule in a group and switch the group off, or press Delete on it.
+
+The messages read "its 1 rule are paused" (`popup/popup.js:668`; "its 1 rule
+apply again" one line up) and "Its 1 rule stay, ungrouped." (`popup/popup.js:795`).
