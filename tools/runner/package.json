@@ -1,0 +1,14 @@
+{
+  "name": "splicetap-playwright",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Run SpliceTap files in Playwright tests, with the extension's own code.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": ["index.js", "engine.js", "chrome.js", "network.js", "index.d.ts", "dist/"],
+  "scripts": { "prepack": "node engine.js --write" },
+  "peerDependencies": { "playwright-core": ">=1.48" },
+  "engines": { "node": ">=20.19" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/Nataraaj-Shanmugam/SpliceTap.git", "directory": "tools/runner" }
+}

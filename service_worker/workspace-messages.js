@@ -328,7 +328,13 @@ export const workspaceMethods = {
         const now = Date.now();
         if (now - (this.work.touched || 0) < 60 * 60 * 1000) return;
         this.work.touched = now;
-        this.work.save(['touched']).catch(() => undefined);
+        // Not together with the change itself, and not after a reset.
+        if (this._touchTimer) return;
+        this._touchTimer = setTimeout(() => {
+            this._touchTimer = null;
+            if (this.work.touched) this.work.save(['touched']).catch(() => undefined);
+        }, 1000);
+        if (this._touchTimer && this._touchTimer.unref) this._touchTimer.unref();
     },
 
     // --- Rules ---------------------------------------------------------------------

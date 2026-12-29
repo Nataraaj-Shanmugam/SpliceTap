@@ -108,7 +108,7 @@ module.exports = [
     {
         // scripts/*.js run under plain Node (via `npm run validate`/`package`),
         // never in a browser or extension context.
-        files: ['scripts/**/*.js'],
+        files: ['scripts/**/*.js', 'tools/**/*.js'],
         languageOptions: {
             globals: {
                 __dirname: 'readonly',

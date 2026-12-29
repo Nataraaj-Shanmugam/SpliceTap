@@ -37,4 +37,33 @@ jobs:
         env:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.path }}
           SPLICETAP_E2E_HEADFUL: ${{ matrix.chrome.headful && '1' || '' }}
+          SPLICETAP_TABLE_OUT: table.json
         run: ${{ matrix.chrome.headful && 'xvfb-run -a ' || '' }}npm run test:e2e -- plan-
+      - name: The same table through the Playwright helper, and the exported files in their tools
+        if: always()
+        env:
+          SPLICETAP_CHROME: ${{ steps.chrome.outputs.path }}
+          SPLICETAP_TABLE_OUT: table.json
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1 @playwright/test@1 msw@2
+          npx jest --config jest.runner.config.js
+  cypress:
+    name: The exported file in Cypress
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run it unedited
+        run: |
+          mkdir -p /tmp/cy/cypress/e2e && node tests/runner/exports.js /tmp/cy/cypress/e2e
+          node tests/runner/exports.js --serve &
+          cd /tmp/cy && npm init -y > /dev/null && npm install --no-audit --no-fund cypress@14
+          echo "module.exports = { e2e: { supportFile: false, setupNodeEvents() {} } };" > cypress.config.js
+          cat >> cypress/e2e/fifteen-rules.cy.js <<'JS'
+
+          afterEach(() => { cy.title({ timeout: 15000 }).should('eq', 'All 15 right'); });
+          JS
+          npx cypress run --spec cypress/e2e/fifteen-rules.cy.js
