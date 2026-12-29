@@ -31,8 +31,9 @@ No backend, no account, no telemetry. No requests to us or to anyone you did not
 choose. SpliceTap contacts only your own API and any address you mapped, when your
 page makes a call or you press a button such as Test. If you link a site to your
 own server, SpliceTap's background worker sends that site's matching calls to the
-address you mapped, with their bodies. It contacts no other address for this, and
-stops when you switch the link off.
+address you mapped, with their bodies and headers, including any sign-in token.
+Cookies are not sent. It contacts no other address for this, and stops when you
+switch the link off.
 
 **Why each permission** (the store's form asks one by one)
 

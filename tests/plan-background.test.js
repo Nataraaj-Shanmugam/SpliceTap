@@ -491,9 +491,11 @@ describe('feature 30: a link to your own server', () => {
 
     test('the rule says where, never the page; cookies and page headers stay behind', async () => {
         const { from } = await setup({ ...withRules(link()), sandbox });
-        const answer = await from(1, { type: 'linkFetch', ruleId: 'l', url: 'https://api.shop.in/v1/orders?page=2', method: 'POST', headers: { 'X-A': '1', Cookie: 'c', Origin: 'o' }, body: Buffer.from('hi').toString('base64'), to: 'http://localhost:9999' });
+        const answer = await from(1, { type: 'linkFetch', ruleId: 'l', url: 'https://api.shop.in/v1/orders?page=2', method: 'POST', headers: { 'X-A': '1', Authorization: 'Bearer t', Cookie: 'c', Origin: 'o' }, body: Buffer.from('hi').toString('base64'), to: 'http://localhost:9999' });
         expect(answer).toMatchObject({ success: true, status: 201, headers: { 'content-type': 'application/json' }, to: 'http://localhost:3000/api/orders?page=2' });
         expect(asked.length).toBe(1);
+        // What PRIVACY.md says of a link: headers go too, a sign-in token included; cookies do not.
+        expect(asked[0].init.headers).toEqual({ 'X-A': '1', Authorization: 'Bearer t' });
         expect(asked[0].init).toMatchObject({ method: 'POST', headers: { 'X-A': '1' }, credentials: 'omit', redirect: 'manual' });
         expect(Buffer.from(asked[0].init.body).toString()).toBe('hi');
     });

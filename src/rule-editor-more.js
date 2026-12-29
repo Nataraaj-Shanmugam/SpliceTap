@@ -754,7 +754,7 @@
         redirectBox.after(
             el('div', { class: 'tm-field', id: 'tmSwapPart', 'data-types': 'redirect' }, field('tmSwap', 'Find and replace in the address', swap.box)),
             el('div', { class: 'tm-field', id: 'tmLinkPart', 'data-types': 'redirect' },
-                el('span', { class: 'tm-hint', text: 'SpliceTap itself calls your server, so the page\'s own rules about other sites do not get in the way. fetch and XHR only. Your sign-in cookies are not sent. Only pages of the sites under "Only on these sites" can use it.' }),
+                el('span', { class: 'tm-hint', text: 'SpliceTap itself calls your server, so the page\'s own rules about other sites do not get in the way. fetch and XHR only. The call goes with its body and headers, including any sign-in token; cookies are not sent. Only pages of the sites under "Only on these sites" can use it.' }),
                 el('div', { class: 'tm-row' }, field('tmStripPath', 'Take off the start of the path', el('input', { type: 'text', placeholder: '/api', dir: 'ltr' })), field('tmAddPath', 'Put before the path', el('input', { type: 'text', placeholder: '/v2', dir: 'ltr' }))),
                 el('div', { class: 'tm-bar' }, button('Test', async () => {
                     linkSay.textContent = 'Asking your server…';

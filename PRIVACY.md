@@ -99,8 +99,9 @@ SpliceTap makes requests only to your own API and to addresses you gave it:
   your session. From the second load on its calls are answered from the first, and
   writes are refused;
 - if you link a site to your own server, SpliceTap's background worker sends that
-  site's matching calls to the address you mapped, with their bodies. It contacts
-  no other address for this, and stops when you switch the link off.
+  site's matching calls to the address you mapped, with their bodies and headers,
+  including any sign-in token. Cookies are not sent. It contacts no other address
+  for this, and stops when you switch the link off.
 
 ## Code responses
 

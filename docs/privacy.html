@@ -536,8 +536,9 @@
                 <li>a <strong>page check</strong> loads the page you are on again, in a window of its own, with your
                     session. From the second load on its calls are answered from the first, and writes are refused;</li>
                 <li>if you link a site to your own server, SpliceTap's background worker sends that site's matching
-                    calls to the address you mapped, with their bodies. It contacts no other address for this, and
-                    stops when you switch the link off.</li>
+                    calls to the address you mapped, with their bodies and headers, including any sign-in token.
+                    Cookies are not sent. It contacts no other address for this, and stops when you switch the link
+                    off.</li>
             </ul>
         </section>
 
