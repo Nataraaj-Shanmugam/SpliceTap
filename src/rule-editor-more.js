@@ -350,20 +350,32 @@
             field('tmSteps', 'Steps', steps.box, 'Counted from when the page loads.'),
             field('tmStepsEnd', 'At the end', el('select', {}, ...options([['stay', 'Stay on the last one'], ['again', 'Start again'], ['real', 'The real server'], ['next', 'The next rule that matches']]))),
             tick('tmStepsKeep', 'Keep counting after a reload'));
+        // Beside the answers when there are several; below the one there is, out of its way.
+        const addButton = button('Add an answer', () => addAnswer(), { id: 'tmAnswerAdd' });
+        const manyBar = el('div', { class: 'tm-bar', style: 'margin:8px 0 12px' }, tabs);
+        const oneBar = el('div', { class: 'tm-bar', style: 'margin:0 0 12px', 'data-types': 'mock' }, addButton);
         const answersBox = el('div', { class: 'tm-field', id: 'tmAnswersBox', 'data-types': 'mock' },
-            el('div', { class: 'tm-bar', style: 'margin:8px 0 12px' }, tabs, button('Add an answer', () => addAnswer(), { id: 'tmAnswerAdd' })),
+            manyBar,
             el('div', { id: 'tmAnswersMore' },
                 el('div', { class: 'tm-row' }, field('tmAnswerName', 'Name of this answer', answerName), el('div', { class: 'tm-field tm-bar' }, useThis, removeAnswer)),
                 field('tmOrder', 'Which one?', order), stepsBox),
             answersSay);
         faultBox.before(answersBox);
+        // Feature 5: the answer itself first, what is asked for less often after it.
+        const headersField = $('tmResHeadersField');
+        const sentField = faultBox.querySelector('#tmSentBox');
+        sentField.dataset.types = 'mock';
+        headersField.after(sentField, oneBar);
 
         // Feature 19: the content of an answer is shared by every scenario that uses the rule.
         const usedSay = el('span', { id: 'tmUsedSay' });
         const usedPick = el('select', { id: 'tmUsedPick', 'aria-label': 'Which scenario' });
         const usedBox = el('div', { class: 'tm-field tm-bar tm-gone', id: 'tmUsedBy' }, usedSay, usedPick, button('Save as a new answer for this scenario only', () => saveForScenario(), { id: 'tmForScenario' }));
         answersBox.prepend(usedBox);
-        function usedBy(work) {
+        let lastWork = null;
+        function usedBy(given) {
+            if (given) lastWork = given;
+            const work = lastWork;
             const id = ruleId;
             const all = ((work && work.scenarios) || []).filter((s) => id && ((s.rules || []).includes(id) || (s.answers && s.answers[id] !== undefined)));
             scenarios = all;
@@ -457,6 +469,10 @@
             const many = state.answers.length > 1;
             $('tmAnswersMore').classList.toggle('tm-gone', !many);
             tabs.classList.toggle('tm-gone', !many);
+            manyBar.classList.toggle('tm-gone', !many);
+            const had = $('tmAnswerAdd') && addButton.getRootNode().activeElement === addButton;
+            (many ? manyBar : oneBar).append(addButton);
+            if (had) addButton.focus();
             tabs.replaceChildren(...(many ? state.answers.map((a, i) => el('button', {
                 type: 'button', role: 'tab', 'aria-selected': String(i === state.current), tabindex: i === state.current ? '0' : '-1',
                 text: a.name + (i === state.active && order.value !== 'steps' ? ' (in use)' : ''), onclick: () => showAnswer(i)
@@ -651,16 +667,19 @@
 
         // --- 12, 15, 16: other kinds of answer --------------------------------------------------------------------
 
-        const kind = el('select', {}, ...options([['', 'Text or JSON, as below'], ['graphql', 'GraphQL: data and errors'], ['file', 'A file'], ['text', 'In pieces, one after the other'], ['sse', 'Server-sent events']]));
+        // The form fills in "application/json" for every new answer. A file or
+        // a stream says its own type, unless the person wrote another.
+        const ownType = () => { if (['file', 'text', 'sse'].includes(kind.value)) ed.dropDefaultType(); };
+        const kind = el('select', { onchange: () => ownType() }, ...options([['', 'Text or JSON, as below'], ['graphql', 'GraphQL: data and errors'], ['file', 'A file'], ['text', 'In pieces, one after the other'], ['sse', 'Server-sent events']]));
         const pieces = rows('tmPieces', 'Piece', [{ key: 'wait', label: 'wait (ms)', type: 'number', narrow: true }, { key: 'event', label: 'event', narrow: true, when: () => $('tmKind').value === 'sse' }, { key: 'data', label: 'text', keep: true }], 2000);
         const fileInput = el('input', { type: 'file' });
         const fileSay = el('p', { class: 'tm-hint', id: 'tmFileSay', role: 'status' });
         const kindBox = el('div', { class: 'tm-field', id: 'tmKindPart', 'data-types': 'mock' },
-            field('tmKind', 'The body is', kind),
             el('div', { id: 'tmGqlPart', class: 'tm-row' }, field('tmGqlData', 'data (JSON)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false' })), field('tmGqlErrors', 'errors (JSON list)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false', placeholder: '[{"message": "Not found"}]' }))),
             el('div', { id: 'tmFilePart' }, field('tmFile', 'File, up to 25 MB (or drop one here)', fileInput), fileSay, el('div', { class: 'tm-row' }, field('tmFileType', 'Content type', el('input', { type: 'text', dir: 'ltr' })), field('tmFileDownload', 'Download name (optional)', el('input', { type: 'text' })))),
             el('div', { id: 'tmPiecesPart' }, field('tmPieces', 'Pieces', pieces.box), el('div', { class: 'tm-row' }, field('tmPiecesEnd', 'Then', el('select', {}, ...options([['close', 'End'], ['break', 'Break off'], ['open', 'Stay open']]))), field('tmPiecesRepeat', 'Play it (times)', el('input', { type: 'number', min: 1, max: 1000, value: 1 })))));
         ($('tmRefField') || $('tmBodyField')).before(kindBox); // a captured answer stays right above the body
+        faultBox.append(field('tmKind', 'The body is', kind));
         const seedBox = field('tmSeed', 'Same data every time (seed)', el('input', { type: 'text', maxlength: 100 }), 'With any text here, values such as {{guid}} come out the same on every load.');
         $('tmBodyField').append(seedBox);
         // Asked for only where it means something.
@@ -786,6 +805,7 @@
             faultHint.textContent = f ? `A good screen: ${f.good}` : '';
             for (const id of ['tmStatusField', 'tmResHeadersField']) show(id, !silent);
             show('tmKindPart', fixed && !silent);
+            show('tmKindBox', fixed && !silent);
             show('tmGqlPart', as === 'graphql');
             show('tmFilePart', as === 'file');
             show('tmPiecesPart', as === 'text' || as === 'sse');

@@ -249,6 +249,7 @@ describe('the side panel', () => {
         expect(await panel.evaluate(() => document.activeElement.id)).toBe('show-changed');
         await panel.focus('.call .more');
         await panel.keyboard.press('Enter');
+        await waitFor(() => panel.evaluate(() => document.activeElement.getAttribute('role') === 'menuitem'), { label: 'the menu to have the keyboard' });
         await panel.keyboard.press('ArrowDown');
         expect(await panel.evaluate(() => document.activeElement.getAttribute('role'))).toBe('menuitem');
         await panel.keyboard.press('Escape');

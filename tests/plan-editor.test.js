@@ -297,6 +297,7 @@ describe('the form at work', () => {
         await f.tick(30);
         expect(f.$('tmFileSay').textContent).toMatch(/^statement\.pdf, 6 bytes/);
         const saved = await f.save();
+        expect(saved.response.headers).toEqual({}); // not JSON any more: the file says its own type
         expect(saved.response.file).toMatchObject({ id: 'b'.repeat(64), name: 'statement.pdf', type: 'application/pdf' });
         f.done();
     });

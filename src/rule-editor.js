@@ -1599,7 +1599,7 @@
                 $, root: shadow, send, markDirty, collect,
                 fillAnswer: (r, keepName) => { fillAnswer(r, keepName); applyTypeVisibility(); more.refresh(); },
                 readAnswer: (problems, before) => readAnswer(before || {}, problems),
-                site: () => pageSite, save: () => save(), saveAsNew: () => save({ asNew: true }), saveTemplate
+                site: () => pageSite, dropDefaultType, save: () => save(), saveAsNew: () => save({ asNew: true }), saveTemplate
             }) : null;
 
             $('tmClose').addEventListener('click', () => close(false));
@@ -3004,6 +3004,13 @@
                 reportProblems(rejected, 'Failed to save: ' + e.message);
                 setSaving(false);
             }
+        }
+
+        /** Takes the "Content-Type: application/json" that every new answer starts with out again. */
+        function dropDefaultType() {
+            const now = kvValue('tmResHeaders', {}, [], 'Response Headers') || {};
+            const left = Object.fromEntries(Object.entries(now).filter(([name, value]) => !(name.toLowerCase() === 'content-type' && /^application\/json$/i.test(String(value).trim()))));
+            if (Object.keys(left).length !== Object.keys(now).length) kvLoad('tmResHeaders', left);
         }
 
         /** Feature 5: this rule as a starting point for others. */
