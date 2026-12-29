@@ -14,6 +14,8 @@ function frame(opcode, data) {
 function startSocketServer({ onOpen = () => {}, onMessage = () => {} } = {}) {
     const opened = [];
     const server = http.createServer((req, res) => { res.writeHead(404); res.end(); });
+    const all = new Set(); // every connection, also those a test no longer looks at
+    server.on('connection', (raw) => { all.add(raw); raw.on('close', () => all.delete(raw)); });
     server.on('upgrade', (req, raw) => {
         const accept = nodeCrypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
         const protocol = (req.headers['sec-websocket-protocol'] || '').split(',')[0].trim();
@@ -51,7 +53,7 @@ function startSocketServer({ onOpen = () => {}, onMessage = () => {} } = {}) {
     });
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
         opened, url: `ws://127.0.0.1:${server.address().port}`,
-        close: () => { opened.forEach((s) => s.raw.destroy()); return new Promise((done) => server.close(done)); }
+        close: () => { all.forEach((raw) => raw.destroy()); return new Promise((done) => server.close(done)); }
     })));
 }
 
