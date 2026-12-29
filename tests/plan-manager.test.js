@@ -173,11 +173,21 @@ describe('feature 1: settings, setup check, help', () => {
         ['a page Chrome forbids', { tabs: [{ id: 5, url: 'chrome://settings/' }] }, ['page']],
         ['a shortcut that is not set', { commands: [{ name: 'new-rule', description: 'New rule', shortcut: '' }] }, ['shortcut']],
         ['an Incognito window it may not work in', { tabs: [{ id: 5, url: 'https://a.in/', incognito: true }] }, ['incognito']],
-        ['code rules with code off', world([codeRule]), ['scripts']]
+        ['code rules with code off', world([codeRule]), ['scripts']],
+        ['a browser that is too old', { agent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36' }, ['chrome']],
+        ['a site on the Never list', { initial: { spliceTapNever: ['www.shop.in'] } }, ['never']],
+        ['the page allowed and its API not', {
+            permissions: { contains: async (q) => (q.origins || []).every((o) => o === 'https://www.shop.in/*') },
+            answerTab: async () => ({ success: true, page: { calls: [{ url: 'https://api.shop.in/orders' }, { url: 'https://www.shop.in/me' }] } })
+        }, ['access']]
     ])('setup check, %s: only its own line is red', async (name, options, red) => {
+        const agent = window.navigator.userAgent;
+        if (options.agent) Object.defineProperty(window.navigator, 'userAgent', { value: options.agent, configurable: true });
         await open('#setup', { tabs: [{ id: 1, url: 'https://www.shop.in/cart' }], answerTab: async () => ({ success: true }), ...options });
         await p.wait(() => document.getElementById('check-shortcut'), 'the check');
-        expect(['chrome', 'access', 'page', 'scripts', 'incognito', 'shortcut'].filter((id) => document.getElementById('check-' + id) && line(id) === 'bad')).toEqual(red);
+        if (options.agent) Object.defineProperty(window.navigator, 'userAgent', { value: agent, configurable: true });
+        if (options.answerTab) expect(document.getElementById('check-access').textContent).toMatch(/but not on api\.shop\.in/);
+        expect(['chrome', 'access', 'never', 'page', 'scripts', 'incognito', 'shortcut'].filter((id) => document.getElementById('check-' + id) && line(id) === 'bad')).toEqual(red);
         expect(document.getElementById('oldTabs')).toBeNull();
     });
     test('tabs from before are listed, and nothing reloads by itself', async () => {

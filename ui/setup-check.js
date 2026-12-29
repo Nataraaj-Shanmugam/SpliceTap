@@ -31,9 +31,19 @@
         if (everywhere) say('access', 'ok', 'It may act on every site you open.');
         else {
             const here = host ? await quietly(() => chrome.permissions.contains({ origins: [new URL(url).origin + '/*'] }), false) : false;
-            if (here) say('access', 'ok', `It may act on ${host}. Other sites are limited in Chrome's own settings.`);
+            // The page may be allowed and the server it talks to not.
+            const page = here && tab && Number.isInteger(tab.id) ? await quietly(() => chrome.tabs.sendMessage(tab.id, { type: 'collect' }, { frameId: 0 }), null) : null;
+            const servers = Array.from(new Set(((page && page.page && page.page.calls) || []).map((c) => { try { const u = new URL(c.url); return /^https?:$/.test(u.protocol) && u.host !== host ? u.origin : ''; } catch (e) { return ''; } }).filter(Boolean)));
+            const kept = [];
+            for (const origin of servers.slice(0, 20)) if (!await quietly(() => chrome.permissions.contains({ origins: [origin + '/*'] }), true)) kept.push(origin);
+            if (here && kept.length > 0) say('access', 'bad', `It may act on ${host}, but not on ${kept.map((o) => new URL(o).host).join(', ')}, where this page sends its calls: header, query and network rules do not reach them.`, { text: kept.length === 1 ? 'Allow it' : 'Allow them', run: () => chrome.permissions.request({ origins: kept.map((o) => o + '/*') }) });
+            else if (here) say('access', 'ok', `It may act on ${host}. Other sites are limited in Chrome's own settings.`);
             else say('access', 'bad', host ? `It may not act on ${host}: Chrome's site access for it is limited.` : 'Chrome lets it act on some sites only.', { text: host ? 'Allow this site' : 'Allow all sites', run: () => chrome.permissions.request(host ? { origins: [new URL(url).origin + '/*'] } : ALL) });
         }
+
+        const never = host ? (((await quietly(() => chrome.runtime.sendMessage({ type: 'getWork' }), null)) || {}).work || {}).never || [] : [];
+        const listed = never.find((site) => global.SpliceTapSetup ? global.SpliceTapSetup.hostMatches(host, site) : site === host || site === host.replace(/:\d+$/, ''));
+        if (listed) say('never', 'bad', `SpliceTap never acts on ${host}: ${listed} is on your Never list.`, { text: 'Take it off', run: () => chrome.runtime.sendMessage({ type: 'setNever', site: listed, on: false }) });
 
         if (tab) {
             if (FORBIDDEN.test(url)) say('page', 'bad', 'The page in front is one that Chrome keeps every extension out of. Open a website.');

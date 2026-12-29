@@ -59,11 +59,14 @@ describe('the popup', () => {
             await press(popup, 'See the calls on this page'); // 1
             const panel = await opened('panel/panel.html');
             await waitFor(() => panel.evaluate(() => window.SpliceTapPanel && window.SpliceTapPanel.feed.connected), { label: 'the panel to reach the page' });
+            await practice.bringToFront(); // a page behind another one takes no clicks
             await pressAt(practice, '#again'); // the page is read again, now that someone looks
             await sees(panel, '.call-list', '/practice/orders.json');
             await waitFor(() => panel.evaluate(() => /orders\.json, 200/.test(document.querySelector('.call-list').innerHTML)), { label: 'the orders call to end' });
             await panel.evaluate(() => Array.from(document.querySelectorAll('.call')).find((c) => /orders\.json/.test(c.textContent)).querySelector('.more').click()); // 2
+            await panel.bringToFront();
             await press(panel, '500, server error', '[role="menu"]'); // 3
+            await practice.bringToFront();
             await waitFor(async () => { await pressAt(practice, '#again'); await new Promise((r) => setTimeout(r, 200)); return /could not load your orders/.test(await textOf(practice, '#orders')); }, { label: 'the broken screen' }); // 4
             await sees(practice, '#fail', 'The call failed with 500');
             // Its server takes no payment: that is the last thing to try.
@@ -101,8 +104,9 @@ describe('the popup', () => {
         await sees(popup, '#here', 'Setup check');
         await shot(popup, 'popup-check');
         expect(await serious(popup)).toEqual([]);
+        await press(popup, 'Take it off', '#here');
+        await waitFor(async () => (await h.bg({ type: 'getWork' })).work.never.length === 0, { label: 'the site to be off the list' });
         await pressAt(popup, '#closeCheck');
-        await ok(h, { type: 'setNever', site: '127.0.0.1', on: false });
     });
 
     test('feature 21: in Chrome\'s own side panel, it opens on a click, follows the tab, and lets go when closed', async () => {
