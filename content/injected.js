@@ -29,9 +29,11 @@
     const sharedPlaceholders = window.SpliceTapPlaceholders;
     const sharedPatch = window.SpliceTapPatch;
     const sharedPipeline = window.SpliceTapPipeline;
+    const sharedLive = window.SpliceTapLive;
     try { delete window.SpliceTapPlaceholders; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPatch; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPipeline; } catch (e) { /* non-configurable: leave it */ }
+    try { delete window.SpliceTapLive; } catch (e) { /* non-configurable: leave it */ }
 
     // Feature 35: "Reload without SpliceTap" and "Never here" leave a mark in
     // the site's own storage, read before anything is installed: with it,
@@ -1124,7 +1126,7 @@
     // Feature 15: WebSocket, on sites where Live connections is on. The relay
     // says so as the page starts (content/live-on.js); everywhere else
     // window.WebSocket is never touched. The sockets are in src/live.js.
-    const liveApi = window.SpliceTapLive;
+    const liveApi = sharedLive;
     let sockets = null;
     function startLive() {
         if (sockets || !liveApi || !liveApi.available || !spliceTapGlobalsReady) return;

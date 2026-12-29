@@ -61,7 +61,7 @@ describe('15 hostile files: each shows the right warning', () => {
         ['every site, as a regex', mock('s', { match: { url: '/.*/', method: '*' } }), ['Acts on every site']],
         ['every site, in parts', mock('s', { match: { url: '*', method: '*', parts: { path: { op: 'regex', value: '.*' } } } }), ['Acts on every site']],
         ['every site, sent elsewhere', redirect({ destination: 'https://evil.example/' }, { url: '*' }), ['Sends calls from any site to evil.example', 'Acts on every site']]
-    ])('%s', (name, rule, want, options) => expect(red(rule, options)).toEqual(want));
+    ])('%s', (name, rule, want, ...options) => expect(red(rule, options[0])).toEqual(want));
     test('sign-in headers added, and headers a rule may never touch', () => {
         const rule = { id: 'h', name: 'h', enabled: true, type: 'headers', match: { url: 'https://a.in/*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'Authorization', value: 'x' }, { op: 'remove', name: 'X-Trace' }], response: [] } };
         expect(R.review(rule)).toEqual({ red: [], notes: ['Sets request headers: Authorization', 'Removes request headers: X-Trace', 'One of them says who you are, or where the call comes from'] });

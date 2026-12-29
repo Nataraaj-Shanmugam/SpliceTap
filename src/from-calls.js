@@ -17,14 +17,15 @@
     const MAX_ANSWERS = 20;
 
     /** 128 bits of a text as hex: the same content always gets the same id. */
+    const imul = Math.imul;
     function fingerprint(text) {
         const s = typeof text === 'string' ? text : JSON.stringify(text);
         let out = '';
         for (const seed of [0x811c9dc5, 0x01234567, 0x89abcdef, 0x5bd1e995]) {
             let h = seed;
-            for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+            for (let i = 0; i < s.length; i++) h = imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
             h ^= h >>> 15;
-            out += (Math.imul(h, 0x2c1b3c6d) >>> 0).toString(16).padStart(8, '0');
+            out += (imul(h, 0x2c1b3c6d) >>> 0).toString(16).padStart(8, '0');
         }
         return out;
     }

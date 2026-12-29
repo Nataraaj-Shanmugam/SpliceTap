@@ -324,6 +324,7 @@ export const workspaceMethods = {
     },
 
     _touch() {
+        if (!Array.isArray(this.rules) || this.rules.length === 0) return; // nothing that could be left on
         const now = Date.now();
         if (now - (this.work.touched || 0) < 60 * 60 * 1000) return;
         this.work.touched = now;
