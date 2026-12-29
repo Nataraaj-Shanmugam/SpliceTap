@@ -29,12 +29,12 @@ const BUNDLES = [
     {
         out: 'content/main-world.bundle.js',
         world: 'MAIN',
-        sources: ['src/placeholders.js', 'src/patch.js', 'content/injected.js']
+        sources: ['src/placeholders.js', 'src/patch.js', 'src/pipeline.js', 'content/injected.js']
     },
     {
         out: 'content/relay.bundle.js',
         world: 'ISOLATED',
-        sources: ['src/matcher.js', 'src/rule-oracle.js', 'content/content.js']
+        sources: ['src/matcher.js', 'src/faults.js', 'src/tab-plan.js', 'src/rule-oracle.js', 'content/content.js']
     }
 ];
 

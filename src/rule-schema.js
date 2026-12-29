@@ -930,11 +930,11 @@
         }
         if (r.codeSees !== undefined && (r.codeSees !== 'answer' || mode !== 'code')) errors.push(`${prefix}"codeSees" can only be "answer", on a code response`);
         if (r.seed !== undefined && typeof r.seed !== 'string') errors.push(`${prefix}The seed must be text`);
+        if (r.sent !== undefined && r.sent !== 'never' && r.sent !== 'lost') errors.push(`${prefix}"Did the server get it?" must be "never" or "lost"`);
         if (r.fault !== undefined) {
             const f = r.fault;
             if (!isPlainObject(f) || !FAULT_KINDS.includes(f.kind)) errors.push(`${prefix}The failure must be one of ${FAULT_KINDS.join(', ')}`);
             else {
-                if (f.sent !== undefined && f.sent !== 'never' && f.sent !== 'lost') errors.push(`${prefix}"Did the server get it?" must be "never" or "lost"`);
                 if (f.kind === 'trickle' && !wholeNumber(f.ms, 100, LIMITS.DELAY_MAX)) errors.push(`${prefix}Trickling needs a time from 100 to ${LIMITS.DELAY_MAX} ms`);
             }
         }

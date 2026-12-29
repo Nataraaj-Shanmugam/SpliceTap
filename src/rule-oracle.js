@@ -59,15 +59,72 @@
      * the page, so the page side gets a key that names it instead of the code.
      */
     function forPage(rule) {
-        if (!rule || !rule.response || rule.response.mode !== 'code') return rule;
+        if (!rule) return rule;
+        if (rule.requestBody && rule.requestBody.mode === 'code') {
+            return Object.assign({}, rule, {
+                requestBody: Object.assign({}, rule.requestBody, { code: '', codeKey: codeKey(rule.requestBody.code || '') })
+            });
+        }
+        if (!rule.response) return rule;
+        // Feature 9: the page gets the answer in use, never the others.
+        if (rule.response.variants || rule.response.steps) {
+            const response = Object.assign({}, rule.response);
+            delete response.variants;
+            delete response.steps;
+            rule = Object.assign({}, rule, { response });
+        }
+        if (rule.response.mode !== 'code') return rule;
         const response = Object.assign({}, rule.response, { code: '', codeKey: codeKey(rule.response.code || '') });
         return Object.assign({}, rule, { response });
     }
 
+    const RESPONSE_EXTRAS = ['ops', 'replace', 'codeSees', 'fault', 'sent', 'file', 'stream', 'graphql', 'seed'];
+    // Placeholders that need more of the request than its address and method.
+    const REQUEST_TOKEN = /{{(?:request\.(?:body|header)|counter)/;
+    function bodyNeedsRequest(response) {
+        for (const field of ['bodyText', 'body', 'patch']) {
+            const value = response[field];
+            if (value === undefined || value === null) continue;
+            if (REQUEST_TOKEN.test(typeof value === 'string' ? value : JSON.stringify(value))) return true;
+        }
+        return false;
+    }
+
+    /** Does answering with this rule take the request's body? */
+    function readsBody(rule) {
+        const sources = [rule.response, rule.requestBody].concat(rule.response && Array.isArray(rule.response.variants) ? rule.response.variants : []);
+        return sources.some((r) => !!r && (r.mode === 'code' && (r.codeSees !== undefined || r === rule.requestBody) || bodyNeedsRequest(r)));
+    }
+
+    const emptyPatch = (r) => r.mode === 'patch' && r.patch !== null && typeof r.patch === 'object' && Object.keys(r.patch).length === 0;
+
+    /**
+     * Does deciding this call take the page side's newer pipeline
+     * (content/injected.js, runPlan)? Rules that use only what 0.1.0 had keep
+     * the path they always had.
+     */
+    function needsPipeline(rule) {
+        if (!rule) return false;
+        if (rule.adv === true || rule.also || rule.real) return true;
+        const r = rule.response;
+        if ((rule.type || 'mock') === 'mock' && r) {
+            for (const field of RESPONSE_EXTRAS) if (r[field] !== undefined && r[field] !== null) return true;
+            // Slow and nothing else: the real answer, later.
+            return (r.delay > 0 && emptyPatch(r)) || bodyNeedsRequest(r);
+        }
+        return !!(rule.redirect && (rule.redirect.via || rule.redirect.replace));
+    }
+
+    const usesGraphql = (match) => !!(match.graphql && typeof match.graphql === 'object'
+        && (match.graphql.operationName || match.graphql.type || match.graphql.hash || match.graphql.variables));
+    const isBatch = (text) => typeof text === 'string' && /^\s*\[/.test(text);
+    const hasSteps = (rule) => !!(rule && rule.response && rule.response.steps);
+
     function hasConditions(match) {
         return !!match && typeof match === 'object' && (
             (match.headers && typeof match.headers === 'object' && Object.keys(match.headers).length > 0) ||
-            (match.graphql && match.graphql.operationName) ||
+            (Array.isArray(match.headerRules) && match.headerRules.length > 0) ||
+            usesGraphql(match) ||
             !!match.payload ||
             (match.callFilter && typeof match.callFilter === 'object')
         );
@@ -97,6 +154,12 @@
      */
     function createRuleOracle(matcher, options) {
         const fixedHost = options && typeof options.pageHost === 'string' ? options.pageHost : null;
+        // What the tab adds to its rules: steps, recordings, shaky network
+        // (src/tab-plan.js). Absent only in a test that has no use for it.
+        const planApi = global.SpliceTapTabPlan;
+        const plan = planApi && global.SpliceTapFaults && typeof matcher.findMatchingPlan === 'function'
+            ? planApi.createTabPlan({ matcher, faults: global.SpliceTapFaults, on: options && options.on, now: options && options.now })
+            : null;
         let rules = [];
         let key = '[]';
         // PER-66: how many matching calls each call-filtered rule has seen in
@@ -128,6 +191,19 @@
             }
             rules = next;
             key = nextKey;
+            if (plan) plan.setRules(rules);
+            return summary();
+        }
+
+        /** The tab's part of the state (see src/setup.js tabState). Returns the summary. */
+        let oldShaky = null;
+        function setTab(tab, settings) {
+            if (plan) {
+                const old = planApi.shakyFromSettings(settings);
+                // One seed for as long as the old setting stays as it is.
+                oldShaky = old && oldShaky && oldShaky.percent === old.percent ? oldShaky : old;
+                plan.setTab(Object.assign({}, oldShaky ? { shaky: oldShaky } : null, tab));
+            }
             return summary();
         }
 
@@ -140,16 +216,27 @@
                 hasRedirect: false,
                 hasRequestBody: false
             };
+            // Held calls (feature 20) and code that rewrites requests (feature
+            // 11) take a call over before anything else happens to it.
+            if (plan && plan.hasHolds()) out.whole = true;
+            if (plan && (plan.actsAlone() || plan.hasHolds())) {
+                out.hasRules = true;
+                out.usesPayload = true;
+            }
             for (let i = 0; i < rules.length; i++) {
                 const rule = rules[i];
                 if (!rule || !rule.enabled) continue;
                 out.hasRules = true;
                 const match = rule.match || {};
                 if (match.headers && typeof match.headers === 'object' && Object.keys(match.headers).length > 0) out.usesHeaders = true;
-                if (match.graphql && match.graphql.operationName) out.usesGraphQL = true;
-                if (match.payload) out.usesPayload = true;
+                if (Array.isArray(match.headerRules) && match.headerRules.length > 0) out.usesHeaders = true;
+                if (usesGraphql(match)) out.usesGraphQL = true;
+                if (match.payload || readsBody(rule)) out.usesPayload = true;
                 if ((rule.type || 'mock') === 'redirect') out.hasRedirect = true;
-                if (rule.type === 'requestBody') out.hasRequestBody = true;
+                if (rule.type === 'requestBody') {
+                    out.hasRequestBody = true;
+                    if (rule.requestBody && (rule.requestBody.mode === 'code' || bodyNeedsRequest(rule.requestBody))) out.whole = true;
+                }
             }
             return out;
         }
@@ -183,7 +270,7 @@
                 if (query.targetId && rule && rule.id === query.targetId) break;
                 if (!rule || !rule.enabled || rule.type === 'requestBody') continue;
                 const match = rule.match || {};
-                if (!hasConditions(match)) continue;
+                if (!hasConditions(match) && !hasSteps(rule)) continue;
                 const ruleMethod = String(match.method || '*').toUpperCase();
                 if (ruleMethod !== '*' && ruleMethod !== method) continue;
                 if (matcher.matchUrl(query.url, match.url) || matcher.matchUrl(query.altUrl, match.url)) return true;
@@ -198,11 +285,13 @@
          */
         function bodyNeeded(query) {
             const method = String(query.method || '').toUpperCase();
+            // A recording and a held call go by the body too.
+            if (plan && (plan.actsAlone() || plan.hasHolds())) return true;
             for (let i = 0; i < rules.length; i++) {
                 const rule = rules[i];
                 if (!rule || !rule.enabled) continue;
                 const match = rule.match || {};
-                if (!((match.graphql && match.graphql.operationName) || match.payload)) continue;
+                if (!(usesGraphql(match) || match.payload || readsBody(rule))) continue;
                 const ruleMethod = String(match.method || '*').toUpperCase();
                 if (ruleMethod !== '*' && ruleMethod !== method) continue;
                 if (matcher.matchUrl(query.url, match.url) || matcher.matchUrl(query.altUrl, match.url)) return true;
@@ -221,9 +310,33 @@
             if (!query || typeof query !== 'object') return null;
             if (query.kind === 'ahead') return conditionalAhead(query);
             if (query.kind === 'needsBody') return bodyNeeded(query);
+            if (query.kind === 'hold') return plan ? plan.hold(query.phase, record(query, false)) : null;
+            if (query.kind === 'match' && plan) {
+                const counted = query.counted === true;
+                if (counted && query.whole !== true && isBatch(query.bodyText)) {
+                    // Feature 12: each operation of a batch is asked for, and
+                    // counted, by itself.
+                    const first = pageAnswer(plan.decide(record(query, false), false), query);
+                    if (first && first.batch) return first;
+                }
+                return pageAnswer(plan.decide(record(query, counted), counted), query);
+            }
             const find = query.kind === 'requestBody' ? matcher.findMatchingRequestBodyRule : matcher.findMatchingRule;
             if (typeof find !== 'function') return null;
             return forPage(withRegexVerdict(find(rules, record(query, query.counted === true)) || null));
+        }
+
+        /** The deciding rule as the page side takes it. */
+        function pageAnswer(rule, query) {
+            if (!rule) return null;
+            let out = forPage(withRegexVerdict(rule));
+            const batch = !!(rule.match && usesGraphql(rule.match) && query.whole !== true && isBatch(query.bodyText));
+            if (batch || needsPipeline(rule)) {
+                out = Object.assign({}, out, { adv: true, count: plan.count(rule.id) });
+                if (batch) out.batch = true;
+                if (out.also) out.also = { where: withRegexVerdict(out.also.where), wait: out.also.wait };
+            }
+            return out;
         }
 
         // REL-7: the page world does not load the matcher. A redirect whose
@@ -252,10 +365,10 @@
             return Object.assign({}, rule, { regexSafe: safe });
         }
 
-        return { setRules, summary, answer, rules: () => rules };
+        return { setRules, setTab, summary, answer, rules: () => rules, status: () => (plan ? plan.status() : null) };
     }
 
-    const api = { createRuleOracle, frameHost, codeKey, INTERCEPTOR_RULE_TYPES, isInterceptorRule };
+    const api = { createRuleOracle, frameHost, codeKey, INTERCEPTOR_RULE_TYPES, isInterceptorRule, needsPipeline };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

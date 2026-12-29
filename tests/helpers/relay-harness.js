@@ -48,6 +48,8 @@ function createRelay(options = {}) {
     win.postMessage = () => {};
     // The manifest loads these before content.js in the relay's world (SWS-1).
     win.SpliceTapMatcher = require(path.join(REPO_ROOT, 'src', 'matcher.js'));
+    require(path.join(REPO_ROOT, 'src', 'faults.js'));
+    require(path.join(REPO_ROOT, 'src', 'tab-plan.js'));
     win.SpliceTapRuleOracle = require(path.join(REPO_ROOT, 'src', 'rule-oracle.js'));
 
     const sent = [];

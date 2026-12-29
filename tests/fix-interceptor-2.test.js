@@ -490,7 +490,7 @@ describe('PER-54: chaos failures are logged as kind "chaos"', () => {
         const logged = h.collect(h.channels.log);
         await expect(h.fetch('https://example.test/api/any?token=abc')).rejects.toThrow(TypeError);
         expect(logged).toHaveLength(1);
-        expect(logged[0]).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Chaos mode', status: 'failed', method: 'GET' });
+        expect(logged[0]).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Shaky network', status: 'failed', method: 'GET' });
         expect(logged[0].elapsedMs).toBeGreaterThanOrEqual(0);
         expect(logged[0].url).not.toMatch(/abc/);
     });
@@ -504,7 +504,7 @@ describe('PER-54: chaos failures are logged as kind "chaos"', () => {
         xhr.send('x');
         expect((await done).status).toBe(0);
         expect(logged).toHaveLength(1);
-        expect(logged[0]).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Chaos mode', status: 'failed', method: 'POST' });
+        expect(logged[0]).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Shaky network', status: 'failed', method: 'POST' });
     });
 });
 
@@ -851,7 +851,7 @@ describe('PER-48: chaos mode only fails network requests', () => {
         const h = withRules([], { state: chaosOn });
         await expect(h.fetch('data:application/json,{"a":1}')).resolves.toBeDefined();
         await expect(h.fetch('blob:https://example.test/3f0c8b5e-1111-2222-3333-444455556666')).resolves.toBeDefined();
-        await expect(h.fetch('https://example.test/api/x')).rejects.toThrow(/Chaos/);
+        await expect(h.fetch('https://example.test/api/x')).rejects.toThrow(/Failed to fetch/);
     });
 
     test('XHR to a data: URL is untouched', async () => {

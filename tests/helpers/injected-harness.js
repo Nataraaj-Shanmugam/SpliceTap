@@ -21,6 +21,8 @@ const fs = require('fs');
 const path = require('path');
 
 const { createMockXHRClass, ProgressEventShim } = require('./mock-xhr');
+require('../../src/faults.js');
+require('../../src/tab-plan.js');
 const { createRuleOracle, frameHost } = require('../../src/rule-oracle.js');
 const codeBridge = require('../../src/code-bridge.js');
 const { loadEsmModule } = require('./load-esm');
@@ -126,6 +128,7 @@ function createInterceptor(options = {}) {
         // among them (REL-7): only the relay below has it.
         win.SpliceTapPlaceholders = require(path.join(REPO_ROOT, 'src', 'placeholders.js'));
         win.SpliceTapPatch = require(path.join(REPO_ROOT, 'src', 'patch.js'));
+        win.SpliceTapPipeline = require(path.join(REPO_ROOT, 'src', 'pipeline.js'));
     }
 
     const logs = [];
@@ -148,7 +151,9 @@ function createInterceptor(options = {}) {
         log: '__splicetap_log__:' + nonce,
         capture: '__splicetap_capture__:' + nonce,
         query: '__splicetap_query__:' + nonce,
-        answer: '__splicetap_answer__:' + nonce
+        answer: '__splicetap_answer__:' + nonce,
+        ask: '__splicetap_ask__:' + nonce,
+        reply: '__splicetap_reply__:' + nonce
     };
 
     // SWS-1: the relay keeps the rules and answers the interceptor's
@@ -156,8 +161,17 @@ function createInterceptor(options = {}) {
     // harness plays that relay with the shipped oracle and matcher. A
     // cross-world CustomEvent detail is a structured clone in Chrome; so here.
     const oracle = createRuleOracle(require(path.join(REPO_ROOT, 'src', 'matcher.js')), {
-        pageHost: frameHost(win)
+        pageHost: frameHost(win), on: options.on, now: options.now
     });
+    // What the relay answers later (files, linked servers, held calls): the
+    // test's `onAsk(kind, payload)`; without one, nothing is there to answer.
+    const asked = [];
+    doc.addEventListener(channels.ask, async (event) => {
+        const { id, kind, payload } = structuredClone(event.detail);
+        asked.push({ kind, payload });
+        const result = options.onAsk ? await options.onAsk(kind, payload, id) : null;
+        if (id > 0 && kind !== 'cancel') doc.dispatchEvent(new CustomEvent(channels.reply, { detail: structuredClone({ id, result }) }));
+    }, true);
     const queries = [];
     doc.addEventListener(channels.query, (event) => {
         const query = structuredClone(event.detail);
@@ -201,7 +215,8 @@ function createInterceptor(options = {}) {
      * go to the relay's oracle, the interceptor gets the summary.
      */
     function syncState(state) {
-        const { rules = [], ...rest } = state || {};
+        const { rules = [], tab, ...rest } = state || {};
+        oracle.setTab(structuredClone(tab || {}), rest.settings);
         const summary = oracle.setRules(structuredClone(rules));
         register(rules, rest.settings, rest.active);
         doc.dispatchEvent(new CustomEvent(channels.sync, {
@@ -239,6 +254,7 @@ function createInterceptor(options = {}) {
         xhrCalls,
         queries,
         oracle,
+        asked,
         BOOTSTRAP_EVENT,
         fetch: (...args) => win.fetch(...args),
         // Construct through window so the patched constructor is the one used.

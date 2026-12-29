@@ -237,10 +237,14 @@
         // RA-7: the background's ReDoS verdicts, so this frame's matcher does
         // not time every regex pattern again at its first request.
         const regexVerdicts = state.regexVerdicts && typeof state.regexVerdicts === 'object' ? state.regexVerdicts : null;
-        const summary = oracle ? oracle.setRules(rules, regexVerdicts) : { hasRules: false };
         const settings = state.settings || {};
+        // The tab's own part: scenario switches, shaky network, recordings,
+        // held calls (src/setup.js tabState).
+        const tab = state.tab && typeof state.tab === 'object' ? state.tab : {};
+        if (oracle) oracle.setTab(tab, settings);
+        const summary = oracle ? oracle.setRules(rules, regexVerdicts) : { hasRules: false };
         const detail = Object.assign({ active: state.active, settings }, summary);
-        appliedState = { active: state.active, rules, settings, version: state.version, regexVerdicts };
+        appliedState = { active: state.active, rules, tab, settings, version: state.version, regexVerdicts };
         forwardedAny = true;
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
     }

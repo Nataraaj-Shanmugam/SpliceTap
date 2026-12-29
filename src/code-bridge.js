@@ -16,7 +16,7 @@
  * shared document, the same way the relay answers it:
  *
  *   __splicetap_code_ping__    cancelable; cancelled here = the bridge is up
- *   __splicetap_code_run__     { seq, ruleId, key, request }
+ *   __splicetap_code_run__     { seq, ruleId, key, request, response? }
  *   __splicetap_code_result__  { seq, ok: true, value }
  *                              { seq, ok: false, error }
  *                              { seq, invalid: true }   registered, but did not parse
@@ -100,7 +100,7 @@
                 return;
             }
             Promise.resolve()
-                .then(() => fn.call(undefined, ask.request))
+                .then(() => fn.call(undefined, ask.request, ask.response))
                 .then((value) => {
                     let out;
                     try {

@@ -53,15 +53,34 @@ export function expectEntry(rules) {
  */
 export function codeEntry(rule) {
     const code = rule.response.code;
-    return `globalThis.__spliceTapCodeBridge && globalThis.__spliceTapCodeBridge.define(${JSON.stringify(rule.id)}, ${JSON.stringify(code)}, async function (request) {"use strict";\n${code}\n});`;
+    return `globalThis.__spliceTapCodeBridge && globalThis.__spliceTapCodeBridge.define(${JSON.stringify(rule.id)}, ${JSON.stringify(code)}, async function (request, response) {"use strict";\n${code}\n});`;
 }
 
-export function codeRules(rules, isEffective) {
-    return (Array.isArray(rules) ? rules : []).filter((rule) => rule && rule.enabled
-        && (rule.type || 'mock') === 'mock'
-        && rule.response && rule.response.mode === 'code'
-        && typeof rule.response.code === 'string' && rule.response.code.trim() !== ''
-        && (typeof isEffective !== 'function' || isEffective(rule)));
+/**
+ * Every piece of code the effective rules carry, as { id, response: { code } }:
+ * a code response, the code of each named answer (feature 9) and code that
+ * rewrites a request (feature 11). `allowed(rule, code)` may refuse a piece
+ * (code that came in a file waits for approval, feature 32).
+ */
+export function codeRules(rules, isEffective, allowed) {
+    const out = [];
+    const add = (rule, code) => {
+        if (typeof code !== 'string' || code.trim() === '') return;
+        if (out.some((piece) => piece.id === rule.id && piece.response.code === code)) return;
+        if (typeof allowed === 'function' && !allowed(rule, code)) return;
+        out.push({ id: rule.id, response: { code } });
+    };
+    for (const rule of Array.isArray(rules) ? rules : []) {
+        if (!rule || !rule.enabled || (typeof isEffective === 'function' && !isEffective(rule))) continue;
+        const type = rule.type || 'mock';
+        if (type === 'requestBody' && rule.requestBody && rule.requestBody.mode === 'code') add(rule, rule.requestBody.code);
+        if (type !== 'mock' || !rule.response) continue;
+        if (rule.response.mode === 'code') add(rule, rule.response.code);
+        for (const variant of Array.isArray(rule.response.variants) ? rule.response.variants : []) {
+            if (variant && variant.mode === 'code') add(rule, variant.code);
+        }
+    }
+    return out;
 }
 
 /** The code rules the registration should carry for this state. */

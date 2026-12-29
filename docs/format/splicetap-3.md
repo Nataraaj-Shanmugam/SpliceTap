@@ -87,10 +87,11 @@ version 2: `statusCode`, `statusText`, `headers`, `body`, `bodyText`, `delay`
 
 | Field | Meaning |
 |---|---|
-| `ops` | patch mode, after `patch`: a list of `{ "op": ..., "path": "orders[*].price", ... }`. `set` (`value`), `remove`, `rename` (`to`), `first` (`n`), `repeat` (`n`), `shuffle` (`seed`), `emptyLists` (no path: every list in the top two levels), `null`, `type` (another type), `negate` |
+| `ops` | patch mode, after `patch`: a list of `{ "op": ..., "path": "orders[*].price", ... }`. `set` (`value`), `remove`, `rename` (`to`), `first` (`n`), `repeat` (`n`), `shuffle` (`seed`), `emptyLists` (no path: every list in the top two levels), `null`, `type` (another type), `negate`. `"$first"` as a path is the first plain value, `"data.$first"` the first member of `data` |
 | `replace` | patch mode, any text: `[{ "find": "...", "with": "...", "regex": false }]` |
 | `codeSees` | code mode: `"answer"` when the function is `(request, response)` and the real answer is fetched first |
 | `fault` | what goes wrong, see below |
+| `sent` | "did the server get it?": `"lost"` sends the request and throws its answer away; absent or `"never"`: it is not sent (patch mode always sends it) |
 | `file` | the body is a file: `{ "id": "sha256", "name": "bill.pdf", "type": "application/pdf", "size": 12345, "date": "...", "download": "bill.pdf" }`; its bytes are in `files` |
 | `stream` | the body arrives in pieces: `{ "kind": "sse" / "text", "items": [{ "wait": 200, "event": "price", "id": "1", "retry": 3000, "data": "..." }], "repeat": 1, "end": "close" / "break" / "open" }` |
 | `graphql` | `{ "data": ..., "errors": [...] }`: the body is made of these two |
@@ -101,10 +102,9 @@ version 2: `statusCode`, `statusText`, `headers`, `body`, `bodyText`, `delay`
 
 A rule with `steps` may not have `match.callFilter`: one rule, one counter.
 
-`fault` is `{ "kind": K, "sent": "never" / "lost" }`. `K` is `offline`,
-`never` (never answers), `half` (drops after half the body), `trickle`
-(`"ms"`: how long the body takes). With `"sent": "lost"` the server gets the
-request and its answer is thrown away.
+`fault` is `{ "kind": K }`. `K` is `offline`, `never` (never answers), `half`
+(drops after half the body), `trickle` (`"ms"`: how long the body takes). In
+patch mode `half` and `trickle` act on the real answer.
 
 ### The other types
 

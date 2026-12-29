@@ -28,8 +28,10 @@
     // injection guard so a second load's globals are removed as well.
     const sharedPlaceholders = window.SpliceTapPlaceholders;
     const sharedPatch = window.SpliceTapPatch;
+    const sharedPipeline = window.SpliceTapPipeline;
     try { delete window.SpliceTapPlaceholders; } catch (e) { /* non-configurable: leave it */ }
     try { delete window.SpliceTapPatch; } catch (e) { /* non-configurable: leave it */ }
+    try { delete window.SpliceTapPipeline; } catch (e) { /* non-configurable: leave it */ }
 
     // SWS-1 / REL-7: rule matching happens in the relay (src/rule-oracle.js,
     // ISOLATED world), and so does the ReDoS check: an answered rule with a
@@ -300,6 +302,8 @@
     let DEACTIVATE_EVENT = null;
     let QUERY_EVENT = null;  // SWS-1: "which rule decides this request?"
     let ANSWER_EVENT = null; // SWS-1: the relay's synchronous answer
+    let ASK_EVENT = null;    // what the relay has to fetch or wait for: a file, a linked server, a held call
+    let REPLY_EVENT = null;
 
     // PER-32: set once the relay reports that its extension is gone (reloaded,
     // updated or removed). Sticky: nothing can bring this frame's relay back.
@@ -323,7 +327,10 @@
         _anyRuleUsesGraphQL: false,
         _hasRedirectRules: false,
         _hasRequestBodyRules: false, // F3
-        _anyRuleUsesPayload: false // B2-F7
+        _anyRuleUsesPayload: false, // B2-F7
+        // Calls may have to be taken over from their start (held calls, code
+        // that rewrites requests).
+        _whole: false
     };
 
     // EARLY: until this realm has applied its first state, an async fetch,
@@ -444,31 +451,8 @@
         }
     }
 
-    // Helper: Better randomness for chaos mode
-    function getSecureRandom() {
-        if (window.crypto && window.crypto.getRandomValues) {
-            const array = new Uint32Array(1);
-            window.crypto.getRandomValues(array);
-            return array[0] / (0xffffffff + 1);
-        }
-        return Math.random();
-    }
-
-    // PER-48: chaos mode simulates network failures, so it only touches
-    // http(s) requests. It failed blob: and data: fetches, which never reach
-    // the network.
-    function isNetworkUrl(url) {
-        return typeof url === 'string' && /^https?:/i.test(url);
-    }
-
-    // Helper: is chaos mode currently enabled? (used by the zero-rule early-out
-    // so chaos mode still fires even when the user has no regular rules — P-1)
-    function isChaosModeActive() {
-        return !!(tmState.settings && tmState.settings.chaosMode && tmState.settings.chaosMode.enabled);
-    }
-
     // Capture mode: record real responses so a rule can be built from one,
-    // instead of hand-writing a mock body from scratch. Like chaos mode it has
+    // instead of hand-writing a mock body from scratch. It has
     // no rule dependency — the whole point is to use it BEFORE any rule exists —
     // so it has to gate the zero-rule early-outs too.
     //
@@ -583,6 +567,15 @@
             status,
             ...(outcome ? outcomeFields(outcome) : null)
         };
+        // Feature 9: which of the rule's answers it was.
+        if (typeof rule.answerName === 'string') detail.note = slice(`Answer "${rule.answerName}"` + (detail.note ? '. ' + detail.note : ''), 0, LOG_NOTE_MAX);
+        // PER-54, feature 14: a shaken call, a recorded answer and a refusal
+        // belong to no rule of the person's.
+        if (rule.shaky !== undefined || rule.played !== undefined || rule.refused === true) {
+            detail.kind = rule.shaky !== undefined ? 'chaos' : 'recording';
+            detail.ruleId = null;
+            if (rule.shaky !== undefined && !(status > 0)) detail.status = 'failed';
+        }
         emit(LOG_INTERCEPTION_EVENT, detail);
     }
 
@@ -603,22 +596,6 @@
         }
         if (typeof outcome.note === 'string') fields.note = slice(outcome.note, 0, LOG_NOTE_MAX);
         return fields;
-    }
-
-    // PER-54: a chaos-mode failure left no trace in the log.
-    function logChaos(url, method, startedAt) {
-        if (!LOG_INTERCEPTION_EVENT) return;
-        const detail = {
-            ts: Date.now(),
-            url: sanitizeUrlForLog(url),
-            method,
-            kind: 'chaos',
-            ruleId: null,
-            ruleName: 'Chaos mode',
-            status: 'failed',
-            ...outcomeFields({ __proto__: null, startedAt })
-        };
-        emit(LOG_INTERCEPTION_EVENT, detail);
     }
 
     /**
@@ -804,6 +781,7 @@
      */
     function findRule(request, rawUrl, pass, counted) {
         const query = matchRequest(request, rawUrl);
+        if (request.whole === true) query.whole = true; // a batch that cannot be split
         query.kind = pass === 'requestBody' ? 'requestBody' : 'match';
         query.counted = counted === true;
         const rule = askRelay(query);
@@ -850,6 +828,74 @@
         pendingSeq = -1;
         pendingAnswer = null;
         return answer === undefined ? null : answer;
+    }
+
+    // Asked of the relay and answered later. `kind`: 'body' (a stored file's
+    // bytes), 'link' (a call SpliceTap's own worker makes) or 'hold'. Resolves
+    // null when there is no relay any more; rejects when the page gives up.
+    const asks = new NativeMap();
+    let askSeq = 0;
+
+    function onReply(event) {
+        const detail = eventDetail(event);
+        const id = ownValue(detail, 'id');
+        const done = reflectApply(mapGet, asks, [id]);
+        if (typeof done !== 'function') return;
+        reflectApply(mapDelete, asks, [id]);
+        done(ownValue(detail, 'result'));
+    }
+
+    function askLater(kind, payload, signal) {
+        return new Promise((resolve, reject) => {
+            if (!ASK_EVENT || orphaned) {
+                resolve(null);
+                return;
+            }
+            const id = ++askSeq;
+            const onAbort = () => {
+                reflectApply(mapDelete, asks, [id]);
+                emit(ASK_EVENT, { __proto__: null, id, kind: 'cancel' });
+                reject(abortError(signal));
+            };
+            reflectApply(mapSet, asks, [id, (result) => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve(replyValue(result));
+            }]);
+            if (signal) {
+                if (signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            emit(ASK_EVENT, { __proto__: null, id, kind, payload });
+        });
+    }
+
+    /** A reply without prototypes; its bytes stay as they are. */
+    function replyValue(result) {
+        if (result === null || typeof result !== 'object') return null;
+        const out = objectCreate(null);
+        const keys = objectKeys(result);
+        for (let i = 0; i < keys.length; i++) {
+            const value = result[keys[i]];
+            out[keys[i]] = value instanceof NativeArrayBuffer ? value : toNullProto(value, true);
+        }
+        return out;
+    }
+
+    /** Said to the relay, with nothing expected back. */
+    function tellRelay(kind, payload) {
+        if (ASK_EVENT && !orphaned) emit(ASK_EVENT, { __proto__: null, id: 0, kind, payload });
+    }
+
+    /** Feature 20: does a "pause here" want this call? */
+    function askHold(request, rawUrl, phase) {
+        const query = matchRequest(request, rawUrl);
+        query.kind = 'hold';
+        query.phase = phase;
+        const hold = askRelay(query);
+        return hold && typeof hold === 'object' ? toNullProto(hold) : null;
     }
 
     /** PER-66: does this rule only apply to some of its calls? */
@@ -1025,6 +1071,9 @@
         }
         const text = typeof body === 'string' ? body : jsonStringify(body);
         if (typeof text !== 'string' || indexOf(text, '{{') === -1) return text === undefined ? '' : text;
+        if (typeof body === 'string' && details && details.json === true && typeof processDynamicResponseToString === 'function') {
+            return processDynamicResponseToString(text, details, true); // JSON text already
+        }
         const processed = processDynamicResponse(body, details);
         return typeof processed === 'string' ? processed : jsonStringify(toNullProto(processed));
     }
@@ -1199,6 +1248,22 @@
             init.body = await request.clone().arrayBuffer();
         }
         return init;
+    }
+
+    /** A request's headers and body as they go to SpliceTap's own worker (feature 30). */
+    async function bytesToSend(headers, body) {
+        const out = objectCreate(null);
+        const sent = new NativeHeaders(headers === undefined || headers === null ? undefined : headers);
+        out.body = null;
+        if (body !== undefined && body !== null) {
+            const packed = new Response(body);
+            const type = packed.headers.get('content-type');
+            if (type !== null && !sent.has('content-type')) sent.set('Content-Type', type);
+            out.body = await packed.arrayBuffer();
+        }
+        out.headers = {};
+        sent.forEach((value, key) => { out.headers[key] = value; });
+        return out;
     }
 
     // --- F3: request-body rules ---
@@ -2417,7 +2482,7 @@
     }, true);
 
     /** One run of the rule's code in the bridge: resolves the bridge's answer record. */
-    function bridgeRun(rule, key, request) {
+    function bridgeRun(rule, key, request, seen) {
         return new Promise((resolve) => {
             const seq = ++codeSeq;
             const timer = setTimeout(() => {
@@ -2430,6 +2495,7 @@
             ask.ruleId = rule && typeof rule.id === 'string' ? rule.id : '';
             ask.key = key;
             ask.request = request;
+            if (seen !== undefined) ask.response = seen; // feature 11: the real answer
             emit(CODE_RUN_EVENT, ask);
         });
     }
@@ -2442,7 +2508,7 @@
     function codeFunction(rule, key) {
         if (!tmState.settings || tmState.settings.allowCodeResponses !== true) return noteRecord(CODE_OFF_NOTE);
         if (!bridgePresent()) return noteRecord(CODE_UNAVAILABLE_NOTE);
-        return (request) => bridgeRun(rule, key, request);
+        return (request, seen) => bridgeRun(rule, key, request, seen);
     }
 
     /** A request body as text for code: text, bytes (UTF-8), URLSearchParams or a Blob; else null. */
@@ -2542,6 +2608,7 @@
             text = `${body}`;
         }
         const out = objectCreate(null);
+        out.envelope = body !== value || isEnvelope(value);
         out.status = status;
         out.statusText = status === 200 ? 'OK' : '';
         out.headers = withDefaultContentType(headers, json ? 'application/json' : 'text/plain');
@@ -2555,14 +2622,27 @@
      * Run compiled code: a response record, or a {note} record when it threw
      * (or returned something that cannot be a response).
      */
-    async function runCode(fn, request, rule) {
+    async function runCode(fn, request, rule, seen) {
+        const answer = await runRaw(fn, request, seen);
+        if (answer.note !== undefined) return answer;
         try {
-            const answer = await fn(request);
+            return codeResponse(answer.value, rule);
+        } catch (error) {
+            return noteRecord(codeThrewNote(error));
+        }
+    }
+
+    /** What the code returned, as { value }, or a {note} record. */
+    async function runRaw(fn, request, seen) {
+        try {
+            const answer = await fn(request, seen);
             if (ownValue(answer, 'note') !== undefined) return answer;
             if (ownValue(answer, 'missing') === true) return noteRecord(CODE_STALE_NOTE);
             if (ownValue(answer, 'invalid') === true) return noteRecord(CODE_INVALID_NOTE);
             if (ownValue(answer, 'ok') !== true) return noteRecord(CODE_THREW_NOTE + slice(`${ownValue(answer, 'error')}`, 0, CODE_MESSAGE_MAX));
-            return codeResponse(ownValue(answer, 'value'), rule);
+            const out = objectCreate(null);
+            out.value = ownValue(answer, 'value');
+            return out;
         } catch (error) {
             return noteRecord(codeThrewNote(error));
         }
@@ -2573,11 +2653,47 @@
     const nativeTimeoutAccessor = (originalXHR && originalXHR.prototype &&
         Object.getOwnPropertyDescriptor(originalXHR.prototype, 'timeout')) || null;
 
+    // Everything newer than 0.1.0 that happens to a call: src/pipeline.js.
+    const stringReplaceChars = (text, bad, put) => {
+        let out = '';
+        for (let i = 0; i < text.length; i++) out += contains(bad, text[i]) ? put : text[i];
+        return out;
+    };
+    const joinText = (list, separator) => {
+        let out = '';
+        for (let i = 0; i < list.length; i++) out += (i > 0 ? separator : '') + list[i];
+        return out;
+    };
+    const plainHeaders = (headers) => {
+        const record = {};
+        headers.forEach((value, key) => { record[key] = value; });
+        return record;
+    };
+    const pipeline = spliceTapGlobalsReady && sharedPipeline ? sharedPipeline.createPipeline({
+        abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, findRule,
+        hasNoBody, headerValue, isJsonMime, logInterception, matches, mimeEssence, overrideResponse, patchedHeaders,
+        patchSkipReason, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
+        rewriteRequestBody, ruleMarker, runCode, runRaw, sleepAbortable, slice, utf8Bytes, withDefaultContentType,
+        jsonMergePatchText,
+        applyAnswerOps: sharedPatch.applyAnswerOps,
+        replaceText: sharedPatch.replaceText,
+        splitArray: sharedPatch.splitArray,
+        seeded: sharedPatch.seeded,
+        ask: askLater,
+        tell: tellRelay,
+        exec: (regex, text) => reflectApply(regexpExec, regex, [text]),
+        fileName: (name) => stringReplaceChars(`${name}`, ['"', '\\', '\r', '\n'], '_'),
+        join: joinText,
+        plainHeaders,
+        plainRecord: (record) => objectAssign({}, record),
+        upper: (text) => reflectApply(stringToUpperCase, text, [])
+    }) : null;
+
     // --- INTERCEPTOR: FETCH ---
     if (spliceTapGlobalsReady) {
         // Sync outer wrapper: P-1/P-2. Bails to the real fetch, with zero
         // extra allocation, before any promise/array/object is created, for
-        // the common "installed but nothing to do" case. Chaos mode has no
+        // the common "installed but nothing to do" case. A shaky network has no
         // rule dependency, so it must still gate this bail (correctness).
         // PER-7: named and sized like the native fetch (name 'fetch', length 1).
         // SWS-6: method syntax, so it has no `prototype` and `new fetch()`
@@ -2589,7 +2705,7 @@
                     const held = snapshotFetchArgs(this, args); // EARLY
                     return isArray(held) ? heldFetch(this, held) : held;
                 }
-                if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
+                if (!tmState.active || (!tmState.hasRules && !isCaptureArmed())) {
                     return originalFetch.apply(this, args);
                 }
                 const call = snapshotFetchArgs(this, args);
@@ -2774,7 +2890,7 @@
             const init = args[1];
             const signal = (init && init.signal) || (args[0] instanceof NativeRequest ? requestSignal(args[0]) : null);
             await holdForState(signal);
-            if (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed())) {
+            if (!tmState.active || (!tmState.hasRules && !isCaptureArmed())) {
                 return reflectApply(originalFetch, thisArg, args);
             }
             return reflectApply(handleInterceptedFetch, thisArg, [startedAt, args, true]);
@@ -2794,21 +2910,13 @@
             // absolute URL; rawUrl is the fallback for relative patterns.
             const url = resolveUrl(rawUrl);
             const method = ((config && config.method) || (isRequestObj && resource.method) || 'GET').toUpperCase();
+            const self = this;
 
             // Q-13: honor AbortController/signal on the mock/patch paths (the
             // real originalFetch calls below already honor it themselves).
             const signal = (config && config.signal) || (isRequestObj ? requestSignal(resource) : null);
             if (signal && signal.aborted) {
                 return Promise.reject(abortError(signal));
-            }
-
-            // 1. Chaos Mode Check — network requests only (PER-48).
-            if (tmState.settings?.chaosMode?.enabled && isNetworkUrl(url)) {
-                if (getSecureRandom() < (tmState.settings.chaosMode.failureRate || 0.1) && relayAlive()) {
-                    log(`Chaos Mode: Blocked ${url}`);
-                    logChaos(url, method, startedAt);
-                    return Promise.reject(new TypeError('Failed to fetch (SpliceTap Chaos Mode)'));
-                }
             }
 
             // 2. Read request headers into a lowercase-keyed plain object —
@@ -2828,6 +2936,12 @@
                 if (bodyText === null) {
                     log('A rule matches on the request body, but this request body could not be read as text', { url, method });
                 }
+            }
+
+            if (tmState._whole && pipeline && !(config && config[REDIRECT_HOPS])) {
+                const call = fetchCall(self, args, { __proto__: null, startedAt, resource, config, isRequestObj, rawUrl, url, method, signal, bodyText });
+                const taken = pipeline.takesWhole(call);
+                if (taken && relayAlive()) return pipeline.whole(call, taken);
             }
 
             // F3: the request-body pass, before the main first-match, which
@@ -2863,6 +2977,55 @@
             return bodyRule ? logWhenSettled(outcome, bodyRule, url, method, { startedAt, note: bodyNote }) : outcome;
         }
 
+        /** A fetch as src/pipeline.js takes it (see its header). */
+        function fetchCall(thisArg, args, context) {
+            const { startedAt, resource, config, isRequestObj, rawUrl, url, method, signal, bodyText } = context;
+            const call = objectCreate(null);
+            call.url = url;
+            call.rawUrl = rawUrl;
+            call.method = method;
+            call.bodyText = bodyText;
+            const kind = config && config.body !== undefined && config.body !== null ? bodyKind(config.body) : null;
+            call.bodyIsText = typeof bodyText === 'string' && (kind === 'text' || (kind === null && isRequestObj));
+            call.signal = signal;
+            call.startedAt = startedAt;
+            call.keepalive = !!((config && config.keepalive) || (isRequestObj && resource.keepalive));
+            let headers = null;
+            call.headers = () => headers || (headers = collectRequestHeaders(resource, config, isRequestObj));
+            const changedInit = async (changes) => {
+                const init = objectCreate(null);
+                if (isRequestObj) objectAssign(init, await requestInit(resource));
+                if (config) copyRequestInit(init, config);
+                if (changes.method !== undefined) init.method = changes.method;
+                if (changes.headers !== undefined) init.headers = buildHeadersSafe(changes.headers);
+                if (changes.body !== undefined) init.body = changes.body;
+                const finalMethod = init.method === undefined ? 'GET' : init.method;
+                if (finalMethod === 'GET' || finalMethod === 'HEAD') delete init.body;
+                return init;
+            };
+            call.send = async (changes) => {
+                if (!changes || objectKeys(changes).length === 0) return reflectApply(originalFetch, thisArg, args);
+                return reflectApply(originalFetch, thisArg, [changes.url !== undefined ? changes.url : url, await changedInit(changes)]);
+            };
+            call.bodyBytes = async (changes) => {
+                const init = await changedInit(changes || EMPTY_RECORD);
+                return bytesToSend(init.headers, method === 'GET' || method === 'HEAD' ? null : init.body);
+            };
+            call.follow = (rule, status, location) => {
+                const mode = (config && config.redirect) || (isRequestObj ? resource.redirect : 'follow');
+                if (mode === 'error') {
+                    logInterception(rule, url, method, status, { __proto__: null, note: "Redirect refused — the request's redirect mode is 'error'" });
+                    return Promise.reject(new TypeError('Failed to fetch'));
+                }
+                if (mode === 'manual') {
+                    logInterception(rule, url, method, status);
+                    return opaqueRedirect(url);
+                }
+                return followMockedRedirect(thisArg, rule, status, url, method, location, resource, config, isRequestObj, startedAt);
+            };
+            return call;
+        }
+
         // The main first-match pass over mock/block/delay/redirect, on the
         // request as the F3 pass left it.
         async function fetchMainPass(args, context) {
@@ -2886,6 +3049,9 @@
             }
 
             const effectiveType = rule.type || 'mock';
+
+            // Anything 0.1.0 did not have is carried out by src/pipeline.js.
+            if (rule.adv && pipeline) return pipeline.run(fetchCall(this, args, context), rule, null);
 
             // 5. Branch on rule.type
             if (effectiveType === 'block') {
@@ -3080,11 +3246,11 @@
             }
             const xhr = reflectConstruct(originalXHR, [], new.target);
             // P-1/P-10: a pristine native XHR (zero own-property overrides)
-            // when there's nothing this instance could ever need to do. Chaos
+            // when there's nothing this instance could ever need to do. A shaky
             // mode has no rule dependency, so it must still gate this bail.
             // EARLY: before the first state every instance is taken over, so
             // its send() can wait for it.
-            if (stateApplied && (!tmState.active || (!tmState.hasRules && !isChaosModeActive() && !isCaptureArmed()))) {
+            if (stateApplied && (!tmState.active || (!tmState.hasRules && !isCaptureArmed()))) {
                 return xhr;
             }
             if (!stateApplied && realmDetached()) return xhr; // RA-1: nothing will ever answer here
@@ -4173,6 +4339,96 @@
             finishMock(text, status, statusText, headers, raw.buffer, real.url);
         }
 
+        /** This request as src/pipeline.js takes it (see its header). */
+        function xhrCall(body) {
+            const call = objectCreate(null);
+            call.url = requestAbsUrl;
+            call.rawUrl = requestUrl;
+            call.method = requestMethod;
+            call.bodyText = xhrBodyText(body);
+            call.bodyIsText = typeof body === 'string';
+            call.startedAt = sendStart;
+            call.keepalive = false;
+            const headers = objectCreate(null);
+            const names = objectKeys(requestHeaders);
+            for (let i = 0; i < names.length; i++) headers[lower(names[i])] = requestHeaders[names[i]];
+            call.headers = () => headers;
+            return call;
+        }
+
+        /**
+         * Hand the request to src/pipeline.js: this wrapper owns it from here,
+         * and the Response that comes back is delivered as a real one is.
+         */
+        function runXhrPipeline(call, body, start) {
+            takeOver(body);
+            const gen = generation;
+            const stale = () => gen !== generation || mockDone;
+            const control = new AbortController();
+            patchAbort = control;
+            call.signal = control.signal;
+            const sent = (changes) => {
+                const ch = changes || EMPTY_RECORD;
+                const method = ch.method !== undefined ? ch.method : requestMethod;
+                const bodyless = method === 'GET' || method === 'HEAD';
+                const extracted = bodyless ? null : requestBody;
+                const init = objectCreate(null);
+                init.method = method;
+                init.headers = ch.headers !== undefined ? buildHeadersSafe(ch.headers) : headersForFetch(ch.body !== undefined ? null : extracted);
+                if (!bodyless) init.body = ch.body !== undefined ? ch.body : (extracted ? extracted.body : undefined);
+                init.credentials = xhr.withCredentials ? 'include' : 'same-origin';
+                init.signal = control.signal;
+                return init;
+            };
+            call.send = (changes) => originalFetch(changes && changes.url !== undefined ? changes.url : requestAbsUrl, sent(changes));
+            call.bodyBytes = (changes) => {
+                const init = sent(changes);
+                return bytesToSend(init.headers, init.body);
+            };
+            call.follow = (rule, status, location) => followMockedRedirect(window, rule, status, requestAbsUrl, requestMethod, location,
+                requestAbsUrl, sent(null), false, sendStart);
+            armTimeout();
+            start().then((response) => {
+                if (stale()) return undefined;
+                return deliverStreaming(response, responseHeaderRecord(response), stale);
+            }, () => {
+                if (!stale()) failRequest('error');
+            });
+        }
+
+        /** A synchronous XHR cannot wait: what can be answered at once is, the rest goes to the server. */
+        function sendAtOnce(call, rule, body, sendArgs) {
+            const type = rule.type || 'mock';
+            if (type === 'block') {
+                takeOver(body);
+                logInterception(rule, requestUrl, requestMethod, 0, xhrTiming());
+                failRequest('error');
+                return undefined;
+            }
+            const made = pipeline.atOnce(call, rule);
+            if (made !== null) {
+                takeOver(body);
+                logInterception(rule, requestUrl, requestMethod, made.failed ? 0 : made.status, xhrTiming());
+                if (made.failed) failRequest('error');
+                else finishMock(hasNoBody(made.status, requestMethod) ? '' : made.text, made.status, made.statusText, made.headers);
+                return undefined;
+            }
+            const where = type === 'redirect' ? rule : (rule.also ? rule.also.where : null);
+            const moves = where && !(where.redirect && where.redirect.via) && (type !== 'mock' || (rule.response && rule.response.mode === 'patch'));
+            const newUrl = moves ? pipeline.newAddress(where, call) : null;
+            logAtLoadend(rule, requestAbsUrl, requestMethod, {
+                __proto__: null, startedAt: sendStart, redirectedTo: newUrl === null ? undefined : newUrl,
+                note: type === 'redirect' && moves ? undefined : 'Not applied: a synchronous request cannot wait, so it went to the server'
+            });
+            if (newUrl !== null) {
+                reflectApply(originalOpen, xhr, [openMethod, newUrl, ...openRest]);
+                for (let i = 0; i < requestHeaderList.length; i++) reflectApply(originalSetRequestHeader, xhr, requestHeaderList[i]);
+                requestUrl = newUrl;
+                requestAbsUrl = resolveUrl(newUrl);
+            }
+            return reflectApply(originalSend, xhr, sendArgs);
+        }
+
         // RA-3: a send() held for the first state fires loadstart from inside
         // send(), as natively; when the request then leaves through the
         // native send(), that one's own loadstart is the second, and is
@@ -4264,7 +4520,7 @@
 
                 // PER-66: a call-filtered redirect is decided by send(),
                 // which counts the call.
-                if (first && (first.type || 'mock') === 'redirect' && !hasCallFilter(first) &&
+                if (first && (first.type || 'mock') === 'redirect' && !first.adv && !tmState._whole && !hasCallFilter(first) &&
                     !conditionalRuleAhead(first, requestAbsUrl, requestUrl, requestMethod) &&
                     relayAlive()) {
                     const newUrl = computeRedirectUrl(requestAbsUrl, first, requestUrl);
@@ -4433,18 +4689,15 @@
             }
             sendStart = held ? resumedFrom : Date.now();
 
-            // Chaos Mode check (moved from open()) — network requests only (PER-48).
-            if (tmState.settings?.chaosMode?.enabled && isNetworkUrl(requestAbsUrl) &&
-                getSecureRandom() < (tmState.settings.chaosMode.failureRate || 0.1) &&
-                relayAlive()) {
-                log(`Chaos Mode: Blocked XHR ${requestUrl}`);
-                takeOver(body);
-                mockTimeout = later(() => {
-                    mockTimeout = null;
-                    logChaos(requestAbsUrl, requestMethod, sendStart);
-                    failRequest('error');
-                }, 100);
-                return undefined;
+            // Held calls and code that rewrites requests take it over first.
+            if (tmState._whole && pipeline && requestIsAsync) {
+                const call = xhrCall(body);
+                const taken = pipeline.takesWhole(call);
+                if (taken && relayAlive()) {
+                    pendingRedirect = null;
+                    runXhrPipeline(call, body, () => pipeline.whole(call, taken));
+                    return undefined;
+                }
             }
 
             // F3: the request-body pass, before the main first-match below,
@@ -4533,6 +4786,16 @@
                     });
                 }
                 return reflectApply(originalSend, this, sendArgs);
+            }
+
+            // Anything 0.1.0 did not have is carried out by src/pipeline.js.
+            if (rule.adv && pipeline) {
+                const call = xhrCall(body);
+                if (requestIsAsync) {
+                    runXhrPipeline(call, body, () => pipeline.run(call, rule, null));
+                    return undefined;
+                }
+                return sendAtOnce(call, rule, body, sendArgs);
             }
 
             const effectiveType = rule.type || 'mock';
@@ -5257,6 +5520,7 @@
         tmState._hasRedirectRules = ownValue(payload, 'hasRedirect') === true;
         tmState._hasRequestBodyRules = ownValue(payload, 'hasRequestBody') === true;
         tmState._anyRuleUsesPayload = ownValue(payload, 'usesPayload') === true; // B2-F7
+        tmState._whole = ownValue(payload, 'whole') === true;
         markStateApplied(); // EARLY: release what was held, and hold nothing again
 
         if (tmState.settings.debugMode) {
@@ -5290,6 +5554,9 @@
         DEACTIVATE_EVENT = '__splicetap_deactivate__:' + nonce;
         QUERY_EVENT = '__splicetap_query__:' + nonce;
         ANSWER_EVENT = '__splicetap_answer__:' + nonce;
+        ASK_EVENT = '__splicetap_ask__:' + nonce;
+        REPLY_EVENT = '__splicetap_reply__:' + nonce;
+        document.addEventListener(REPLY_EVENT, onReply, true);
         document.addEventListener(SYNC_STATE_EVENT, onSyncState, true);
         document.addEventListener(ANSWER_EVENT, onAnswer, true);
         document.addEventListener(DEACTIVATE_EVENT, onDeactivate, true);
@@ -5308,6 +5575,13 @@
         tmState._hasRedirectRules = false;
         tmState._hasRequestBodyRules = false;
         tmState._anyRuleUsesPayload = false;
+        tmState._whole = false;
+        if (REPLY_EVENT) document.removeEventListener(REPLY_EVENT, onReply, true);
+        // Nothing asked will be answered now: every held call goes on.
+        const waiting = [];
+        asks.forEach((done) => { waiting[waiting.length] = done; });
+        asks.clear();
+        for (let i = 0; i < waiting.length; i++) waiting[i](null);
         document.removeEventListener(SYNC_STATE_EVENT, onSyncState, true);
         if (ANSWER_EVENT) document.removeEventListener(ANSWER_EVENT, onAnswer, true);
         markStateApplied(); // EARLY: no state is coming; let held requests go

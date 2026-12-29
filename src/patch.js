@@ -476,7 +476,7 @@
                 const node = nodeAt(at[p]);
                 if (typeof step === 'string') {
                     if (node.kind !== 'object') continue;
-                    let last = -1;
+                    let last = step === '$first' && node.members.length > 0 ? 0 : -1;
                     for (let m = 0; m < node.members.length; m++) if (node.members[m].key === step) last = m;
                     if (last !== -1) next[next.length] = { __proto__: null, list: node.members, index: last, owner: node };
                     else if (s === steps.length - 1) next[next.length] = { __proto__: null, list: node.members, index: -1, owner: node, key: step };
@@ -522,6 +522,25 @@
             steps.length = steps.length - 1;
         }
         return false;
+    }
+
+    /** The items of a JSON array as they are written, or null when `text` is not one (feature 12). */
+    function splitArray(text) {
+        try {
+            if (!isArray(jsonParse(text))) return null;
+        } catch (e) {
+            return null;
+        }
+        const out = bareArray();
+        const open = skipSpace(text, 0);
+        let i = skipSpace(text, open + 1);
+        while (stringCharCodeAt(text, i) !== CLOSE_BRACKET) {
+            const end = skipValue(text, i);
+            out[out.length] = stringSlice(text, i, end);
+            i = skipSpace(text, end);
+            if (stringCharCodeAt(text, i) === COMMA) i = skipSpace(text, i + 1);
+        }
+        return out;
     }
 
     /** A small seeded generator (mulberry32 over an FNV-1a hash): the same seed gives the same numbers everywhere. */
@@ -716,7 +735,7 @@
 
     const api = {
         jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase,
-        applyAnswerOps, parsePath, pathText, replaceText, seeded
+        applyAnswerOps, parsePath, pathText, replaceText, seeded, splitArray
     };
 
     if (typeof module !== 'undefined' && module.exports) {
