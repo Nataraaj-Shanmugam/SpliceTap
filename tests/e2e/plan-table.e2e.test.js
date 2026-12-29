@@ -22,7 +22,7 @@ describe('100 cases', () => {
         await h.extensionEval(async (s) => { await chrome.storage.local.set({ spliceTapSettings: s }); }, { ...settings, allowCodeResponses: true });
         await h.bg({ type: 'settingsUpdated', settings: { ...settings, allowCodeResponses: true } });
         await ok(h, { type: 'setRules', rules: file.rules });
-        await ok(h, { type: 'setSite', site: '127.0.0.1', live: true });
+        await ok(h, { type: 'setSite', list: 'live', site: '127.0.0.1', on: true });
         const got = await h.bg({ type: 'getRules' });
         expect(got.rules.length).toBe(file.rules.length);
         page = await h.browser.newPage();

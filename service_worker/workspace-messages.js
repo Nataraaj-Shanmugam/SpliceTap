@@ -15,6 +15,7 @@ import { Workspace, environmentErrors, siteOf, LIMITS } from './workspace.js';
 import { bytesOf, fromBase64, toBase64 } from '../src/body-store.js';
 import { libraryMethods, LIBRARY_MESSAGES } from './library.js';
 import { sweepMethods, SWEEP_MESSAGES } from './sweep.js';
+import { EXPLAIN_MESSAGES } from './explain.js';
 import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
@@ -1052,7 +1053,7 @@ export const PAGE_MESSAGES = {
 };
 
 Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, { _bodiesOf: (value) => bodiesOf(value) });
-Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES);
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES, EXPLAIN_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

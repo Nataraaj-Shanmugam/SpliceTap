@@ -68,7 +68,7 @@ describe('what it must never do', () => {
 
     test('not one write from load 2 on: fetch, synchronous XHR, form, beacon, worker, service worker, socket', async () => {
         await open('/writer');
-        await waitFor(() => new Set(app.writes).size >= 7, { label: 'every way of writing to work without SpliceTap' });
+        await waitFor(() => new Set(app.writes).size >= 8, { label: 'every way of writing to work without SpliceTap' });
         const id = await tabId(h, page);
         await ok(h, { type: 'startCheck', tabId: id });
         await waitFor(async () => { const s = await state(h); return s.check && s.check.first ? s : null; }, { timeout: 60000, label: 'load 1' });
@@ -78,7 +78,9 @@ describe('what it must never do', () => {
         expect(got.check.rows.filter((r) => /write/.test(r.url)).every((r) => !r.tick)).toBe(true);
         const check = await cases(h, got, ['500', 'empty']);
         expect(check.runs[0].cells.map((c) => c.word)).not.toContain('Could not run');
-        expect(app.writes.filter((w) => w !== '/write/leaving')).toEqual([]);
+        // At the end the tab goes back and loads as on any day, writes and all.
+        await waitFor(() => app.writes.includes('/write/fetch'), { label: 'the page to be back at work' });
+        expect(app.writes.slice(0, app.writes.lastIndexOf('(load)')).filter((w) => w !== '/write/leaving' && w !== '(load)')).toEqual([]);
         expect(await rulesLeft(h)).toBe(0);
     });
 

@@ -12,7 +12,7 @@ const { exportHar } = require('../../src/exporters/har');
 const PORT = 4173;
 const BASE = `http://127.0.0.1:${PORT}`;
 const list = { items: [{ id: 1, name: 'Lamp', price: 1200 }, { id: 2, name: 'Table', price: 8400 }], total: 2 };
-const rule = (n, type, match, more) => ({ id: 'r' + n, name: 'Rule ' + n, enabled: true, type, match: { method: '*', url: `*/api/${n}*`, ...match }, ...more });
+const rule = (n, type, match, more) => ({ id: 'r' + n, name: 'Rule ' + n, enabled: true, type, match: { method: '*', url: n === 1 ? '*/api/1' : `*/api/${n}*`, ...match }, ...more });
 const reply = (response) => ({ response: { mode: 'static', statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: '', ...response } });
 const named = (id, body) => ({ id, name: id, mode: 'static', statusCode: 200, headers: {}, body });
 

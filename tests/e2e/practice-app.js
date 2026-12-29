@@ -74,6 +74,7 @@ function startPracticeApp() {
         }
         const m = /^\/(good|weak)\/(\d+)$/.exec(url.pathname);
         if (m) return send('text/html', page(`${m[1]} ${m[2]}`, (m[1] === 'good' ? GOOD : WEAK)[Number(m[2]) - 1]));
+        if (url.pathname === '/writer') writes.push('(load)');
         if (url.pathname === '/writer') return send('text/html', WRITER);
         if (url.pathname === '/ready-made') return send('text/html', '<!doctype html><title>Ready made</title><h1>All here already</h1>');
         if (url.pathname === '/clock') return send('text/html', page('clock', "const d = await get(); show(rows(d) + '<li id=clock>' + Math.random() + '</li>');"));

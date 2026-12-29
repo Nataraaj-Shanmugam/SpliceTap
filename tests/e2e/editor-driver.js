@@ -117,6 +117,8 @@ async function click(page, id) {
     const point = await inShadow(page, (root, elId) => {
         const el = root.getElementById(elId);
         if (!el) return null;
+        // "More conditions" and the like, as a person would open them.
+        for (let d = el.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) if (!el.closest('summary')) d.open = true;
         el.scrollIntoView({ block: 'center' });
         const r = el.getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -139,6 +141,7 @@ async function fill(page, id, value) {
     const kind = await inShadow(page, (root, elId, v) => {
         const el = root.getElementById(elId);
         if (!el) return 'missing';
+        for (let d = el.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
         if (el.tagName === 'SELECT') {
             el.value = v;
             el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -185,8 +188,9 @@ async function errorText(page) {
     });
 }
 
-/** Which type-scoped fields are visible right now. */
+/** Which type-scoped fields can be reached right now, the folded parts unfolded. */
 async function visibleFieldIds(page) {
+    await inShadow(page, (root) => { for (const id of ['tmMore', 'tmWorks']) if (root.getElementById(id)) root.getElementById(id).open = true; });
     return inShadow(page, (root) => Array.from(root.querySelectorAll('input, select, textarea'))
         .filter((el) => el.offsetParent !== null)
         .map((el) => el.id)

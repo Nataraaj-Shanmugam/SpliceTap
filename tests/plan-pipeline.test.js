@@ -247,7 +247,7 @@ describe.each(both)('feature 13 over %s: ways a call goes wrong', (way) => {
             expect(got.ms).toBeGreaterThanOrEqual(45);
         } else {
             const control = new AbortController();
-            setTimeout(() => control.abort(), 50);
+            setTimeout(() => control.abort(), 90);
             expect((await p.viaFetch(URL1, { signal: control.signal })).failed).toBe('AbortError');
             expect(p.log.map((e) => e.note)).toEqual(['Never answers', 'The page gave up after 0.1 s']);
         }

@@ -69,7 +69,8 @@
         redirect: 'redirect',
         headers: 'headersMod',
         queryparams: 'queryParams',
-        requestBody: 'requestBody'
+        requestBody: 'requestBody',
+        socket: 'socket' // rule-editor-more.js
     };
 
     // B2-F7: the resource types a rule can be limited to, in the order shown.
@@ -340,6 +341,8 @@
         if (/^Response headers/i.test(m)) return mapRow('tmResHeaders', rule && rule.response && rule.response.headers);
         if (/^Match request headers/i.test(m)) return mapRow('tmMatchHeaders', rule && rule.match && rule.match.headers);
 
+        const newer = global.SpliceTapRuleEditorMore && global.SpliceTapRuleEditorMore.fieldFor(m);
+        if (newer) return newer;
         if (/^Rule name/i.test(m)) return 'tmName';
         if (/^Unknown rule type/i.test(m)) return 'tmType';
         // B3-GROUPS: every message about a rule's groupId opens "Group id".
@@ -1444,6 +1447,7 @@
         // next non-Escape input rather than for a fixed 4 s that nobody was told about.
         let closeArmed = false;
         let closeWarningShown = false;    // PER-84: the unsaved-changes message is what's in the error box
+        let more = null;                  // the newer parts of the form (src/rule-editor-more.js)
         let settings = null;              // F4: the extension settings, once read; null until then
 
         const $ = (id) => shadow && shadow.getElementById(id);
@@ -1517,7 +1521,7 @@
                 if (!el.id || DRAFT_SKIP.test(el.id)) return;
                 values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
             });
-            return { v: 1, name: values.tmName || '', editingRule, values, templateUndo };
+            return Object.assign({ v: 1, name: values.tmName || '', editingRule, values, templateUndo }, more && { more: more.capture() });
         }
 
         function flushDraft() {
@@ -1579,6 +1583,13 @@
             shadow.appendChild(wrap);
 
             mountPoint().appendChild(hostEl);
+            const moreApi = global.SpliceTapRuleEditorMore;
+            more = moreApi ? moreApi.install({
+                $, root: shadow, send, markDirty, collect,
+                fillAnswer: (r, keepName) => { fillAnswer(r, keepName); applyTypeVisibility(); more.refresh(); },
+                readAnswer: (problems, before) => readAnswer(before || {}, problems),
+                saveAsNew: () => save({ asNew: true }), saveTemplate
+            }) : null;
 
             $('tmClose').addEventListener('click', () => close(false));
             $('tmCancel').addEventListener('click', () => close(false));
@@ -1589,7 +1600,13 @@
             });
             $('tmTemplate').addEventListener('change', (e) => {
                 const id = e.target.value;
-                if (id) applyTemplate(id);
+                const mine = id.startsWith('my:') ? myTemplates.find((t) => 'my:' + t.id === id) : null;
+                if (mine) {
+                    const name = $('tmName').value;
+                    populate(Object.assign({}, mine.rule, { name: name || mine.rule.name }));
+                    $('tmTitle').textContent = editingRule ? 'Edit Rule' : 'New Rule';
+                    markDirty();
+                } else if (id) applyTemplate(id);
                 e.target.value = ''; // a template is a starting point, not a mode
             });
             $('tmType').addEventListener('change', () => applyTypeVisibility());
@@ -1847,6 +1864,7 @@
             // Hints that exist only in some states are linked only then.
             linkDescriptions(method);
             refreshCodeNote();
+            if (more) more.visibility();
         }
 
         /**
@@ -1960,6 +1978,8 @@
 
         function setFieldError(id, message) {
             const el = controlFor(id);
+            const folded = el && el.closest('details:not([open])');
+            if (folded) folded.open = true; // feature 5: a mistake is never hidden
             if (!el || el.offsetParent === null) return false; // hidden: the user could never reach it
             let err = $(id + 'Err');
             if (!err) {
@@ -2540,6 +2560,24 @@
             }
         }
 
+        /** One answer of a mock, into the form. */
+        function fillAnswer(res) {
+            $('tmStatus').value = res.statusCode || 200;
+            $('tmDelay').value = res.delay || 0;
+            $('tmMode').value = res.mode || 'static';
+            kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
+            // RD-2: a JSON body as it was written, keys in its order (the
+            // stored object's keys come back sorted); older rules have none.
+            $('tmBody').value = res.body === undefined
+                ? ''
+                : (typeof res.body === 'string' ? res.body
+                    : (typeof res.bodyText === 'string' ? res.bodyText : JSON.stringify(res.body, null, 2)));
+            $('tmPatch').value = res.patch && (!more || Object.keys(res.patch).length > 0) ? JSON.stringify(res.patch, null, 2) : '';
+            $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
+            $('tmCode').value = typeof res.code === 'string' ? res.code : '';
+            if (more) more.fillAnswer(res);
+        }
+
         function populate(rule, prefillUrl) {
             const r = rule || {};
             const type = r.type || 'mock';
@@ -2568,24 +2606,12 @@
             $('tmCallMode').value = ['first', 'after', 'every'].includes(callFilter.mode) ? callFilter.mode : '';
             $('tmCallN').value = Number.isInteger(callFilter.n) ? callFilter.n : 3;
 
-            const res = r.response || {};
-            $('tmStatus').value = res.statusCode || 200;
-            $('tmDelay').value = res.delay || 0;
-            $('tmMode').value = res.mode || 'static';
             $('tmGraphql').value = (match.graphql && match.graphql.operationName) || '';
             // PER-64: the header lists are rows (or JSON, when the rows cannot hold them).
             kvLoad('tmMatchHeaders', match.headers);
-            kvLoad('tmResHeaders', res.headers || { 'Content-Type': 'application/json' });
             renderGroups(typeof r.groupId === 'string' ? r.groupId : ''); // B3-GROUPS
-            // RD-2: a JSON body as it was written, keys in its order (the
-            // stored object's keys come back sorted); older rules have none.
-            $('tmBody').value = res.body === undefined
-                ? ''
-                : (typeof res.body === 'string' ? res.body
-                    : (typeof res.bodyText === 'string' ? res.bodyText : JSON.stringify(res.body, null, 2)));
-            $('tmPatch').value = res.patch ? JSON.stringify(res.patch, null, 2) : '';
-            $('tmPatchStatus').value = Number.isInteger(res.patchStatus) ? res.patchStatus : ''; // B2-F8
-            $('tmCode').value = typeof res.code === 'string' ? res.code : '';
+            if (more) more.fill(rule || null);
+            fillAnswer(r.response || {});
 
             // F3
             const rb = r.requestBody || {};
@@ -2615,6 +2641,60 @@
             showTryResult([]);
 
             applyTypeVisibility();
+            if (more) more.refresh();
+        }
+
+        /** One answer of a mock, from the form; `before`: fields it does not show are kept. */
+        function readAnswer(before, problems) {
+            const mode = $('tmMode').value;
+            // Patch mode hides the Status Code field, so a bad value there
+            // could not be fixed; it falls back to the field's default.
+            // F4: code mode hides the Status Code and Response Headers
+            // fields too (the code returns both), so neither can be fixed
+            // from the form: the status falls back to 200, and headers the
+            // form cannot show are not parsed.
+            const statusCode = mode === 'patch' || mode === 'code'
+                ? (parseWholeNumber($('tmStatus').value).value || 200)
+                : readInteger('tmStatus', 'Status Code', problems);
+            const delay = readInteger('tmDelay', 'Delay (ms)', problems);
+            const response = Object.assign({}, before, {
+                statusCode,
+                // CQ-2: derived from the code, not hardcoded 'OK'.
+                statusText: (global.SpliceTapTemplates && global.SpliceTapTemplates.getStatusText(statusCode)) || '',
+                headers: mode === 'code'
+                    ? kvValue('tmResHeaders', {}, [], 'Response Headers')
+                    : kvValue('tmResHeaders', {}, problems, 'Response Headers'),
+                delay: delay || 0, // blank means no delay
+                mode
+            });
+            // B2-F8: only patch mode has a status override, and only a
+            // filled field sets one (empty keeps the real response's).
+            delete response.patchStatus;
+            if (mode === 'patch') {
+                response.patch = parseJson('tmPatch', 'Response Patch', {}, problems);
+                delete response.body;
+                delete response.code;
+                const override = readInteger('tmPatchStatus', 'Patch status', problems);
+                if (Number.isFinite(override)) response.patchStatus = override;
+            } else if (mode === 'code') {
+                // Kept exactly as typed (indentation matters to nobody but
+                // the author); a blank one is left '' for the schema to refuse.
+                const code = $('tmCode').value;
+                response.code = code.trim() ? code : '';
+                delete response.body;
+                delete response.patch;
+            } else {
+                response.body = readBody($('tmBody').value);
+                delete response.patch;
+                delete response.code;
+            }
+            // RD-2: a JSON body is also kept as the text typed, which is
+            // what is served: chrome.storage sorts the object's keys.
+            delete response.bodyText;
+            if (response.body !== null && typeof response.body === 'object') {
+                response.bodyText = $('tmBody').value.trim();
+            }
+            return more ? more.readAnswer(response, problems) : response;
         }
 
         /**
@@ -2712,55 +2792,7 @@
             }
 
             if (type === 'mock') {
-                const mode = $('tmMode').value;
-                // Patch mode hides the Status Code field, so a bad value there
-                // could not be fixed; it falls back to the field's default.
-                // F4: code mode hides the Status Code and Response Headers
-                // fields too (the code returns both), so neither can be fixed
-                // from the form: the status falls back to 200, and headers the
-                // form cannot show are not parsed.
-                const statusCode = mode === 'patch' || mode === 'code'
-                    ? (parseWholeNumber($('tmStatus').value).value || 200)
-                    : readInteger('tmStatus', 'Status Code', problems);
-                const delay = readInteger('tmDelay', 'Delay (ms)', problems);
-                const response = Object.assign({}, (editingRule && editingRule.response) || {}, {
-                    statusCode,
-                    // CQ-2: derived from the code, not hardcoded 'OK'.
-                    statusText: (global.SpliceTapTemplates && global.SpliceTapTemplates.getStatusText(statusCode)) || '',
-                    headers: mode === 'code'
-                        ? kvValue('tmResHeaders', {}, [], 'Response Headers')
-                        : kvValue('tmResHeaders', {}, problems, 'Response Headers'),
-                    delay: delay || 0, // blank means no delay
-                    mode
-                });
-                // B2-F8: only patch mode has a status override, and only a
-                // filled field sets one (empty keeps the real response's).
-                delete response.patchStatus;
-                if (mode === 'patch') {
-                    response.patch = parseJson('tmPatch', 'Response Patch', {}, problems);
-                    delete response.body;
-                    delete response.code;
-                    const override = readInteger('tmPatchStatus', 'Patch status', problems);
-                    if (Number.isFinite(override)) response.patchStatus = override;
-                } else if (mode === 'code') {
-                    // Kept exactly as typed (indentation matters to nobody but
-                    // the author); a blank one is left '' for the schema to refuse.
-                    const code = $('tmCode').value;
-                    response.code = code.trim() ? code : '';
-                    delete response.body;
-                    delete response.patch;
-                } else {
-                    response.body = readBody($('tmBody').value);
-                    delete response.patch;
-                    delete response.code;
-                }
-                // RD-2: a JSON body is also kept as the text typed, which is
-                // what is served: chrome.storage sorts the object's keys.
-                delete response.bodyText;
-                if (response.body !== null && typeof response.body === 'object') {
-                    response.bodyText = $('tmBody').value.trim();
-                }
-                rule.response = response;
+                rule.response = readAnswer((editingRule && editingRule.response) || {}, problems);
             } else if (type === 'requestBody') {
                 // F3: only the part the chosen mode uses is stored.
                 const mode = $('tmReqMode').value;
@@ -2791,6 +2823,7 @@
                 // it stays what it was.
                 if ($('tmQpRemoveAll').checked) rule.queryParams.removeAll = true;
             }
+            if (more) more.apply(rule, problems);
 
             return { rule, problems };
         }
@@ -2819,7 +2852,7 @@
             btn.textContent = isSaving ? 'Saving…' : 'Save Rule';
         }
 
-        async function save() {
+        async function save(how) {
             clearError();
 
             let rule;
@@ -2854,10 +2887,26 @@
                 }
             }
 
+            // Feature 5: broken JSON is saved as text only on purpose.
+            const broken = more ? more.hold(rule) : null;
+            if (broken) {
+                reportProblems([broken]);
+                return;
+            }
+            if (how && how.asNew) {
+                rule.id = newRuleId();
+                if (editingRule && rule.name === editingRule.name) rule.name = `${rule.name} copy`.slice(0, L().NAME_MAX || 200);
+                for (const field of ['created', 'dnrRuleId', 'packId']) delete rule[field];
+                rule.hitCount = 0;
+                rule.created = new Date().toISOString();
+            }
+
             // PER-61: a mock or block rule on a pattern that answers a whole site
             // is held back once, with a warning; the same pattern again is kept.
             if (rule.type === 'mock' || rule.type === 'block') {
-                const scope = wholeSiteScope(rule.match && rule.match.url);
+                // A host, a path or another condition makes a whole-site pattern narrow.
+                const narrow = rule.match && ['parts', 'headerRules', 'headers', 'graphql', 'payload'].some((key) => rule.match[key] !== undefined);
+                const scope = narrow ? null : wholeSiteScope(rule.match && rule.match.url);
                 if (scope && wholeSiteAsked !== rule.match.url) {
                     warnWholeSite(scope, rule.match.url);
                     return;
@@ -2866,7 +2915,7 @@
 
             setSaving(true);
             try {
-                if (editingRule && editingRule.id) {
+                if (editingRule && editingRule.id && !(how && how.asNew)) {
                     const stillExists = await ruleStillExistsUpstream(editingRule.id);
                     if (!stillExists) {
                         showError('This rule was deleted elsewhere and no longer exists. Close this editor and create a new rule instead of saving this edit.');
@@ -2897,6 +2946,43 @@
                 reportProblems(rejected, 'Failed to save: ' + e.message);
                 setSaving(false);
             }
+        }
+
+        /** Feature 5: this rule as a starting point for others. */
+        async function saveTemplate() {
+            clearError();
+            const { rule, problems } = collect();
+            if (problems.length) { reportProblems(problems); return; }
+            for (const field of ['id', 'enabled', 'created', 'lastModified', 'contentModified', 'hitCount', 'dnrRuleId', 'groupId', 'packId']) delete rule[field];
+            try {
+                const response = await send({ type: 'saveTemplate', template: { name: rule.name || 'My template', rule } });
+                if (!response || response.success === false) throw new Error((response && response.error) || 'It could not be saved');
+                const button = $('tmSaveTemplate');
+                if (button) button.textContent = 'Saved as my template';
+                await loadTemplates();
+            } catch (e) {
+                showError('Failed to save the template: ' + e.message);
+            }
+        }
+
+        let myTemplates = [];
+        async function loadTemplates() {
+            const state = await send({ type: 'getWork' }).catch(() => null);
+            myTemplates = (state && state.work && Array.isArray(state.work.templates)) ? state.work.templates : [];
+            const select = $('tmTemplate');
+            if (!select) return;
+            const old = select.querySelector('optgroup');
+            if (old) old.remove();
+            if (myTemplates.length === 0) return;
+            const group = document.createElement('optgroup');
+            group.label = 'My templates';
+            for (const t of myTemplates) {
+                const option = document.createElement('option');
+                option.value = 'my:' + t.id;
+                option.textContent = t.name;
+                group.appendChild(option);
+            }
+            select.appendChild(group);
         }
 
         // ---- Try a URL (B2-F10 / PER-59) ------------------------------------
@@ -3170,6 +3256,7 @@
             // The template the draft was started from is still the one to replace.
             templateUndo = isPlainObj(draft.templateUndo) ? draft.templateUndo : null;
             hideDraftOffer();
+            if (more) more.restore(draft.more);
             applyTypeVisibility();
             clearError();
             markDirty(); // it is unsaved work again, and the draft keeps being kept
@@ -3262,6 +3349,7 @@
             applySettings();
             maybeShowHint();
             offerDraft(); // PER-63
+            if (more) loadTemplates();
 
             const nameInput = $('tmName');
             if (nameInput) nameInput.focus();
