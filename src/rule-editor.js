@@ -1256,8 +1256,6 @@
                 <span class="tm-hint" id="tmCallHint">Counted per page, from when it loads; the count starts again when the page reloads or your rules change. Calls the rule skips go on to later rules.</span>
               </div>
 
-              ${kvMarkup('tmResHeaders')}
-
               <!-- PER-60: the response a capture recorded, to copy from while
                    writing the body or patch. Read-only and collapsible; shown
                    only when the editor was opened with a referenceBody
@@ -1275,6 +1273,9 @@
                 <label for="tmBody">Response Body</label>
                 <textarea id="tmBody" rows="7" placeholder='{"id": 1, "name": "Test User"}'></textarea>
               </div>
+
+              <!-- Feature 5: the answer first, what goes with it after. -->
+              ${kvMarkup('tmResHeaders')}
 
               <div class="tm-field" data-types="mock" id="tmPatchField">
                 <label for="tmPatch">Response Patch (JSON Merge Patch)</label>
