@@ -593,6 +593,11 @@ const AXE_SOURCE = require('fs').readFileSync(require.resolve('axe-core/axe.min.
  */
 async function auditA11y(page, { include, disableRules = [] } = {}) {
     await page.evaluate(AXE_SOURCE);
+    // Colours on their way from one to another are nobody's contrast.
+    await page.evaluate(() => Promise.race([
+        new Promise((done) => requestAnimationFrame(() => Promise.all(document.getAnimations().filter((a) => a.effect && a.effect.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(done))),
+        new Promise((done) => setTimeout(done, 1500))
+    ]));
     return page.evaluate(async (inc, disabled) => {
         const rules = {};
         for (const id of disabled) rules[id] = { enabled: false };

@@ -85,6 +85,9 @@ describe.each(Object.keys(OLD))('a profile of %s', (version) => {
         putInPlace(dir);
         h = await open();
         expect(h.extensionId).toBe(id);
+        // Chrome may still run the old worker for a moment, or until the next start.
+        const isNew = () => waitFor(async () => { const r = await h.bg({ type: 'listBackups' }); return r && r.backups && r.backups.length > 0; }, { timeout: 8000, label: 'the new version to be at work' });
+        await isNew().catch(async () => { await h.close(); h = await open(); await isNew(); });
         const has = await waitFor(async () => { const r = await h.bg({ type: 'getRules' }); return r && r.rules && r.rules.length > 0 ? r.rules : null; }, { label: 'the rules to be read' });
         const heart = (r) => [r.id, r.name, r.enabled, r.type || 'mock', r.match.url, r.match.method, r.response ? [r.response.statusCode, typeof r.response.body === 'string' ? r.response.body.length : r.response.body] : null, r.headersMod || null];
         expect(has.map(heart)).toEqual(had.map(heart));

@@ -143,6 +143,56 @@ describe('the manager', () => {
         expect(wrong).toEqual([]);
     });
 
+    test('feature 29: a pack linked to a file: saved there twice it is the same to the byte; changed by someone else, it says so', async () => {
+        await ok(h, { type: 'setRules', rules: [{ ...mock('one', '*/api/one'), id: 'one' }] });
+        const made = await ok(h, { type: 'savePack', pack: { name: 'Team', version: '1' }, rules: ['one'] });
+        await open('#packs');
+        // Chrome's own window cannot be pressed in a test; the file is real, in the site's own folder.
+        await page.evaluate(async () => {
+            const dir = await window.navigator.storage.getDirectory();
+            window.__file = await dir.getFileHandle('team.splice.json', { create: true });
+            window.showSaveFilePicker = async () => window.__file;
+            for (const name of ['queryPermission', 'requestPermission']) if (!window.FileSystemHandle.prototype[name]) window.FileSystemHandle.prototype[name] = async () => 'granted';
+        });
+        const text = () => page.evaluate(async () => (await window.__file.getFile()).text());
+        await sees(page, '#packs', 'Team');
+        await press(page, 'Link a file', '#packs');
+        const pass = () => page.evaluate(() => { const b = document.querySelector('dialog[open] .primary'); if (b) b.click(); return !!b; });
+        await waitFor(async () => { await pass(); return (await text()).length > 0; }, { label: 'the file to be written' });
+        const first = await text();
+        expect(JSON.parse(first).pack.name).toBe('Team');
+        await sees(page, '#packs', 'The same as here');
+        await press(page, 'Save to the linked file', '#packs');
+        await waitFor(async () => { await pass(); return page.evaluate(() => !document.querySelector('dialog[open]')); }, { label: 'the second save' });
+        await sees(page, '#packs', 'The same as here');
+        expect(await text()).toBe(first);
+        await page.evaluate(async (t) => { const s = await window.__file.createWritable(); await s.write(t.replace('"version": "1"', '"version": "2"').replace('"version":"1"', '"version":"2"')); await s.close(); window.dispatchEvent(new Event('focus')); }, first);
+        await sees(page, '#packs', 'The linked file has changed.');
+        await press(page, 'Open what changed', '#packs');
+        await sees(page, '#main', /version 1 of "Team". This is version 2/);
+        expect([!!made, wrong]).toEqual([true, []]);
+    });
+
+    test('feature 22: a folder removed by mistake comes back; the page tag and Shaky network are switched here', async () => {
+        await ok(h, { type: 'saveGroup', group: { id: 'g', name: 'Checkout' } });
+        await ok(h, { type: 'setRules', rules: [{ ...mock('one', '*/api/one'), id: 'one', groupId: 'g' }], groups: [{ id: 'g', name: 'Checkout', enabled: true }] });
+        await open('#rules');
+        await press(page, 'Folders');
+        await press(page, 'Remove', 'dialog');
+        await waitFor(async () => (await h.bg({ type: 'getRules' })).groups.length === 0, { label: 'the folder to go' });
+        await press(page, 'Undo');
+        await waitFor(async () => { const now = await h.bg({ type: 'getRules' }); return now.groups.length === 1 && now.rules[0].groupId === 'g'; }, { label: 'the folder to be back with its rule' });
+        await page.keyboard.press('Escape');
+        await go('#settings');
+const flip = async (id) => { const at = `[data-setting="${id}"] button`; await page.waitForSelector(at); await page.$eval(at, (b) => b.click()); };
+        await flip('chaos');
+        await waitFor(async () => { const { settings } = await h.bg({ type: 'getRules' }); return settings.chaosMode && settings.chaosMode.enabled && settings.chaosMode.failureRate; }, { label: 'shaky network to be on' });
+        expect((await h.bg({ type: 'getRules' })).settings.chaosMode.failureRate).toBeLessThanOrEqual(1);
+        await flip('pageTag');
+        await waitFor(async () => (await h.bg({ type: 'getRules' })).settings.pageTag === true, { label: 'the tag to be on' });
+        expect(wrong).toEqual([]);
+    });
+
     test('features 28 and 31: rules go out as a Playwright test, masked, and as a file that comes back the same', async () => {
         await ok(h, { type: 'setRules', rules: [{ ...mock('Orders', '*/api/orders*', { body: '{"token":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop","email":"priya@shop.in"}' }), id: 'o' }] });
         await open('#export');

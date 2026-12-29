@@ -63,6 +63,28 @@ describe('speed', () => {
         for (const p of [plain, idle, many]) await p.close();
     });
 
+    test('feature 16: a 25 MB file no call has asked for adds under 5 ms to a page load', async () => {
+        const load = async (page) => {
+            await page.bringToFront();
+            await page.reload({ waitUntil: 'load' });
+            return page.evaluate(() => { const [n] = performance.getEntriesByType('navigation'); return n.loadEventStart - n.responseStart; });
+        };
+        const middle = async (page) => { const times = []; for (let i = 0; i < 15; i++) times.push(await load(page)); return times.sort((a, b) => a - b)[7]; };
+        await h.saveRule(mock('small', '*/never/small'));
+        const page = await h.openPage();
+        await middle(page); // warm
+        const without = await middle(page);
+        const id = await h.extensionEval(async () => {
+            const { BodyStore } = await import('../src/body-store.js');
+            return (await new BodyStore().put(new Uint8Array(25 * 1024 * 1024).fill(7))).id;
+        });
+        await h.saveRule(mock('file', '*/never/file', { headers: {}, file: { id, name: 'big.bin', type: 'application/octet-stream', size: 25 * 1024 * 1024 } }));
+        const withIt = Math.min(await middle(page), await middle(page));
+        console.log('IDLE FILE', Math.round((withIt - without) * 100) / 100, 'ms');
+        expect(withIt - without).toBeLessThan(5 * OVER);
+        await page.close();
+    });
+
     test('page memory: under 3 MB', async () => {
         const used = async (page) => {
             const cdp = await page.createCDPSession();

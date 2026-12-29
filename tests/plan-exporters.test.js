@@ -124,3 +124,43 @@ test('a recording as HAR, and back', () => {
     expect(plain.entries).toBe(1);
     expect(plain.cannot).toMatchObject([{ rule: 'many' }]);
 });
+
+describe('as the extension does it', () => {
+    const run = async (rules, url = 'https://x.test/x/1') => {
+        const [handler] = handlersOf(exportCode({ tool: 'msw', title: 'T', rules }).text);
+        const from = Date.now();
+        const got = await handler({ request: new Request(url) });
+        return { status: got && got.status, text: got && await got.text(), ms: Date.now() - from };
+    };
+    const slow = (id, delayMs) => ({ id, name: id, enabled: true, type: 'delay', match: { url: '*/x*', method: '*' }, delayMs, then: 'continue' });
+    test('the first delay is the one that counts, as in the list', async () => {
+        const got = await run([slow('a', 60), slow('b', 5000), mock('m', { body: 'now' })]);
+        expect([got.status, got.text]).toEqual([200, 'now']);
+        expect(got.ms).toBeLessThan(2000);
+        expect(got.ms).toBeGreaterThanOrEqual(55);
+    });
+    test('the first "send elsewhere" is the one that counts', async () => {
+        const to = (id, destination) => ({ id, name: id, enabled: true, type: 'redirect', match: { url: '*/x*', method: '*' }, redirect: { destination }, then: 'continue' });
+        const asked = [];
+        const real = globalThis.fetch;
+        globalThis.fetch = async (r) => { asked.push(r.url); return new Response('there'); };
+        try {
+            expect((await run([to('a', 'https://one.test/'), to('b', 'https://two.test/')])).text).toBe('there');
+        } finally { globalThis.fetch = real; }
+        expect(asked).toEqual(['https://one.test/']);
+    });
+    test('Playwright: a rule for calls leaves the page itself and its pictures alone', async () => {
+        const { text } = exportCode({ tool: 'playwright', title: 'T', rules: [{ id: 'b', name: 'b', enabled: true, type: 'block', match: { url: '*x.test*', method: '*' } }] });
+        const module = { exports: {} };
+        new Function('require', 'module', text)(() => ({ test() {}, expect() {} }), module);
+        let handler;
+        await module.exports.setUp({ route: async (_url, fn) => { handler = fn; } });
+        const ask = async (type) => {
+            let out = '';
+            const route = { request: () => ({ url: () => 'https://x.test/x', method: () => 'GET', headers: () => ({}), postData: () => null, resourceType: () => type }), abort: async () => { out = 'failed'; }, fallback: async () => { out = 'real'; } };
+            await handler(route);
+            return out;
+        };
+        expect([await ask('document'), await ask('image'), await ask('fetch'), await ask('xhr')]).toEqual(['real', 'real', 'failed', 'failed']);
+    });
+});

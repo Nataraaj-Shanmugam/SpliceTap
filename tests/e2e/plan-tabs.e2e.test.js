@@ -111,7 +111,7 @@ describe('one tab at a time', () => {
         await loaded;
         expect((await pageFetch(page, '/api/bare')).marker).toBe(null);
         expect((await pageFetch(page, '/echo')).body.headers['x-env']).toBe(undefined);
-        expect(await installed()).toMatchObject({ xhrOwn: 0, toString: true, native: ['fetch', 'XMLHttpRequest', 'EventSource', 'open'] });
+        expect(await installed()).toMatchObject({ xhrOwn: 0, toString: expect.stringMatching(/^function toString\(\) \{\s*\[native code\]\s*\}$/), native: ['fetch', 'XMLHttpRequest', 'EventSource', 'open'] });
         expect((await pageFetch(other, '/api/bare')).body).toBe('mocked');
         expect((await pageFetch(other, '/echo')).body.headers['x-env']).toBe('qa');
         await page.reload({ waitUntil: 'load' });

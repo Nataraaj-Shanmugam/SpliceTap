@@ -532,7 +532,7 @@ ${watching}    await setUp(page);
     ${start}
     // What the page should show, for example:
     // await expect(page.getByRole('alert')).toBeVisible();
-${checks.map((l) => '\n    ' + l).join('\n')}${checks.length > 0 ? '\n' : ''}});`);
+${checks.length > 0 ? "\n    await page.waitForLoadState('networkidle'); // so that a late second call counts too\n" : ''}${checks.map((l) => '\n    ' + l).join('\n')}${checks.length > 0 ? '\n' : ''}});`);
             if (checks.length === 0) parts[1] = parts[1].replace('test, expect', 'test');
         } else if (tool.id === 'cypress') {
             parts.push(`describe(${js(title)}, () => {

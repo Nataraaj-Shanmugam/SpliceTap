@@ -6,9 +6,9 @@ The list was written from the code before any of the tests in
 
 | | Journeys | Share |
 |---|---|---|
-| In the list | 305 | |
-| Covered before | 166 | 54.4% |
-| Covered now | 303 | 99.3% |
+| In the list | 320 | |
+| Covered before | 166 | 51.9% |
+| Covered now | 318 | 99.4% |
 
 ## How it is counted
 
@@ -390,7 +390,7 @@ a part of the test's name.
 The number after a journey is its feature in the plan. "Before" is no for all of
 them: none existed.
 
-### The first minutes, and the popup (5 journeys, 0 covered before, 5 now)
+### The first minutes, and the popup (6 journeys, 0 covered before, 6 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -399,6 +399,7 @@ them: none existed.
 | NEW-03 | In Chrome itself the setup check finds what is really so (1) | no | yes | plan-manager: `in Chrome itself the setup check finds what is really so` |
 | NEW-04 | The popup says what is not real in this tab, undoes it, and switches the scenario (8, 19, 25) | no | yes | plan-popup: `what is not real here, one press to undo it` |
 | NEW-05 | Chrome's own side panel opens on a click, follows the tab in front, and lets go when closed (21) | no | yes | plan-popup: `it opens on a click, follows the tab` |
+| NEW-06 | What was Chaos mode asks once whether to stay on this site only; a strip offers to shake the mocks too (14) | no | yes | plan-popup: `the old Chaos mode asks once` |
 
 ### The side panel (12 journeys, 0 covered before, 12 now)
 
@@ -417,7 +418,7 @@ them: none existed.
 | PAN-11 | Use the panel by keyboard at 320 px, light and dark | no | yes | plan-panel: `works by keyboard at 320 px` |
 | PAN-12 | Nothing of any answer is left once the panel is closed | no | yes | plan-panel: `no copy of any answer is kept` |
 
-### What acts in which tab (11 journeys, 0 covered before, 11 now)
+### What acts in which tab (12 journeys, 0 covered before, 12 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -432,14 +433,18 @@ them: none existed.
 | TAB-09 | A page with a strict policy shows the answers of a server on this computer (30) | no | yes | plan-tabs: `a strict page gets the answers of a server on this computer` |
 | TAB-10 | Shaky network never touches another site or a mock (14) | no | yes | plan-tabs: `another site is never touched` |
 | TAB-11 | Conditions with is, contains, starts with and exists act the same in Chrome's network layer as in the page (6) | no | yes | plan-tabs: `Chrome judges the table as the page does` |
+| TAB-12 | On a site with its own service worker, "just for now" says what it does not reach; windows the tab opens can get the same (8) | no | yes | plan-form: `on a site with its own service worker` |
 
-### Answers and files (3 journeys, 0 covered before, 3 now)
+### Answers and files (6 journeys, 0 covered before, 6 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | ANS-01 | A 20 MB file as an answer reaches the page whole (16) | no | yes | plan-tabs: `a 20 MB file has the same SHA-256` |
 | ANS-02 | A 3.2 MB answer saves and is served; one kept ready answers a synchronous call (34) | no | yes | plan-tabs: `a 3.2 MB answer saves` |
 | ANS-03 | Each kind of rule and answer of the 100-row table gives what its row says (5, 7, 10 to 13, 15, 17, 18, 28) | no | yes | plan-table: `%s` |
+| ANS-04 | Each failure of the menu looks to the page as the real one does (13) | no | yes | plan-form: `each failure looks to fetch and XHR as the real one does` |
+| ANS-05 | Seeded data is the same on every load, and in Node (10) | no | yes | plan-form: `seeded data is the same in Chrome as in Node` |
+| ANS-06 | A page gets partial GraphQL data with an error, as Apollo and urql ask for it, in a batch too (12) | no | yes | plan-form: `as Apollo and urql send it` |
 
 ### Live connections and recordings (5 journeys, 0 covered before, 5 now)
 
@@ -451,7 +456,7 @@ them: none existed.
 | LIV-04 | A stream broken half way fails the reader; EventSource gets its script (15) | no | yes | plan-live: `a stream broken half way makes the reader throw` |
 | LIV-05 | Record 20 calls, stop the API, reload: the same page, also after Chrome restarts (4) | no | yes | plan-live: `record 20 calls, stop the API, reload` |
 
-### Check this page (7 journeys, 0 covered before, 7 now)
+### Check this page (10 journeys, 0 covered before, 10 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -462,6 +467,9 @@ them: none existed.
 | CHK-05 | Stop, or close its window: no rule stays, and the tab works (23) | no | yes | plan-check: `stopped, or its window closed` |
 | CHK-06 | Chrome stops the worker during a run: it goes on at the next case (23) | no | yes | plan-check: `Chrome stops the worker during a run` |
 | CHK-07 | From the first card, through the marks, to the saved report (23) | no | yes | plan-report: `the check screen, from its first card to the saved file` |
+| CHK-08 | A long page is pictured a screen at a time, six at most (23) | no | yes | plan-check: `a long page: a picture a screen` |
+| CHK-09 | A state behind a click is reached by hand, and its write never leaves (23) | no | yes | plan-check: `a state behind a click, by hand` |
+| CHK-10 | With another tab in front the check waits, and keeps no picture of something else (23) | no | yes | plan-check: `covered: it waits` |
 
 ### Bug reports (2 journeys, 0 covered before, 2 now)
 
@@ -470,7 +478,7 @@ them: none existed.
 | REP-01 | Save what happened, with the token hidden; a second person opens the file and sees the same page (27) | no | yes | plan-report: `with the last 50 calls kept` |
 | REP-02 | Without the calls kept, the report names what is missing and fills up when it is done again (27) | no | yes | plan-report: `without it: what is missing is named` |
 
-### The manager (10 journeys, 0 covered before, 10 now)
+### The manager (12 journeys, 0 covered before, 12 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
@@ -484,6 +492,18 @@ them: none existed.
 | MGR-08 | Open a newer version of a pack: new, changed, gone, and my own change kept (29) | no | yes | plan-manager: `a newer version of a pack updates in place` |
 | MGR-09 | Send rules out as a Playwright test, with private data masked (28, 31) | no | yes | plan-manager: `rules go out as a Playwright test` |
 | MGR-10 | Every section reads well, light and dark, at 320 px too | no | yes | plan-manager: `every section, light and dark` |
+| MGR-11 | A pack linked to a file: saved twice it is the same to the byte; changed by someone else, it says so (29) | no | yes | plan-manager: `a pack linked to a file` |
+| MGR-12 | A folder removed by mistake comes back with its rules (22) | no | yes | plan-manager: `a folder removed by mistake comes back` |
+
+### The rule form, and coming from an earlier version (5 journeys, 0 covered before, 5 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| FRM-01 | Make a simple mock on a small screen without scrolling; find text in the body by keyboard (5) | no | yes | plan-form: `a simple mock is made and saved at 800 px` |
+| FRM-02 | Drop a file on the form, and the page gets it (16) | no | yes | plan-form: `a file dropped on the form is what the page gets` |
+| FRM-03 | A rule changed elsewhere while it was open says so; change an answer for one scenario only (19, 22) | no | yes | plan-form: `changed elsewhere while open` |
+| UPG-01 | Every rule of 0.0.1 and of 0.1.0 is there after the update, and does the same; a backup is made (33, 34) | no | yes | plan-upgrade: `every rule is there and does the same` |
+| UPG-02 | A file of this version opened in 0.1.0: simple mocks work, the rest is refused by name (33) | no | yes | plan-upgrade: `a file of this version, opened in 0.1.0` |
 
 ### DevTools (4 journeys, 0 covered before, 4 now)
 

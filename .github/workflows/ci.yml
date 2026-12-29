@@ -111,3 +111,51 @@ jobs:
         env:
           PUPPETEER_EXECUTABLE_PATH: /usr/bin/brave-browser
         run: npm run test:e2e -- tests/e2e/install tests/e2e/interception tests/e2e/plan-tabs
+
+  helper:
+    name: The test helper and the exported files
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install Chrome stable
+        id: chrome
+        run: |
+          out="$(npx puppeteer browsers install chrome@stable)"
+          echo "path=$(echo "$out" | awk 'END {print $2}')" >> "$GITHUB_OUTPUT"
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: The table of rules in the extension, then through the Playwright helper, and the exported files in their tools
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.path }}
+          SPLICETAP_CHROME: ${{ steps.chrome.outputs.path }}
+          SPLICETAP_TABLE_OUT: table.json
+        run: |
+          npm run test:e2e -- plan-table
+          npm install --no-save --no-audit --no-fund playwright-core@1 @playwright/test@1 msw@2
+          npx jest --config jest.runner.config.js
+
+  cypress:
+    name: The exported file in Cypress
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Run it unedited
+        run: |
+          mkdir -p /tmp/cy/cypress/e2e && node tests/runner/exports.js /tmp/cy/cypress/e2e
+          node tests/runner/exports.js --serve &
+          cd /tmp/cy && npm init -y > /dev/null && npm install --no-audit --no-fund cypress@14
+          echo "module.exports = { e2e: { supportFile: false, setupNodeEvents() {} } };" > cypress.config.js
+          cat >> cypress/e2e/fifteen-rules.cy.js <<'JS'
+
+          afterEach(() => { cy.title({ timeout: 15000 }).should('eq', 'All 15 right'); });
+          JS
+          npx cypress run --spec cypress/e2e/fifteen-rules.cy.js

@@ -89,6 +89,22 @@ describe('the side panel', () => {
         expect((await call).status).toBe(200);
         const sent = h.requests.filter((r) => r.path === '/api/pay');
         expect(sent.map((r) => r.body)).toEqual(['{"amount":-1}']);
+        // A call that cannot wait goes on, and says so.
+        await page.evaluate(() => { const x = new XMLHttpRequest(); x.open('GET', '/api/at-once', false); x.send(); });
+        await press(panel, 'Calls', '#tabs');
+        await sees(panel, '.call-list', '/api/at-once');
+        await pressAt(panel, '#show-all');
+        await panel.evaluate(() => Array.from(document.querySelectorAll('.call')).find((c) => /at-once/.test(c.textContent)).querySelector('.call-main').click());
+        await waitFor(() => panel.evaluate(() => /cannot wait/.test(document.body.innerText)), { label: 'why it was not paused' });
+        await press(panel, 'Tools', '#tabs');
+        // Edited so that a mock matches it: said before it is sent, and so it is.
+        await h.saveRule({ ...mock('Free', '*/api/free', { body: { free: true } }) });
+        const moved = inPage('/api/costly');
+        await sees(panel, '#heldList', '/api/costly');
+        await panel.evaluate(() => { const i = Array.from(document.querySelectorAll('#heldList input')).find((x) => /costly/.test(x.value)); i.value = i.value.replace('costly', 'free'); i.dispatchEvent(new Event('input', { bubbles: true })); });
+        await sees(panel, '#heldList', '"Free" will answer it.');
+        await press(panel, 'Send', '#heldList');
+        expect((await moved).body).toEqual({ free: true });
         const waiting = inPage('/api/two');
         await sees(panel, '#heldList', '/api/two');
         const from = Date.now();
@@ -121,6 +137,8 @@ describe('the side panel', () => {
         await sees(panel, '#watches', '1 so far');
         await page.evaluate(() => Promise.all([1, 2].map(() => fetch('/api/pay', { method: 'POST', body: '{}' }).then((r) => r.text()))));
         await sees(panel, '#watches', /3 sent, \d+ ms apart/);
+        // Beacons are not asked for: the browser's own function is untouched.
+        expect(await page.evaluate(() => [Object.prototype.hasOwnProperty.call(window.navigator, 'sendBeacon'), /native code/.test(Function.prototype.toString.call(window.navigator.sendBeacon)), window.navigator.sendBeacon === window.Navigator.prototype.sendBeacon])).toEqual([false, true, true]);
         await shot(panel, 'panel-watches');
     });
 
@@ -212,6 +230,20 @@ describe('the side panel', () => {
             await press(panel, 'Calls', '#tabs');
             await shot(panel, `panel-320-${theme}`);
         }
+        // The dialogs too.
+        await press(panel, 'Tools', '#tabs');
+        for (const [id, words] of [['#shakySet', 'Shaky network']]) {
+            await pressAt(panel, id);
+            await sees(panel, 'dialog', words);
+            const box = await panel.evaluate(() => { const r = document.querySelector('dialog[open]').getBoundingClientRect(); const foot = document.querySelector('dialog[open] .primary').getBoundingClientRect(); return { left: r.left, right: r.right, wide: document.querySelector('dialog[open]').scrollWidth - document.querySelector('dialog[open]').clientWidth, foot: foot.right }; });
+            expect(box.left).toBeGreaterThanOrEqual(0);
+            expect(box.right).toBeLessThanOrEqual(320);
+            expect(box.foot).toBeLessThanOrEqual(320);
+            expect(box.wide).toBeLessThanOrEqual(0);
+            expect((await auditA11y(panel)).filter((v) => ['serious', 'critical'].includes(v.impact))).toEqual([]);
+            await press(panel, 'Cancel', 'dialog');
+        }
+        await press(panel, 'Calls', '#tabs');
         await panel.focus('#show-all');
         await panel.keyboard.press('Tab');
         expect(await panel.evaluate(() => document.activeElement.id)).toBe('show-changed');

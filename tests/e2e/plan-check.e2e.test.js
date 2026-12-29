@@ -90,8 +90,8 @@ describe('what it must never do', () => {
         const got = await first(h, page);
         const { tick } = got.check.rows[0];
         expect(tick).toBe(true);
-        await ok(h, { type: 'runCases', rows: [got.check.rows[0].key], states: ['500', 'empty'] });
         const id = await tabId(h, page);
+        await ok(h, { type: 'runCases', rows: [got.check.rows[0].key], states: ['500', 'empty'] });
         // Another tab in front of it, in its own window: hidden, as when covered.
         const front = await h.extensionEval(async (tab) => (await chrome.tabs.create({ windowId: (await chrome.tabs.get(tab)).windowId, active: true, url: 'about:blank' })).id, id);
         await waitFor(async () => { const s = await state(h); return s.step && s.step.covered; }, { timeout: 20000, label: 'the check to say it is covered' });

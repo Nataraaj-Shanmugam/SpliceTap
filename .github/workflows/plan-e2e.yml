@@ -62,23 +62,3 @@ jobs:
           path: shots
           if-no-files-found: ignore
           retention-days: 5
-  cypress:
-    name: The exported file in Cypress
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - name: Run it unedited
-        run: |
-          mkdir -p /tmp/cy/cypress/e2e && node tests/runner/exports.js /tmp/cy/cypress/e2e
-          node tests/runner/exports.js --serve &
-          cd /tmp/cy && npm init -y > /dev/null && npm install --no-audit --no-fund cypress@14
-          echo "module.exports = { e2e: { supportFile: false, setupNodeEvents() {} } };" > cypress.config.js
-          cat >> cypress/e2e/fifteen-rules.cy.js <<'JS'
-
-          afterEach(() => { cy.title({ timeout: 15000 }).should('eq', 'All 15 right'); });
-          JS
-          npx cypress run --spec cypress/e2e/fifteen-rules.cy.js

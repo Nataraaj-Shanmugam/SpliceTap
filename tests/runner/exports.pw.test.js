@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const execFile = require('util').promisify(require('child_process').execFile);
 const { chromium } = require('playwright-core');
+const { exportCode } = require('../../src/exporters/code');
 const { write, serve, callAll, WANT, BASE } = require('./exports');
 
 jest.setTimeout(120000);
@@ -36,6 +37,24 @@ test('the page is right', async ({ page }) => {
     const { JEST_WORKER_ID: _jest, ...env } = process.env;
     const { stdout: out } = await execFile('npx', ['playwright', 'test', '--config', path.join(folder, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8', env }).catch((e) => ({ stdout: e.stdout + e.stderr }));
     expect(out).toMatch(/2 passed/);
+});
+
+test('a watch exported as a test passes on one POST and fails on two, and on a wrong amount', async () => {
+    const watches = (amount) => [{ id: 'w', name: 'One POST', match: { url: '*/api/pay*', method: 'POST' }, checks: [{ kind: 'count', op: 'exactly', n: 1 }, { kind: 'body', path: 'amount', op: 'equals', value: amount }] }];
+    const { JEST_WORKER_ID: _jest, ...env } = process.env;
+    const run = async (name, times, amount) => {
+        const dir = path.join(folder, name);
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'playwright.config.js'), `module.exports = { testDir: '.', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.SPLICETAP_CHROME)} } } };`);
+        const made = exportCode({ tool: 'playwright', title: 'Pay once', rules: [], start: `${BASE}/pay?times=${times}`, watches: watches(amount) });
+        fs.writeFileSync(path.join(dir, 'pay.spec.js'), made.text);
+        return (await execFile('npx', ['playwright', 'test', '--config', path.join(dir, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8', env }).catch((e) => ({ stdout: e.stdout + e.stderr }))).stdout;
+    };
+    expect(await run('once', 1, 499)).toMatch(/1 passed/);
+    const twice = await run('twice', 2, 499);
+    expect(twice).toMatch(/1 failed/);
+    expect(twice).toMatch(/One POST/);
+    expect(await run('amount', 1, 500)).toMatch(/1 failed/);
 });
 
 test('MSW 2 takes the handlers', async () => {

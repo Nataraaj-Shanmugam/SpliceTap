@@ -277,6 +277,8 @@ describe('batch 2: popup and DevTools panel', () => {
         async function clickCapture(action) {
             await popup.bringToFront();
             await popup.reload({ waitUntil: 'load' });
+            await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+            await popup.evaluate(() => window.SpliceTapPopupHere.first);
             await popup.click('#tabData');
             await popup.waitForSelector(`[data-capture-action="${action}"]`);
             await popup.click(`[data-capture-action="${action}"]`);
@@ -317,6 +319,8 @@ describe('batch 2: popup and DevTools panel', () => {
             await openPopup([], { reset: false, beforeLoad: handOffEnv, beforeLoadArg: { tab: { id: tabId, url: page.url(), active: true } } });
             await popup.bringToFront();
             await popup.reload({ waitUntil: 'load' });
+            await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+            await popup.evaluate(() => window.SpliceTapPopupHere.first);
             await popup.click('#tabData');
             await popup.waitForSelector('[data-capture-action="mock"]');
             await popup.evaluate(() => {

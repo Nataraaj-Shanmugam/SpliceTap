@@ -153,6 +153,10 @@ describe('the popup', () => {
         await waitFor(() => panel.evaluate(() => window.SpliceTapPanel && window.SpliceTapPanel.feed.connected), { label: 'the side panel to reach the page' });
         await pageFetch(page, '/api/from-page');
         await sees(panel, '.call-list', '/api/from-page');
+        // Pressing the page does not close it.
+        await page.mouse.click(200, 200);
+        await pageFetch(page, '/api/after-a-click');
+        await sees(panel, '.call-list', '/api/after-a-click');
         // Another tab in front: the panel is about that one.
         const other = await h.openPage('/page2');
         await other.bringToFront();

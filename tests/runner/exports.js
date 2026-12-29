@@ -73,6 +73,9 @@ function serve() {
         req.on('end', () => {
             const send = (type, text) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(text); };
             if (/\/echo/.test(req.url)) return send('application/json', JSON.stringify({ path: req.url, body, set: req.headers['x-set'] || null }));
+            // A page that pays as often as its address says (feature 24).
+            const pays = /^\/pay\?times=(\d)/.exec(req.url);
+            if (pays) return send('text/html', `<!doctype html><title>Pay</title><script>for (let i = 0; i < ${pays[1]}; i++) setTimeout(() => fetch('/api/pay', { method: 'POST', body: '{"amount":499}' }), 50 + i * 41);</script>`);
             if (req.url === '/api/other') return send('application/json', '{"other":true}');
             if (req.url.startsWith('/api/')) return send('application/json', JSON.stringify(list));
             // The page checks itself: a tool that ran the file unedited only has to look at the title.
