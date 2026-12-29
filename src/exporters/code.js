@@ -523,7 +523,13 @@ function setUp() {
         if (tool.id === 'playwright') {
             const start = options.start ? `await page.goto(${js(options.start)});` : "await page.goto('/'); // the page to open: put its address here";
             const watching = checks.length > 0 ? `    const calls = [];
-    page.on('requestfinished', async (r) => { const answer = await r.response(); calls.push({ url: r.url(), method: r.method(), headers: r.headers(), body: r.postData() || '', status: answer ? answer.status() : 0 }); });
+    page.on('request', async (r) => {
+        if (r.redirectedFrom()) return;
+        const call = { url: r.url(), method: r.method(), headers: r.headers(), body: r.postData() || '', status: 0 };
+        calls.push(call);
+        const answer = await r.response().catch(() => null);
+        if (answer) call.status = answer.status();
+    });
 ` : '';
             parts.push(`module.exports = { setUp };
 
