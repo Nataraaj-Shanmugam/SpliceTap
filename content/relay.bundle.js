@@ -4124,9 +4124,13 @@
     /** Hand a state on: the background's, with what this frame adds (a panel looking, held calls). */
     function applyState(state) {
         // Feature 8: calls of a site's own worker belong to no tab. Said once.
-        if (!workerTold && state.tab && Object.keys(state.tab).length > 0 && window === window.top && window.navigator.serviceWorker && window.navigator.serviceWorker.controller) {
-            workerTold = true;
-            tabEvent({ kind: 'worker' });
+        if (!workerTold && state.tab && Object.keys(state.tab).length > 0 && window === window.top) {
+            try {
+                if (window.navigator.serviceWorker.controller) {
+                    workerTold = true;
+                    tabEvent({ kind: 'worker' });
+                }
+            } catch (e) { /* a page that may have none */ }
         }
         appliedState = state;
         if (oracle) oracle.setTab(tools ? Object.assign({}, state.tab, tools.local()) : state.tab, state.settings);

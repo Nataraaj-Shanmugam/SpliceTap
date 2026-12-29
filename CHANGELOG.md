@@ -27,7 +27,10 @@ All notable changes to SpliceTap are recorded here. The format follows
   repeat for paging.
 - **Break it**: ready faults (500, 401, offline, cut off, wrong shape, trickling
   and more), and a **shaky network** for a tab, a site or a pattern that can be
-  repeated exactly.
+  repeated exactly. It leaves alone what your rules answered, unless you say so.
+- **The rule form** has line numbers, find, Format, a live preview, and takes a
+  file dropped on it. It says which scenarios use a rule, can keep an answer for
+  one of them only, and warns when the rule was changed somewhere else meanwhile.
 - **Live connections**: WebSocket messages seen, changed, delayed, refused or
   played from a script, on the sites you pick. Streams that arrive in pieces.
 - **Files as answers**, up to 25 MB.
@@ -49,6 +52,9 @@ All notable changes to SpliceTap are recorded here. The format follows
 - What you bring in is off, in a folder of its own, with one Undo; code and new
   addresses in it wait for approval. "Replace all my rules" on import is gone:
   delete the rules first, or bring in a backup.
+- Chaos mode is now Shaky network on every site. If it was on, it stays on and
+  does what it did; the popup asks once whether to keep it to one site. The
+  toolbar says SHAKY where it said CHAOS.
 - Export and import moved from the popup to the manager.
 - New permissions: `alarms`, `sidePanel`, `scripting`, `unlimitedStorage`. None of
   them shows a new warning in Chrome.
