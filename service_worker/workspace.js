@@ -14,8 +14,11 @@
  */
 import '../src/setup.js';
 import '../src/common.js';
+import '../src/matcher.js';
+import '../src/rule-review.js';
 
 const Setup = globalThis.SpliceTapSetup;
+const Review = globalThis.SpliceTapRuleReview;
 const { generateId } = globalThis.SpliceTapCommon;
 
 export const LIMITS = {
@@ -152,16 +155,22 @@ export class Workspace {
     /** Is anything here in use? When not, the rule list alone decides, exactly as before. */
     get plain() {
         return !this.browser.scenario && !this.browser.environment && this.environments.names.length === 0
-            && this.browser.shaky.length === 0 && Object.keys(this.runs).length === 0;
+            && this.browser.shaky.length === 0 && Object.keys(this.runs).length === 0 && Object.keys(this.waiting).length === 0;
+    }
+
+    /** Has every piece of code in this rule, and every address it sends calls to, been approved? (feature 32) */
+    approved(rule) {
+        return Review.waitKeys(rule).every((key) => this.waiting[key] === undefined);
     }
 
     /** The setup of a tab, or with no tab id of the browser as a whole. */
     setup(world, tabId, url) {
         const site = siteOf(url || '');
         const tab = (tabId !== undefined && tabId !== null && this.tab(tabId)) || {};
+        const rules = Object.keys(this.waiting).length > 0 ? world.rules.filter((r) => this.approved(r)) : world.rules;
         const left = site !== '' && this.never.some((host) => Setup.hostMatches(site, host));
         return Setup.tabSetup({
-            rules: world.rules, groups: world.groups,
+            rules, groups: world.groups,
             scenarios: this.scenarios, environments: this.environments,
             browser: Object.assign({ active: world.active }, this.browser),
             tab: left ? Object.assign({}, tab, { off: true }) : tab,

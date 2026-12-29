@@ -184,6 +184,11 @@ class SpliceTapBackground {
             .catch((error) => console.error('Failed to initialize background service worker:', error))
             .then(() => this._drainObserverPending())
             .then(() => this._syncCodeResponses(true));
+        // Not in the way of the messages that woke the worker.
+        this._libraryTimer = setTimeout(() => {
+            this.ready.then(() => this._startLibrary()).catch((error) => console.error('SpliceTap: backups could not be checked:', error));
+        }, 2000);
+        if (this._libraryTimer && this._libraryTimer.unref) this._libraryTimer.unref();
     }
 
     /**
@@ -687,6 +692,9 @@ class SpliceTapBackground {
                     if (request.groups !== undefined && !Array.isArray(request.groups)) {
                         return { success: false, error: 'Groups must be an array' };
                     }
+                    const staying = new Set(request.rules.map((r) => r && r.id));
+                    const leaving = this.rules.filter((r) => !staying.has(r.id)).length;
+                    if (leaving > 0) await this._backup(`Before ${leaving} ${leaving === 1 ? 'rule was' : 'rules were'} replaced or deleted`).catch(() => undefined); // feature 34
                     const groupPlan = Array.isArray(request.groups) ? this._prepareGroups(request.groups) : null;
                     let rejected = [];
                     const bulkResult = await this.storage.replaceRules(async (stored) => {
@@ -752,6 +760,7 @@ class SpliceTapBackground {
                     // QA-1: "delete everything" reporting success while the
                     // write failed is the worst version of this bug — the user
                     // believes their rules are gone when they are not.
+                    if (this.rules.length > 0) await this._backup('Before all rules were deleted').catch(() => undefined); // feature 34
                     const clearResult = await this.storage.replaceRules([]);
                     if (!clearResult || !clearResult.success) {
                         return { success: false, error: (clearResult && clearResult.error) || 'Failed to clear rules' };

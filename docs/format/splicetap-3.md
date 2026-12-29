@@ -152,6 +152,6 @@ value as `{{env.host}}` in patterns, targets, headers, query and bodies.
 
 ## Recordings, files and watches
 
-- A recording is `{ "id", "name", "at", "page", "calls": [{ "method", "url", "requestBody", "status", "statusText", "headers", "body" or "fileId", "ms" }] }` in order.
+- A recording is `{ "id", "name", "at", "page", "ignore": ["ts"], "calls": [{ "method", "url", "requestBody", "status", "statusText", "headers", "body" or "fileId" or "stream", "ms" }], "sockets": [{ "url", "items" }] }`, calls in the order they were made. `status` 0 is a call that got no answer; `"unread"` one whose answer could not be kept, with the reason. `ignore` names query parameters and JSON fields that change by themselves. Recorded text is served exactly as it is: `{{...}}` in it stays.
 - A file is `{ "id": "sha256", "name", "type", "size", "base64" }`.
 - A watch is `{ "id", "name", "match": {...}, "checks": [{ "kind": "count", "op": "exactly" / "atLeast" / "atMost", "n": 1 }, { "kind": "body" / "answer", "path", "op": "present" / "equals" / "contains", "value" }, { "kind": "status", "value": 200 }, { "kind": "time", "ms": 500 }], "beacons": false, "acrossReloads": false }`.

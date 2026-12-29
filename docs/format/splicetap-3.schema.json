@@ -246,6 +246,36 @@
                 "ms": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "unread": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ]
+                }
+              }
+            }
+          },
+          "sockets": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": [
+                "url",
+                "items"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "items": {
+                  "type": "array",
+                  "maxItems": 2000,
+                  "items": {
+                    "type": "object"
+                  }
                 }
               }
             }

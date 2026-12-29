@@ -13,6 +13,7 @@ import '../src/common.js';
 import './dnr.js';
 import { Workspace, environmentErrors, siteOf, LIMITS } from './workspace.js';
 import { bytesOf, fromBase64, toBase64 } from '../src/body-store.js';
+import { libraryMethods, LIBRARY_MESSAGES } from './library.js';
 import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
@@ -80,6 +81,7 @@ export const workspaceMethods = {
         this._workRev = 0;
         this._tabUrls = new Map();
         this._recordings = new Map(); // id -> prepared playback (feature 4)
+        this._initLibrary();
         this._sessionRuleSources = new Map(); // other parts' session rules (feature 23): name -> [{ rule, dnr }]
         if (chrome.alarms && chrome.alarms.onAlarm) {
             chrome.alarms.onAlarm.addListener((alarm) => {
@@ -1034,8 +1036,8 @@ export const PAGE_MESSAGES = {
     }
 };
 
-Object.assign(workspaceMethods, recorderMethods);
-Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES);
+Object.assign(workspaceMethods, recorderMethods, libraryMethods, { _bodiesOf: (value) => bodiesOf(value) });
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

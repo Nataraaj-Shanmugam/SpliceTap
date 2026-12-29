@@ -35,8 +35,8 @@
         group: ['id', 'name', 'enabled', 'packId'],
         value: ['name', 'secret', 'values'],
         environments: ['names', 'values', 'sites'],
-        recording: ['id', 'name', 'at', 'page', 'ignore', 'live', 'calls'],
-        call: ['method', 'url', 'requestBody', 'status', 'statusText', 'headers', 'body', 'fileId', 'stream', 'ms'],
+        recording: ['id', 'name', 'at', 'page', 'ignore', 'live', 'calls', 'sockets'],
+        call: ['method', 'url', 'requestBody', 'status', 'statusText', 'headers', 'body', 'fileId', 'stream', 'unread', 'ms'],
         file_: ['id', 'name', 'type', 'size', 'base64'],
         watch: ['id', 'name', 'match', 'checks', 'beacons', 'acrossReloads']
     };
@@ -232,6 +232,7 @@
         const m = /position (\d+)/.exec(error && error.message || '');
         const lc = /line (\d+) column (\d+)/.exec(error && error.message || '');
         if (lc) return `Line ${lc[1]}, column ${lc[2]}: this is not valid JSON`;
+        if (/end of (?:JSON|data)/i.test(error && error.message || '')) return `Line ${text.split('\n').length}: this is not valid JSON, it ends too early`;
         if (!m) return 'This is not valid JSON';
         const before = text.slice(0, Number(m[1]));
         const line = before.split('\n').length;
