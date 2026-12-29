@@ -6,6 +6,59 @@ All notable changes to SpliceTap are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Side panel**: every call the page makes, live, with its answer. One press
+  gives the page the same answer from now on; the ⋯ menu breaks, slows, changes,
+  pauses or repeats a call. A browser without a side panel opens the same page in
+  a tab. The rule editor is in it too.
+- **Why was this not changed?** names the closest rules, the one condition each
+  missed, and changes it for you. A rule can list the calls it nearly matched.
+- **Just for now**: any change made from the list ends with the tab, the reload,
+  the next use or a time, and shows with Undo and Keep. A rule can have an end.
+- **Record and play back** a visit; compare two recordings; compare your mocks
+  with the real server (off unless you press it, reads only).
+- **Scenarios** (which rules are on, and which answer each gives), for the browser
+  or one tab; several named answers in one rule, by hand or in order; a stateful
+  answer over several calls.
+- **Environments**: `{{env.host}}` in a rule, a value for each, chosen by hand, by
+  the scenario or by the site.
+- **Edits to a real answer**: set, remove, copy an item 500 times, empty the
+  lists, find and replace; and answers with values from the request, dates and a
+  repeat for paging.
+- **Break it**: ready faults (500, 401, offline, cut off, wrong shape, trickling
+  and more), and a **shaky network** for a tab, a site or a pattern that can be
+  repeated exactly.
+- **Live connections**: WebSocket messages seen, changed, delayed, refused or
+  played from a script, on the sites you pick. Streams that arrive in pieces.
+- **Files as answers**, up to 25 MB.
+- **Watches**: "exactly one POST", "never with a card number", "within 2 s".
+- **Check this page**: loads it again with each call failed, slow and empty, and
+  shows a picture of each. **Report a bug**: one HTML file, private data masked.
+- **Your own server on a live site**, without changing the site's policy or CORS.
+- **Bring in** OpenAPI and Swagger, Postman, HAR and cURL; **send out** as
+  Playwright, Cypress, MSW and HAR; a test helper for Playwright in
+  `tools/runner/` (not published).
+- **Packs** for a team, with versions and "mine, theirs or both"; a linked file
+  for Git; `docs/format/` describes the file.
+- **A tag on the page** and one line everywhere that says how much of it is real.
+- **The manager**: search, folders, bulk changes with one Undo, backups, storage,
+  a setup check, help and a practice page. DevTools has the same calls.
+- **Reload without SpliceTap** and a **Never** list.
+
+### Changed
+- What you bring in is off, in a folder of its own, with one Undo; code and new
+  addresses in it wait for approval. "Replace all my rules" on import is gone:
+  delete the rules first, or bring in a backup.
+- Export and import moved from the popup to the manager.
+- New permissions: `alarms`, `sidePanel`, `scripting`, `unlimitedStorage`. None of
+  them shows a new warning in Chrome.
+- PERMISSIONS.md, PRIVACY.md and the hosted policy say what SpliceTap contacts
+  now that a site can be linked to your own server.
+
+### Removed
+- The editor over the page. Its frame could be found by the page, and a page's own
+  key handlers could reach it.
+
 ### Fixed
 - `fetch` and `XMLHttpRequest` taken from a removed `about:blank` iframe never
   settled; such calls now go straight to the browser (RA-1).

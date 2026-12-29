@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practice page | SpliceTap</title>
+<meta name="description" content="A small shop page to try SpliceTap on: make a call fail, make it slow, and change an answer.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="icon-32.png">
+<style>
+:root { color-scheme: light; --bg: #f3f8ff; --card: #fff; --ink: #10233a; --ink2: #3d546e; --line: #cce0f7; --accent: #1261bd; --soft: #e4f0ff; --good: #176b3a; --bad: #a12622; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main, header { width: min(1060px, 100% - 32px); margin-inline: auto; }
+header { padding: 28px 0 16px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 19px; margin: 0 0 10px; }
+h3 { font-size: 16px; margin: 0; }
+p { margin: 0; }
+header p { color: var(--ink2); max-width: 62ch; }
+a { color: var(--accent); }
+.two { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 20px; padding-bottom: 40px; align-items: start; }
+@media (max-width: 760px) { .two { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+ol li { border-top: 1px solid var(--line); padding-top: 14px; }
+ol li:first-child { border-top: 0; padding-top: 0; }
+.how { color: var(--ink2); }
+.done { color: var(--good); font-weight: 600; }
+.shop > * + * { margin-top: 14px; }
+.shop-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+ul { list-style: none; margin: 0; padding: 0; }
+ul li { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 10px 0; }
+button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.second { color: var(--accent); background: var(--soft); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.bad { color: var(--bad); }
+.small { font-size: 14px; color: var(--ink2); }
+code { background: var(--soft); border-radius: 5px; padding: 1px 5px; font-size: 14px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header>
+<h1>Practice page</h1>
+<p>A small shop that makes three calls. Nothing here is real, so nothing can break. Open the SpliceTap panel (its button in the toolbar, then <strong>See the calls on this page</strong>) and try these.</p>
+</header>
+<main class="two">
+<section class="card" aria-labelledby="tryTitle">
+<h2 id="tryTitle">Try this</h2>
+<ol>
+<li id="fail"><h3>1. Make a call fail</h3><p class="how">In the panel, find <code>/practice/orders.json</code>, open its ⋯ menu and pick <strong>500, server error</strong>. Then press <strong>Load again</strong> here.</p><p class="done" role="status"></p></li>
+<li id="slow"><h3>2. Make it slow</h3><p class="how">Press Undo in the panel. In the same menu pick <strong>Slower by 2 seconds</strong>, and load again. Does the page say that it is loading?</p><p class="done" role="status"></p></li>
+<li id="change"><h3>3. Change what it says</h3><p class="how">Press <strong>Change the real answer</strong> on <code>/practice/profile.json</code> and give it another name. Save, and load again.</p><p class="done" role="status"></p></li>
+<li id="pay"><h3>4. Answer for a server that is not ready</h3><p class="how">Press <strong>Pay</strong>: this server refuses it. In the panel, pick <strong>Edit that answer</strong> on <code>/practice/pay.json</code>, set the status to 200, save, and pay again.</p><p class="done" role="status"></p></li>
+</ol>
+</section>
+<section class="card shop" aria-labelledby="shopTitle">
+<div class="shop-top"><h2 id="shopTitle">Your orders</h2><button type="button" id="again" class="second">Load again</button></div>
+<p id="hello" class="small"></p>
+<div id="orders" aria-live="polite"></div>
+<div class="shop-top"><span>To pay: <strong>₹9,950</strong></span><button type="button" id="payNow">Pay</button></div>
+<p id="paid" role="status"></p>
+<p class="small">What you change from the list of calls is for this tab only: it is gone when you close the tab. A rule that you saved stays, and SpliceTap's own list has a button to delete it.</p>
+</section>
+</main>
+<script>
+(function () {
+    'use strict';
+    var $ = function (id) { return document.getElementById(id); };
+    var el = function (tag, text, name) { var e = document.createElement(tag); e.textContent = text; if (name) e.className = name; return e; };
+    var done = function (id, text) { $(id).querySelector('.done').textContent = '✓ ' + text; };
+    var turn = 0;
+
+    async function load() {
+        var mine = ++turn;
+        var box = $('orders');
+        var started = performance.now();
+        box.replaceChildren(el('p', 'Loading your orders…'));
+        fetch('practice/profile.json').then(function (r) { if (!r.ok) throw new Error(); return r.json(); }).then(function (who) {
+            if (mine !== turn) return;
+            $('hello').textContent = 'Signed in as ' + who.name + ', ' + who.city + '. ' + who.points + ' points.';
+            if (who.name !== 'Priya' || who.city !== 'Pune' || who.points !== 240) done('change', 'This page now greets ' + who.name + ', and the server never knew.');
+        }).catch(function () { if (mine === turn) $('hello').textContent = 'We could not load your profile.'; });
+        try {
+            var r = await fetch('practice/orders.json');
+            if (mine !== turn) return;
+            if (!r.ok) throw new Error(String(r.status));
+            var data = await r.json();
+            if (mine !== turn) return;
+            var items = Array.isArray(data.items) ? data.items : [];
+            if (items.length === 0) box.replaceChildren(el('p', 'You have no orders yet.'));
+            else {
+                var list = document.createElement('ul');
+                items.forEach(function (o) { var li = document.createElement('li'); li.append(el('span', o.name), el('span', o.status + ', ₹' + Number(o.total).toLocaleString('en-IN'), 'small')); list.append(li); });
+                box.replaceChildren(list);
+            }
+            if (performance.now() - started > 1500) done('slow', 'It took ' + ((performance.now() - started) / 1000).toFixed(1) + ' seconds, and the page said it was loading.');
+        } catch (e) {
+            if (mine !== turn) return;
+            box.replaceChildren(el('p', 'We could not load your orders. Try again in a moment.', 'bad'));
+            done('fail', 'The call failed' + (/^\d+$/.test(e.message) ? ' with ' + e.message : '') + ', and you saw what your users would see.');
+        }
+    }
+    async function pay() {
+        $('paid').className = '';
+        $('paid').textContent = 'Paying…';
+        try {
+            var r = await fetch('practice/pay.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orders: [71, 72, 73], total: 9950 }) });
+            if (!r.ok) throw new Error(String(r.status));
+            $('paid').textContent = 'Paid. Thank you!';
+            done('pay', 'Paid, with no server behind it.');
+        } catch (e) {
+            $('paid').className = 'bad';
+            $('paid').textContent = 'The payment did not go through' + (/^\d+$/.test(e.message) ? ' (' + e.message + ')' : '') + '.';
+        }
+    }
+    $('again').addEventListener('click', load);
+    $('payNow').addEventListener('click', pay);
+    load();
+}());
+</script>
+</body>
+</html>

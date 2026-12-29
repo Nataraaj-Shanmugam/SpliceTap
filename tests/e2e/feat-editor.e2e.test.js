@@ -497,9 +497,8 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
 });
 
 describe('editor features — accessibility (options host, open shadow root)', () => {
-    // axe cannot see into the overlay's CLOSED root; the options page mounts
-    // the same editor in an open one (see editors.e2e.test.js), so the new
-    // states are audited there.
+    // The options page mounts the same editor as the side panel (see
+    // editors.e2e.test.js), so the new states are audited there.
     let h;
     let page;
 

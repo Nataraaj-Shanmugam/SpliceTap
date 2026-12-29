@@ -279,9 +279,7 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
 });
 
 describe('rule editor accessibility', () => {
-    // axe cannot see into a CLOSED shadow root, which is what the in-page
-    // overlay uses (S-1). The options page mounts the same editor in an OPEN
-    // root, so the editor's own markup and styles are audited there — one
+    // The side panel and the options page mount the same editor, so the editor's own markup and styles are audited there — one
     // implementation, so the result holds for both hosts.
     let h;
     let page;

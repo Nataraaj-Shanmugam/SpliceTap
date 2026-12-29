@@ -7,13 +7,13 @@
  *
  * Output (all at deviceScaleFactor 1, so the pixel size is exact):
  *   store/screenshot-1-popup.png         1280x800  popup rule list
- *   store/screenshot-2-editor.png        1280x800  rule editor over a demo page
+ *   store/screenshot-2-panel.png         1280x800  the side panel beside a demo page
  *   store/screenshot-3-devtools.png      1280x800  DevTools panel with intercepted requests
  *   store/promo-tile-440x280.png          440x280  small promo tile
  *
  * The popup is a fixed-width column, so its screenshot is the real popup
- * rendered at 2x and composed onto a 1280x800 stage page; the editor and the
- * DevTools panel are captured directly at 1280x800.
+ * rendered at 2x and composed onto a 1280x800 stage page; the side panel is put
+ * next to its page the same way; the DevTools panel is captured at 1280x800.
  *
  * Chrome writes PNGs with an alpha channel; the store wants 24-bit PNGs, so
  * the files are flattened to RGB afterwards when Python's PIL is available.
@@ -196,17 +196,25 @@ async function main() {
         await stage.screenshot({ path: out('screenshot-1-popup.png'), type: 'png' });
         written.push('screenshot-1-popup.png');
 
-        // 2. Rule editor over a demo page -------------------------------------
+        // 2. The side panel beside a demo page ---------------------------------
         const page = await h.browser.newPage();
-        await page.setViewport({ width: W, height: H, deviceScaleFactor: 1 });
+        await page.setViewport({ width: W - 400, height: H, deviceScaleFactor: 1 });
         await page.goto(base + '/', { waitUntil: 'load' });
+        const tab = await h.extensionEval(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, base + '/');
+        const side = await h.browser.newPage();
+        await side.setViewport({ width: 400, height: H, deviceScaleFactor: 1 });
+        await side.goto(h.extUrl(`panel/panel.html?tab=${tab}`), { waitUntil: 'load' });
+        await side.waitForFunction(() => window.SpliceTapPanel && window.SpliceTapPanel.feed.connected);
         await waitFor(async () => (await pageFetch(page, '/api/user')).marker === 'true', { label: 'rules active on the demo page' });
-        const orders = demoRules(groupId)[0];
-        await h.openInPanel(page, { mode: 'edit', rule: orders });
+        for (const url of ['/api/orders?page=1', '/api/cart', '/api/promo']) await pageFetch(page, url).catch(() => undefined);
         await sleep(900);
-        await page.screenshot({ path: out('screenshot-2-editor.png'), type: 'png' });
-        written.push('screenshot-2-editor.png');
-        await page.close();
+        const shots = [await page.screenshot({ type: 'png', encoding: 'base64' }), await side.screenshot({ type: 'png', encoding: 'base64' })];
+        const both = await h.browser.newPage();
+        await both.setViewport({ width: W, height: H, deviceScaleFactor: 1 });
+        await both.setContent(`<body style="margin:0;display:flex;background:#fff">${shots.map((x) => `<img src="data:image/png;base64,${x}" alt="">`).join('')}</body>`, { waitUntil: 'load' });
+        await both.screenshot({ path: out('screenshot-2-panel.png'), type: 'png' });
+        written.push('screenshot-2-panel.png');
+        for (const p of [both, side, page]) await p.close();
 
         // 3. DevTools panel with intercepted requests -------------------------
         await h.bg({ type: 'clearInterceptionLog' });

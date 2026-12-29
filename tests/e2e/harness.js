@@ -321,8 +321,8 @@ async function launch(options = {}) {
     const loader = extensionLaunchOptions(extensionPath);
     const browser = await puppeteer.launch({
         // SPLICETAP_E2E_HEADFUL=1 (under xvfb-run in CI): Chrome 120's
-        // headless mode does not route mouse input into the in-page editor's
-        // frame, though a real display does; the editor tests click.
+        // headless mode does not route mouse input into every frame, though a
+        // real display does.
         headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
         ...(options.devtools ? { devtools: true } : null), // DevTools open for every tab

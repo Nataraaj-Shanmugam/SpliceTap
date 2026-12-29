@@ -611,8 +611,7 @@ class SpliceTapBackground {
                 case 'getRules': {
                     // PER-34: the relay in every frame asks for state on
                     // load. A subframe has no use for disabled rules' mock
-                    // bodies or DNR rules — only the top frame hosts the
-                    // in-page editor, which checks any rule still exists.
+                    // bodies or DNR rules.
                     // SWS-5: a content script — any frame — gets only that.
                     const interceptorOnly = request.scope === 'interceptor'
                         || this._isContentScript(sender);

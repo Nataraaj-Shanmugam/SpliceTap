@@ -12,30 +12,38 @@ Every claim below is verifiable against the source in this repository.
 
 | Permission | Why it is needed | Where it is used |
 |---|---|---|
-| `storage` | Saves your rules, settings and statistics on your own device. | [`src/storage.js`](src/storage.js) — every read and write goes through `chrome.storage.local`, plus `chrome.storage.session` for the DevTools interception log. |
-| `contextMenus` | Adds the right-click "New SpliceTap rule for this site…" entry that opens the rule editor with the current site pre-filled. | [`service_worker/background.js`](service_worker/background.js), `setupContextMenus()`. |
+| `storage` | Saves your rules, settings and statistics on your own device. | [`src/storage.js`](src/storage.js) — every read and write goes through `chrome.storage.local`, plus `chrome.storage.session` for the DevTools interception log. Recordings, files and pictures are in the extension's own IndexedDB: [`src/body-store.js`](src/body-store.js). |
+| `contextMenus` | Adds the right-click "New SpliceTap rule for this site…" entry that opens the rule editor in the side panel with the current site pre-filled. | [`service_worker/background.js`](service_worker/background.js), `setupContextMenus()`. |
 | `declarativeNetRequestWithHostAccess` | Applies the `headers` and `queryparams` rule types, and the scripts/images/pages half of block and redirect rules that apply to all requests. These edit requests at the network layer, which the page-level interceptor cannot reach. The `WithHostAccess` variant only acts on sites your own rules match. | [`service_worker/dnr.js`](service_worker/dnr.js). |
+| `alarms` | Ends a rule at the time you gave it, turns off shaky network, and makes one backup of your rules a day. | [`service_worker/workspace-messages.js`](service_worker/workspace-messages.js), [`service_worker/library.js`](service_worker/library.js). |
+| `sidePanel` | The side panel, which lists the calls of the page in front of you. It listens to a page only while it is open on it. | [`panel/`](panel/), [`service_worker/panels.js`](service_worker/panels.js). |
+| `scripting` | Three things: puts the file that switches live connections on into the sites you picked, and no other; asks a tab which frames it has, so the panel can listen to each; marks a tab before "Reload without SpliceTap" and in a page check. No code from outside the package is ever injected with it. | [`service_worker/workspace-messages.js`](service_worker/workspace-messages.js), [`service_worker/sweep.js`](service_worker/sweep.js), [`ui/feed.js`](ui/feed.js). |
+| `unlimitedStorage` | Lets recordings, files and the pictures of page checks take more than the 10 MB Chrome gives an extension. The manager's Storage page says how much there is of each and deletes it. | [`src/body-store.js`](src/body-store.js). |
 | `webRequest` — **optional**, not granted at install | Only if you switch on "Show header, query-param and all-request rules in the log" in Settings: Chrome then asks you, and SpliceTap gives the permission back when you switch it off. Non-blocking listeners compare each request with your network-layer rules and log the ones that match (redacted URL, rule name). They observe; they never change, delay or block a request, and nothing is sent anywhere. | [`service_worker/background.js`](service_worker/background.js), the network observer; URL redaction in [`src/redact.js`](src/redact.js). |
 | `userScripts` | Only for **code responses**, which are off by default. The JavaScript you write into a mock rule is registered with Chrome's User Scripts API and runs in Chrome's isolated user-script world on the pages you test, never compiled inside the page. Chrome keeps the API closed until you turn on **Allow User Scripts** for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138), and SpliceTap registers nothing while "Allow code responses" is off in Settings. | [`service_worker/code-responses.js`](service_worker/code-responses.js) registers; [`src/code-bridge.js`](src/code-bridge.js) runs the code and answers the interceptor. |
-| `host_permissions: <all_urls>` | The interceptor has to run on whichever site you are debugging, and there is no way to know in advance which site that is — it is your app, on your machine. | Declared in [`manifest.json`](manifest.json); the interceptor is [`content/injected.js`](content/injected.js). |
+| `host_permissions: <all_urls>` | The interceptor has to run on whichever site you are debugging, and there is no way to know in advance which site that is — it is your app, on your machine. You can limit it in Chrome (SpliceTap → Details → Site access), and put a site on SpliceTap's own **Never** list, where even the interceptor stays out. The same permission lets the background worker reach a server that you mapped, and lets a page check take pictures of its own window. | Declared in [`manifest.json`](manifest.json); the interceptor is [`content/injected.js`](content/injected.js). |
 
 ## What SpliceTap does not do
 
-- **No network requests of its own.** There is no backend, no analytics, no
-  error reporting, no update check. The only outbound request the extension ever
-  makes is the pass-through `fetch()` that patch-mode rules perform against
-  *your own* API, so the real response can be modified.
+- **No requests to us or to anyone you did not choose.** SpliceTap contacts only
+  your own API and any address you mapped, when your page makes a call or you
+  press a button such as Test. There is no backend, no analytics, no error
+  reporting and no update check.
 - **No account, no sign-in, no sync.** Nothing to log into and nothing to sync
   to. Your rules exist only on the device you created them on.
 - **The DevTools log never stores bodies.** It keeps metadata only — timestamp,
   URL, method, rule name and type, status code — capped at 200 entries in
   session storage, which is cleared when the browser closes.
-- **One feature does record response bodies, on request.** Capture (popup →
-  Data) exists so you can build a rule from a real payload rather than retyping
-  it. It is off by default, shows a **REC** badge on the toolbar icon the whole
-  time it is on, keeps at most 25 textual responses of up to 100 KB each, stores
-  them in session storage only, and lets you clear them at any time. Nothing
-  captured is transmitted — there is nowhere for it to go.
+- **Answers are stored only when you ask.** The list of calls in the side panel
+  and in DevTools is in the memory of the page and is gone with it. An answer is
+  written to storage only by Capture (popup → Data, off by default, a **REC**
+  badge while it is on, at most 25 textual answers of up to 100 KB, in session
+  storage), by a recording you start (a badge while it runs), by a page check,
+  or when you make a mock of a call. All of it stays on your computer.
+- **A file that leaves is shown first.** Before a report, a HAR file, a recording
+  or a pack is written, a screen shows what in it looks private (sign-in headers,
+  tokens, card numbers, emails, phone numbers) and masks it. This is best effort:
+  read the file before you send it.
 - **Sensitive URL parameters are redacted before logging (best effort).**
   Redaction removes the values of query and fragment parameters whose names
   suggest secrets (token, secret, session, signature, auth, key, password,
@@ -60,16 +68,24 @@ Every claim below is verifiable against the source in this repository.
 
 1. **Read the interceptor.** [`content/injected.js`](content/injected.js) is the
    file with the most access. Search it for `fetch(` — every call is either the
-   saved original being invoked on your behalf, or the pass-through for patch
-   mode.
-2. **Search for exfiltration.** `grep -rn "XMLHttpRequest\|fetch(\|sendBeacon\|WebSocket" content/ service_worker/ src/ popup/ options/ devtools/`
-   should turn up nothing sending anywhere but your own API.
+   saved original being invoked on your behalf, the pass-through for patch
+   mode, or a call you sent again from the panel.
+2. **Search for exfiltration.** `grep -rn "XMLHttpRequest\|fetch(\|sendBeacon\|WebSocket" content/ service_worker/ src/ popup/ options/ panel/ ui/ devtools/`
+   should turn up nothing sending anywhere but your own API and the address you
+   mapped. The background worker has one `fetch(`, in
+   [`service_worker/workspace-messages.js`](service_worker/workspace-messages.js):
+   it goes to the address of your own rule, and only for a tab that Chrome says is
+   on the site you mapped.
 3. **Check the packaged build matches this source.** The store package is built
    by [`scripts/package-extension.js`](scripts/package-extension.js), which
-   copies only files `manifest.json` actually references — no bundler, no
+ copies only files `manifest.json` actually references — no bundler, no
    minifier, no transformation. What you read here is what ships.
 4. **Watch it at runtime.** Open `chrome://net-export`, start a capture, use
    SpliceTap normally, and confirm no request goes anywhere you did not ask for.
+
+5. **Check the one library.** [`vendor/yaml/`](vendor/yaml/) is the npm package
+   `yaml`, unchanged, with its licence. It is loaded only to read a `.yaml` file
+   that you bring in.
 
 ## What has not been done
 

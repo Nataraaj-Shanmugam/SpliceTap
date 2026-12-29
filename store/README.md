@@ -2,7 +2,9 @@
 
 Generated from the real extension by `node scripts/store-assets.js` (headless
 Chrome for Testing via the e2e harness, deviceScaleFactor 1). Rerun it after a
-UI change; the files below are overwritten.
+UI change; the files below are overwritten. **The pictures here are still those of
+0.1.0:** run it before the release of 0.2.0, which adds `screenshot-2-panel.png` in
+place of `screenshot-2-editor.png`. The texts are drafted in [listing.md](listing.md).
 
 | File | Size | Shows |
 |---|---|---|

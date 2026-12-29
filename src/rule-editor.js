@@ -2,9 +2,9 @@
  * SpliceTap Rule Editor
  * The one rule editor, mounted wherever a rule is created or edited (UMD).
  *
- * R1 / CQ-1: there used to be two complete editors — the in-page overlay
- * (content/overlay.js) and the options page's own form (options/options.js,
- * with a 400-line save function) — and they had drifted. Verified headless:
+ * R1 / CQ-1: there used to be two complete editors — one over the page (gone
+ * since 0.2.0) and the options page's own form (options/options.js, with a
+ * 400-line save function) — and they had drifted. Verified headless:
  *
  *   - Saving an edit dropped every field the form did not display, so an
  *     imported rule lost its `imported` provenance and any notes it carried.
@@ -1435,8 +1435,8 @@
      *        script to defend against, so it may use 'open'.
      * @param {Element} [options.mountPoint=document.documentElement]
      * @param {string|number} [options.draftKey] PER-63: how the background keys this
-     *        editor's draft: "options" on the options page, the tab id in the
-     *        framed in-page editor (SWS-2).
+     *        editor's draft: "options" on the options page, "panel" in the
+     *        side panel.
      * @param {function({saved: boolean, rule?: object})} [options.onClose]
      */
     function create(options = {}) {

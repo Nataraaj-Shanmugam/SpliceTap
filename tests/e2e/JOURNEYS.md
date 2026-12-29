@@ -1,14 +1,14 @@
 # User journeys and the browser tests that cover them
 
-What a person can do with SpliceTap 0.1.0, and which end-to-end test proves it.
+What a person can do with SpliceTap 0.2.0, and which end-to-end test proves it.
 The list was written from the code before any of the tests in
 `journeys-*.e2e.test.js`.
 
 | | Journeys | Share |
 |---|---|---|
-| In the list | 246 | |
-| Covered before | 166 | 67.5% |
-| Covered now | 244 | 99.2% |
+| In the list | 305 | |
+| Covered before | 166 | 54.4% |
+| Covered now | 303 | 99.3% |
 
 ## How it is counted
 
@@ -384,6 +384,115 @@ a part of the test's name.
 | ACC-03 | The DevTools panel passes WCAG A and AA checks in both themes | yes | yes | devtools: `has no WCAG A/AA violations` |
 | ACC-04 | The popup works at 400% zoom | yes | yes | fix-popup: `PER-72: at 400% zoom` |
 | ACC-05 | Switches and chips stay visible in Windows high contrast | yes | yes | fix-popup: `PER-74: rule switches differ on vs off in forced colours` |
+
+## The 35 features of 0.2.0
+
+The number after a journey is its feature in the plan. "Before" is no for all of
+them: none existed.
+
+### The first minutes, and the popup (5 journeys, 0 covered before, 5 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| NEW-01 | From nothing to a changed answer on the practice page, in four clicks (1) | no | yes | plan-popup: `from nothing to a changed answer on the practice page` |
+| NEW-02 | The setup check names what stops SpliceTap here, with the button that puts it right (1) | no | yes | plan-popup: `a site it is kept from says so in red` |
+| NEW-03 | In Chrome itself the setup check finds what is really so (1) | no | yes | plan-manager: `in Chrome itself the setup check finds what is really so` |
+| NEW-04 | The popup says what is not real in this tab, undoes it, and switches the scenario (8, 19, 25) | no | yes | plan-popup: `what is not real here, one press to undo it` |
+| NEW-05 | Chrome's own side panel opens on a click, follows the tab in front, and lets go when closed (21) | no | yes | plan-popup: `it opens on a click, follows the tab` |
+
+### The side panel (12 journeys, 0 covered before, 12 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| PAN-01 | Any call into "the same answer from now on" in one press; undo it, or keep it as a rule (2, 8) | no | yes | plan-panel: `a call becomes the same answer in one press` |
+| PAN-02 | Ten picked calls into ten rules, with no sign-in header in one (2) | no | yes | plan-panel: `ten picked calls make ten rules` |
+| PAN-03 | See why a rule did nothing, and put it right from there (3) | no | yes | plan-panel: `why it was not changed, and the change that puts it right` |
+| PAN-04 | Record a visit, stop, name it, and see the same data with the API gone (4) | no | yes | plan-panel: `record, stop, name, and the page shows the same data` |
+| PAN-05 | Break a call from its menu, and compare what the page got with the real answer (13) | no | yes | plan-panel: `broken from the menu` |
+| PAN-06 | Pause a request, edit it, send it, or send it twice at once; closing the panel lets the rest go (20) | no | yes | plan-panel: `a paused request, edited, sent; twice at once` |
+| PAN-07 | Send a finished call again, changed, and see what differs (20) | no | yes | plan-panel: `a finished call sent again` |
+| PAN-08 | "Exactly once" waits, and a second call is a cross with the time between them (24) | no | yes | plan-panel: `"exactly once" waits` |
+| PAN-09 | Ask the real server for what the mocks answer; take one field, ignore another (26) | no | yes | plan-panel: `mocks against the real server` |
+| PAN-10 | Load the page once without SpliceTap; never act on this site; take it back (35) | no | yes | plan-panel: `one load without SpliceTap, then never on this site` |
+| PAN-11 | Use the panel by keyboard at 320 px, light and dark | no | yes | plan-panel: `works by keyboard at 320 px` |
+| PAN-12 | Nothing of any answer is left once the panel is closed | no | yes | plan-panel: `no copy of any answer is kept` |
+
+### What acts in which tab (11 journeys, 0 covered before, 11 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| TAB-01 | Two tabs of one address show two answers; closing one takes its rules with it (8) | no | yes | plan-tabs: `two tabs of one address show two answers` |
+| TAB-02 | "For the next use only" changes one call of ten sent at once (8) | no | yes | plan-tabs: `"next use only" changes exactly 1 of 10 calls` |
+| TAB-03 | A scenario switches every tab; an answer clicked in one tab stays there (9, 19) | no | yes | plan-tabs: `a scenario switches every tab` |
+| TAB-04 | Fast switching never mixes two scenarios (19) | no | yes | plan-tabs: `50 fast switches on a polling page` |
+| TAB-05 | Each tab has its own number of answers that were not real (25) | no | yes | plan-tabs: `each tab has its own number` |
+| TAB-06 | Reload without SpliceTap gives Chrome's own functions back, in this tab, for one load (35) | no | yes | plan-tabs: `reload without SpliceTap` |
+| TAB-07 | A site on the Never list is left alone, headers too (35) | no | yes | plan-tabs: `never here: nothing acts on that site` |
+| TAB-08 | A held call and two tabs' setups outlive the background worker (8, 20) | no | yes | plan-tabs: `a held call and two tabs` |
+| TAB-09 | A page with a strict policy shows the answers of a server on this computer (30) | no | yes | plan-tabs: `a strict page gets the answers of a server on this computer` |
+| TAB-10 | Shaky network never touches another site or a mock (14) | no | yes | plan-tabs: `another site is never touched` |
+| TAB-11 | Conditions with is, contains, starts with and exists act the same in Chrome's network layer as in the page (6) | no | yes | plan-tabs: `Chrome judges the table as the page does` |
+
+### Answers and files (3 journeys, 0 covered before, 3 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| ANS-01 | A 20 MB file as an answer reaches the page whole (16) | no | yes | plan-tabs: `a 20 MB file has the same SHA-256` |
+| ANS-02 | A 3.2 MB answer saves and is served; one kept ready answers a synchronous call (34) | no | yes | plan-tabs: `a 3.2 MB answer saves` |
+| ANS-03 | Each kind of rule and answer of the 100-row table gives what its row says (5, 7, 10 to 13, 15, 17, 18, 28) | no | yes | plan-table: `%s` |
+
+### Live connections and recordings (5 journeys, 0 covered before, 5 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| LIV-01 | Off for a site, its WebSocket is Chrome's own; on, only after a reload, and only there (15) | no | yes | plan-live: `off for this site: WebSocket is Chrome's own` |
+| LIV-02 | A script plays 50 messages at their times (15) | no | yes | plan-live: `a script: 50 messages keep their times` |
+| LIV-03 | See both ways, send one by hand, close with a code (15) | no | yes | plan-live: `a panel sees both ways, sends one by hand` |
+| LIV-04 | A stream broken half way fails the reader; EventSource gets its script (15) | no | yes | plan-live: `a stream broken half way makes the reader throw` |
+| LIV-05 | Record 20 calls, stop the API, reload: the same page, also after Chrome restarts (4) | no | yes | plan-live: `record 20 calls, stop the API, reload` |
+
+### Check this page (7 journeys, 0 covered before, 7 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| CHK-01 | Weak screens are pointed at, good ones mostly are not (23) | no | yes | plan-check: `at least 8 of 10 weak screens say Look here` |
+| CHK-02 | Not one write reaches the server while a page is checked (23) | no | yes | plan-check: `not one write from load 2 on` |
+| CHK-03 | A page that tries again is pictured with its message, not its spinner (23) | no | yes | plan-check: `a page that tries again three times` |
+| CHK-04 | Pages with nothing to check, or that change by themselves, say so (23) | no | yes | plan-check: `pages with nothing to check` |
+| CHK-05 | Stop, or close its window: no rule stays, and the tab works (23) | no | yes | plan-check: `stopped, or its window closed` |
+| CHK-06 | Chrome stops the worker during a run: it goes on at the next case (23) | no | yes | plan-check: `Chrome stops the worker during a run` |
+| CHK-07 | From the first card, through the marks, to the saved report (23) | no | yes | plan-report: `the check screen, from its first card to the saved file` |
+
+### Bug reports (2 journeys, 0 covered before, 2 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| REP-01 | Save what happened, with the token hidden; a second person opens the file and sees the same page (27) | no | yes | plan-report: `with the last 50 calls kept` |
+| REP-02 | Without the calls kept, the report names what is missing and fills up when it is done again (27) | no | yes | plan-report: `without it: what is missing is named` |
+
+### The manager (10 journeys, 0 covered before, 10 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| MGR-01 | Search 1,000 rules at once; switch 200 off and put them back in order (22) | no | yes | plan-manager: `1,000 rules filter in under 100 ms` |
+| MGR-02 | Edit a rule beside the list, and move one by keyboard (22) | no | yes | plan-manager: `a rule is edited beside the list` |
+| MGR-03 | Everything deleted by mistake comes back from a backup (22) | no | yes | plan-manager: `everything deleted by mistake comes back` |
+| MGR-04 | Make an environment, and the same rule follows it (9) | no | yes | plan-manager: `an environment made in the manager fills a rule` |
+| MGR-05 | Bring in an OpenAPI file in YAML; the same file twice changes nothing (18, 32) | no | yes | plan-manager: `a YAML description through the worker` |
+| MGR-06 | Bring in a 50 MB HAR: its hosts are listed, and the page never stops (32) | no | yes | plan-manager: `a 50 MB HAR lists its hosts` |
+| MGR-07 | A 3 MB answer comes in as a file, and its size shows (34) | no | yes | plan-manager: `a 3 MB answer comes in as a file` |
+| MGR-08 | Open a newer version of a pack: new, changed, gone, and my own change kept (29) | no | yes | plan-manager: `a newer version of a pack updates in place` |
+| MGR-09 | Send rules out as a Playwright test, with private data masked (28, 31) | no | yes | plan-manager: `rules go out as a Playwright test` |
+| MGR-10 | Every section reads well, light and dark, at 320 px too | no | yes | plan-manager: `every section, light and dark` |
+
+### DevTools (4 journeys, 0 covered before, 4 now)
+
+| ID | Journey | Before | Now | Test |
+|---|---|---|---|---|
+| DVT-01 | The page's calls, one into a mock in one press, still there after a reload (2) | no | yes | plan-devtools: `a call shows, becomes a mock in one press` |
+| DVT-02 | A worker's call shows too, from Chrome's own list (2) | no | yes | plan-devtools: `a worker's call comes from Chrome's own list` |
+| DVT-03 | The log of changed requests is one press away, by keyboard too (2) | no | yes | plan-devtools: `the log is one press away` |
+| DVT-04 | The panel works inside the real DevTools (2) | no | yes | plan-devtools: `in the real DevTools, the panel shows` |
 
 ## Not covered
 

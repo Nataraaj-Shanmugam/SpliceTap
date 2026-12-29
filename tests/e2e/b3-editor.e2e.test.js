@@ -37,7 +37,7 @@ const setupStub = (stub) => `${STUB_SOURCE}; Object.assign(globalThis.__b3Stub, 
 
 async function inEditorWorld(page, hostKind, extensionId, expression) {
     if (hostKind === 'options') return page.evaluate(expression);
-    // SWS-2: the in-page editor is the framed extension page now.
+    // The other host is the side panel's page.
     return ed.inEditorFrame(page, expression);
 }
 

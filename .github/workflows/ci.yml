@@ -40,6 +40,10 @@ jobs:
       - if: matrix.part == 1
         run: npm run validate
 
+      # The documented file format: every file here is one people have.
+      - if: matrix.part == 1
+        run: npm run check:file -- tests/fixtures/splicetap/from-0.0.1.json tests/fixtures/splicetap/from-0.1.0.json tests/fixtures/splicetap/version-3.json
+
       - if: matrix.part == 1
         run: npm run lint
 
@@ -62,8 +66,8 @@ jobs:
       - name: Allow Chrome's sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      # Chrome 120's headless mode does not route clicks into the in-page
-      # editor's frame (a real display does), so that job runs headful on a
+      # Chrome 120's headless mode does not route clicks into every
+      # frame (a real display does), so that job runs headful on a
       # virtual display.
       - name: End-to-end tests
         env:

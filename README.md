@@ -26,15 +26,20 @@ reproduce, or the network is too fast to catch a loading state.
 
 ## Features
 
-- **Seven rule types**: Mock, Block, Delay, Redirect, Modify Headers, Query Params, and Modify Request Body
+- **Eight rule types**: Mock, Block, Delay, Redirect, Modify Headers, Query Params, Modify Request Body, and Live connection (WebSocket)
 - **Static, patch & code mocking**: Return a full synthetic response, fetch the real one and surgically patch a few fields (RFC 7386 JSON Merge Patch), or compute the response with your own JavaScript (opt-in)
 - **Redirect and block everywhere**: Rules can also reach scripts, styles, images and pages, not only fetch/XHR
 - **GraphQL-aware matching**: Target a single `operationName` on a shared `/graphql` endpoint
 - **Pattern Matching**: Wildcard, regex, and substring URL matching, plus optional header and GraphQL conditions
 - **Dynamic placeholders**: Inject timestamps, GUIDs, random data, and request details into responses
-- **Live DevTools panel**: A "SpliceTap" panel that logs every intercepted request, with HAR export
+- **Side panel**: every call the page makes, with "the same answer from now on", break it, slow it, pause it, send it again, and why a rule did nothing
+- **Record and play back** a visit, with its API gone, and compare two recordings, or your mocks, with the real server
+- **Scenarios and environments**: one click from "Payment fails" to "Expired card"; the same rules on local, QA and staging
+- **Check this page**: loads it again and again with each of its calls failed, slow and empty, and shows a picture of each
+- **Bug report in one file**, with private data masked
+- **DevTools panel**: the page's calls with the same actions, and the log of changed requests with HAR export
 - **Dark/Light Theme**: Automatic theme detection or manual selection
-- **Import/Export**: Backup and share your rules; v1 rule files migrate automatically
+- **Bring in and send out**: HAR, cURL, OpenAPI and Swagger, Postman, Requestly, ModHeader, Resource Override and Charles in; Playwright, Cypress, MSW and HAR out. A [test helper](tools/runner/README.md) runs the same rules in Playwright
 - **Keyboard Shortcuts & Context Menu**: Fast rule creation from anywhere
 
 Coming from Requestly? [PARITY.md](PARITY.md) compares the two feature by
@@ -58,7 +63,7 @@ do yet — with every claim backed by a headless test.
 ### Basic Usage
 
 1. **Create Your First Rule**:
-   - Click the SpliceTap icon in your toolbar and click "New Rule", or right-click on any page and choose the SpliceTap context-menu entry — both open the in-page rule editor overlay with the current host prefilled, falling back to the full options page only where the overlay can't run (e.g. `chrome://` pages, the Web Store)
+   - Click the SpliceTap icon in your toolbar and choose **See the calls on this page**: the side panel lists every call the page makes. Press **Mock** on one, and the page gets that same answer from now on; its ⋯ menu breaks it, slows it or changes it. Or click "New Rule", or right-click on any page and choose the SpliceTap entry: the editor opens in the side panel with the current host prefilled (in a browser without a side panel, the same page opens in a tab)
    - Pick a **Rule Type**, configure the matching and behavior fields
    - Save — the rule takes effect immediately on matching requests
 
@@ -74,6 +79,30 @@ do yet — with every claim backed by a headless test.
    - Each rule card's check glyph reads "Valid (syntax check only)", "Invalid"
      with the reason, or "Not checked". Valid means well-formed, not that the
      rule has matched anything — the hit count is that evidence.
+
+## What each part is for
+
+| You want to | Go to |
+|---|---|
+| see the calls of this page and change one | the side panel, **Calls** |
+| know why a rule did nothing | the side panel, a call's ⋯ menu, **Why was this not changed?** |
+| hold a call, edit it and let it go, or send it again | the side panel, **Tools** and a call's ⋯ menu |
+| check that a click sends exactly one call | the side panel, **Watches** |
+| show the same data tomorrow, or with the API down | the side panel, **Tools**, **Record this tab** |
+| switch many rules at once | the manager, **Scenarios** (also in the popup and the side panel) |
+| use one set of rules on local, QA and staging | the manager, **Environments**: `{{env.host}}` in a rule |
+| see what the page does when each call fails | the side panel, **Tools**, **Check this page** |
+| hand over a bug | the side panel, **Tools**, **Report a bug** |
+| find out if SpliceTap broke the page | the side panel, ⋯, **Reload without SpliceTap** |
+| give rules to a colleague, or keep them in Git | the manager, **Packs** and **Send out** |
+| run the same rules in a test | **Send out** as Playwright, Cypress or MSW code, or the [helper](tools/runner/README.md) |
+
+A change made from the list of calls is for that tab, and ends when it closes unless you press **Keep**.
+The file that SpliceTap writes is described in [docs/format/splicetap-3.md](docs/format/splicetap-3.md).
+
+### Which rule wins
+
+One scenario at most is on in a tab: the tab's own, else the browser's, else your own switches. For one call, in this order: a paused request; a request-body rule; what you changed just now for this tab; the first matching rule in the list; shaky network (never over a mock, unless you ask); a paused answer; then header and query rules in Chrome, for calls that really leave. A rule with **Also use the next rule** lets the one below it add to it.
 
 ## Rule Types
 
@@ -118,6 +147,9 @@ The first enabled matching request-body rule applies; then the usual first match
 
 ### Code responses (mock `response.mode: 'code'`)
 `response.code` is the body of an async function that receives `request` — `{ url, method, headers, body, json }` — and returns either a body or `{ status, headers, body }`; `await` works. It runs in strict mode as a **user script** (Chrome's User Scripts API, in Chrome's isolated user-script world on the page you are testing — never compiled inside the page, so a page's Content-Security-Policy does not stop it), and it is **off until you switch on "Allow code responses" in Settings**. Chrome also requires **Allow User Scripts** to be on for SpliceTap (chrome://extensions → SpliceTap → Details; Developer mode before Chrome 138); the popup says so while it is off. Pages already open get it at once from Chrome 135; on older versions, reload them. While either is off, when the code throws or does not parse, or when it changed after the page loaded (reload the page), the request goes to the real network and the log says why. The code's return value reaches the page as a structured clone, so return data (strings, numbers, plain objects and arrays, or a `Headers` object as `headers`) rather than functions. A run that has not answered within 30 seconds passes through.
+
+### `socket` — Play, change or refuse a WebSocket
+For sites where **Live connections** is on (side panel, Tools). `socket.do` is `script` (messages that you wrote, with waits, or after a message of the page), `change` (find and replace, drop or delay messages of one direction) or `refuse`. A line of a script can also close the connection with a code. On every other site `WebSocket` is Chrome's own.
 
 ### Validation
 - Status codes must be 200–599, because 1xx are interim responses.
@@ -211,7 +243,7 @@ produces `{ "user": { "name": "Real", "role": "admin" } }` — `role` is overwri
 ## Keyboard Shortcuts
 
 - `Alt+Shift+M`: Toggle extension on/off (global, works on any page)
-- `Alt+Shift+E`: Create new rule (**E**ditor) — opens the in-page overlay on the active tab, falling back to the options page where the overlay can't run (global, works on any page). Either shortcut can be changed at `chrome://extensions/shortcuts`
+- `Alt+Shift+E`: New rule, in the side panel (global). `Next scenario` has no key until you give it one. All can be changed at `chrome://extensions/shortcuts`
 - `Ctrl+N`: Create new rule (in popup)
 - `Ctrl+F`: Focus search box (in popup)
 - `Ctrl+T`: Check all rules' syntax (in popup)
@@ -221,8 +253,7 @@ produces `{ "user": { "name": "Real", "role": "admin" } }` — `role` is overwri
 ## Advanced Features
 
 ### Rule Templates
-The rule editor — the same one whether it opens over your page or on the
-options page — offers eleven presets: GraphQL Mock, Patch Response, Block Request, Slow Request,
+The rule editor, the same one in the side panel and in the manager, offers eleven presets: GraphQL Mock, Patch Response, Block Request, Slow Request,
 Redirect to localhost, CORS Unblock (headers), Custom User-Agent (headers), User-Agent presets for
 iPhone (Safari), Android (Chrome) and Googlebot, and Modify request body (JSON patch).
 
@@ -233,17 +264,12 @@ downgrade, not just a mocking convenience. Widen them only when you mean to.
 - **Redirect to localhost** uses the anchored regex `/^https?:\/\/[^/]+\/(api\/.*)/` and sends `…/api/…` on any host to `http://localhost:3000/$1`.
 - **CORS Unblock** also sets `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`. Credentialed requests need a specific origin plus `Access-Control-Allow-Credentials: true` on a host-scoped pattern.
 
-### Import/Export
-Both live in the popup's **Data** tab.
-- Export downloads your rules as a JSON file, for backup or sharing. Export omits hit counts and other runtime fields.
-- Import takes JSON pasted into the panel, with a "Keep existing rules" option
-  for merge-versus-replace. "Keep existing rules" appends after your rules and skips exact duplicates of rules from a SpliceTap export; rules converted from other tools (Requestly, ModHeader, Charles, Resource Override) are not de-duplicated, so importing the same export twice adds them twice. Replace mode asks for confirmation. There is no file picker: a Chrome popup closes the
-  moment an OS dialog takes focus, which would discard the import mid-flow
-- Every imported rule is validated, and invalid ones are skipped rather than
-  failing the whole batch. Skipped or invalid rules are listed with reasons.
-- **From ModHeader, Resource Override and Charles**: paste a ModHeader profile export, a Resource Override export, or a Charles XML export (Rewrite, Map Remote, Block List) and choose **Convert N … rules**; what can't be expressed is skipped with the reason.
-- **Groups**: when you have groups, export writes `{ version: 2, rules, groups }`; import reads it (and the older array format).
-- **From Requestly**: paste a Requestly export into Import and choose **Convert N Requestly rules**. Redirect, Cancel, Delay, Headers, Query Param, Modify Response (static and code), Modify Request Body (static), User-Agent and Replace rules are converted, with their URL conditions and page, resource-type, method and payload filters; Insert Script, local-file and compressed rules, and code request bodies are skipped, each with the reason, and anything approximated is listed as a warning. Requestly applies every matching rule while SpliceTap applies the first match, so review the order after importing.
+### Bring in and send out
+Both are in the manager: **All rules and settings** in the side panel's ⋯ menu, or Import and Export in the popup's **Data** tab.
+- **Bring in** takes a file or pasted text and says what it recognised: SpliceTap files and packs, HAR, cURL, OpenAPI 3 and Swagger 2 (JSON or YAML), Postman 2.1, Requestly, ModHeader, Resource Override and Charles.
+- You see every rule before it comes in, and what was left out with the reason. What comes in is **off**, in a folder of its own, with one Undo. Tick "Keep its folders, and leave on what is on in the file" when you move to another computer.
+- Code, and any address that calls would be sent to, waits for your approval before it can act, also in a new version of a pack.
+- **Send out** writes the rules, scenarios, environments and files you pick, as a SpliceTap file, a pack, Playwright, Cypress or MSW 2 code, or a HAR file. Before a file leaves, a screen shows what in it looks private, masked.
 - **Migration**: v1 rule files (no `type` field) load transparently — each rule is normalized to `type: 'mock'` with `response.mode: 'static'`
 
 ### Popup & editor
@@ -274,7 +300,7 @@ request you care about, and the real response is recorded. Each capture then
 offers two buttons:
 
 - **Mock** — a rule replaying that exact status, content type and body, opened in
-  the editor over the page (or on the options page) with the captured response
+  the side panel with the captured response
   shown beside it.
 - **Patch** — a rule that lets the real response through and merges your changes
   into it. Offered only when the captured body is a JSON object; open the
@@ -303,7 +329,7 @@ can see at a glance that failures are being injected deliberately rather than
 debugging a problem that isn't real.
 
 ### DevTools Panel
-Open Chrome DevTools and select the **SpliceTap** panel. Because mocked/blocked/delayed/redirected requests never reach the real network stack (and so can't appear in the normal Network tab), the panel instead shows SpliceTap's own interception log: it polls the background service worker every 3 seconds and renders each applied rule (method, URL, rule name, type, status, relative time), newest first. Delays and redirects show the status the page finally received (and where a redirect went); chaos failures and skipped patches appear too, with a note saying why. Header, query-param and all-request rules are applied by Chrome's network layer, which does not report which rule fired; switch on **Show header, query-param and all-request rules in the log** in Settings and SpliceTap matches those requests itself (marked "Seen on the network") and counts their hits. Each row's rule name opens that rule in the editor, **Disable rule** switches it off, and **View response** shows the captured response when Capture recorded one. A "Clear" button empties the log, and **Export HAR** downloads the whole log as a HAR 1.2 file, with response bodies from Capture where one matches.
+Open Chrome DevTools and select the **SpliceTap** panel. **This page** lists the page's calls with everything the side panel can do to one, and adds the calls of workers, which only Chrome sees. **Log of changed requests** is SpliceTap's own log, one row for every request a rule applied to, with HAR export: private data in it is masked, and shown to you, before the file is written.
 
 ## Technical Details
 
@@ -329,22 +355,26 @@ Supporting pieces:
 - `declarativeNetRequestWithHostAccess` — apply `headers` / `queryparams` rules, and block/redirect rules that apply to all requests, at the network layer, scoped to the host(s) a rule's URL pattern matches
 - `userScripts` — code responses only (off by default): each rule's code is registered as a user script and runs in Chrome's user-script world, never compiled in the page. Chrome keeps it inert until you turn on **Allow User Scripts** for SpliceTap.
 - `webRequest` (**optional**, not granted at install) — requested only when you switch on "Show header, query-param and all-request rules in the log", and removed when you switch it off. While held, the service worker sees request URLs so it can tell which network-layer rule matched; it logs only matching rules, with redacted URLs.
-- `<all_urls>` (host permission) — the in-page interceptor and rule-editor overlay need to run on whatever site you're mocking; there's no way to know that site in advance. Both scripts are injected on every page load (even when SpliceTap is toggled off or has no rules for that origin) because MV3 content-script injection is static, declared per-manifest, not computed per-request; the interceptor checks the active/rules state internally before doing anything, and the overlay stays dormant until invoked. Scoping injection to only origins with enabled rules (e.g. via `chrome.scripting.registerContentScripts`) is a possible future tightening, tracked as a follow-up rather than done here.
+- `alarms` — ends a rule that was switched on for a time, and makes the daily backup
+- `sidePanel` — the side panel
+- `scripting` — switches live connections on for the sites you pick, looks at which frames a tab has, and reloads or marks a page for a check
+- `unlimitedStorage` — recordings, files and pictures can be larger than the 10 MB Chrome gives by default
+- `<all_urls>` (host permission) — the interceptor has to run on whatever site you're working on; there's no way to know that site in advance. It is injected on every page load, even when SpliceTap is off, because MV3 content scripts are declared up front; without a rule for a page it hands each call to the browser. Chrome lets you limit it: chrome://extensions, SpliceTap, Site access. The setup check says when that is what stops a rule. A site on your **Never** list is left alone
 
 ### Single Purpose & Privacy
-SpliceTap's single purpose is local API request mocking and modification for development/testing. It does not collect, transmit, or sell any data: every rule, setting, and log entry stays in `chrome.storage` on your device (see Privacy & Security below), and nothing in the codebase makes a network request on the extension's own behalf.
+SpliceTap's single purpose is to see, change and check the API calls of the page you are developing or testing. It has no backend, no account and no telemetry: every rule, recording and setting stays on your device. It makes no requests to us or to anyone you did not choose. It contacts only your own API and any address you mapped, when your page makes a call or you press a button such as Test. See [PRIVACY.md](PRIVACY.md) and [PERMISSIONS.md](PERMISSIONS.md).
 
 ### Browser Compatibility
 - **Chrome**: 120+ (`minimum_chrome_version` is 120), and what the test suites run against
-- **Other Chromium browsers** (Edge, Brave, …): expected to work, not yet tested
+- **Edge and Brave**: see the table in [docs/browsers.md](docs/browsers.md), which names the version and the date of each run
 - **Firefox / Safari**: not supported in this release (out of scope)
 
 ### Privacy & Security
 - **Local Storage Only**: All rules and settings are stored locally on your device
 - **No Data Collection**: No analytics, tracking, or remote data sharing
 - **Interception log**: The DevTools log holds only request metadata (URL, method, rule name/type, status) for the last 200 intercepted requests, in session storage that clears when the browser closes — never bodies
-- **Capture**: The one feature that stores response bodies, only while you switch it on, in the same session storage (see [PRIVACY.md](PRIVACY.md))
-- **HAR export**: writes the log to a file you download; it includes captured response bodies, which are not redacted (URLs are)
+- **Answers are stored only when you ask**: Capture, a recording, a page check, a report you save, or a mock made of a call. The list of calls lives in the tab's memory and is gone with the page (see [PRIVACY.md](PRIVACY.md))
+- **Files that leave**: a screen shows what looks private, and masks it, before a file is written
 - **Code responses**: off by default; when on (and Chrome's Allow User Scripts is on), your code runs as a user script on the page you are testing — it can reach that page's DOM, but the page cannot read your code
 - **CSP Compliant**: No inline scripts in extension pages; DevTools panel logic lives in `devtools/panel.js`
 
@@ -358,7 +388,7 @@ SpliceTap's single purpose is local API request mocking and modification for dev
 | Web Worker, SharedWorker, Service Worker fetch | no | no | yes |
 | EventSource | mock and delay yes (a mock's body is sent as server-sent events) | yes | yes |
 | navigator.sendBeacon | no | yes, with "all requests" (the call still returns `true`) | no |
-| WebSocket | no | yes, with "all requests" (the handshake fails) | no |
+| WebSocket | no; a Live connection rule can (on sites where Live connections is on) | yes, with "all requests" (the handshake fails) | no |
 | `<script src>`, stylesheets, images, page navigation | no | yes, with "all requests" ticked | no |
 | Scripts, styles, images and other files a page's **service worker** answers from its cache | no | no | no |
 
@@ -481,7 +511,12 @@ SpliceTap/
 ├── assets/icons/              # Toolbar and store icons
 ├── src/                       # Shared modules (UMD — one copy, loaded everywhere)
 │   ├── rule-schema.js         # The one definition of a valid rule (editors + save boundary)
-│   ├── rule-editor.js         # The one rule editor (in-page overlay + options page)
+│   ├── rule-editor.js         # The one rule editor (side panel + manager); rule-editor-more.js adds the newer fields
+│   ├── pipeline.js, faults.js # What one call goes through; the ways to break it
+│   ├── tab-plan.js, setup.js  # Which rules act in which tab; environments
+│   ├── live.js, watches.js, shape.js, report.js, mask.js, check-clues.js
+│   ├── format.js, transfer.js, rule-review.js  # The file format, bringing in, what waits for approval
+│   ├── body-store.js          # Files, recordings, checks and backups (IndexedDB)
 │   ├── placeholders.js        # Dynamic-response placeholder engine
 │   ├── matcher.js             # URL / header / GraphQL / rule matching
 │   ├── patch.js               # RFC 7386 JSON Merge Patch
@@ -490,23 +525,30 @@ SpliceTap/
 │   ├── common.js              # escapeHtml, id generation, shared limits
 │   ├── storage.js             # chrome.storage wrapper, rule migration, edit history
 │   ├── index.js               # CommonJS entry for tests
-│   └── importers/             # Convert other tools' exports on import
+│   ├── exporters/             # Playwright, Cypress, MSW and HAR files
+│   └── importers/             # Convert other tools' files; HAR, cURL, OpenAPI, Postman too
 │       ├── requestly.js
 │       ├── modheader.js
 │       ├── charles.js
 │       └── resource-override.js
 ├── service_worker/
 │   ├── background.js          # State, sync, interception log, network observer, context menu
-│   └── dnr.js                 # declarativeNetRequest rule mapping/sync
+│   ├── dnr.js                 # declarativeNetRequest rule mapping/sync
+│   └── workspace*.js, recorder.js, sweep.js, library.js, bulk.js, explain.js, panels.js, code-responses.js
 ├── content/
 │   ├── injected.js            # MAIN-world fetch/XHR/EventSource interceptor
-│   ├── content.js             # ISOLATED-world state relay
-│   └── overlay.js             # Mounts the rule editor over the current page
+│   ├── content.js, relay-tools.js  # ISOLATED-world state relay, and what the panel talks to
+│   ├── live-on.js, check-probe.js  # For sites with live connections on; for a page check
+│   └── *.bundle.js            # The two files Chrome loads, made by scripts/build-bundles.js
 ├── popup/                     # Toolbar popup (rules, data, settings)
 │   ├── popup.html / popup.css / popup.js
 │   ├── popup-helpers.js       # Pure helpers (groups, export payload, importer lookup, history text)
 │   └── popup-host.js          # Fills the header's host label (kept out of inline script for CSP)
-├── options/                   # Fallback host for the rule editor
+├── panel/                     # The side panel
+├── ui/                        # What the side panel, manager and DevTools share
+├── options/                   # The manager, page checks and bug reports
+├── vendor/yaml/               # The YAML reader (ISC licence), loaded only to read a .yaml file
+├── tools/runner/              # The test helper for Playwright (not in the store package)
 ├── devtools/
 │   ├── devtools.html / devtools.js  # Panel registration
 │   ├── panel.html             # DevTools panel markup

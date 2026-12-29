@@ -21,9 +21,7 @@ const afterMerge = test; // flipped after the batch-2 merge
 // ---- stubbing the background's side of the conversation ------------------------
 // explainMatch and the draft messages are G1's. Until that merges, the editor's
 // side is tested against a stub of chrome.runtime.sendMessage in the world the
-// editor itself runs in: the extension page for the options host, the content
-// script's ISOLATED world for the overlay (reached through CDP — page.evaluate
-// runs in the page's own world and cannot see it).
+// editor itself runs in, which is an extension page for both hosts.
 
 const STUB_SOURCE = `(() => {
     if (globalThis.__b2Stub) return 'already';
@@ -52,7 +50,7 @@ const setupStub = (stub) => `${STUB_SOURCE}; Object.assign(globalThis.__b2Stub, 
 /** Evaluate in the world the editor runs in: the content script's, or the extension page's. */
 async function inEditorWorld(page, hostKind, extensionId, expression) {
     if (hostKind === 'options') return page.evaluate(expression);
-    // SWS-2: the in-page editor is the framed extension page now.
+    // The other host is the side panel's page.
     return ed.inEditorFrame(page, expression);
 }
 

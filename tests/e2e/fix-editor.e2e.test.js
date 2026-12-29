@@ -1,12 +1,11 @@
 /**
- * Editor fix group (E1): the in-page editor, the options-page editor and the
+ * Editor fix group (E1): the side panel's editor, the options-page editor and the
  * DevTools panel, against the persona-review findings PER-73, 77, 78, 84, 86,
  * 26, 50, 55, 61, 63 (editor) and 79, 80, 53 (panel).
  *
- * The in-page editor lives in a CLOSED shadow root and ignores untrusted
- * clicks, so it is driven through tests/e2e/editor-driver.js (real mouse and
- * keyboard over CDP). axe cannot see into a closed root, so the axe audits run
- * on the options-page host, which mounts the same editor in an open one.
+ * The editor in the side panel's page is driven through
+ * tests/e2e/editor-driver.js with a real mouse and keyboard. The axe audits run
+ * on the options-page host, which mounts the same editor.
  */
 
 const { launch, pageFetch, waitFor, sleep, auditA11y } = require('./harness');
