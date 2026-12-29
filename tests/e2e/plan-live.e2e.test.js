@@ -1,3 +1,4 @@
+/* global WebSocket, EventSource */
 /**
  * Features 4 and 15 in a real Chrome: live connections (the basic cases of the
  * Web Platform Tests for WebSocket, once with Chrome's own object and once
