@@ -382,7 +382,21 @@
         return { world: out, found: masker.found(), warnings, masker };
     }
 
-    const api = { createMasker, maskCall, maskRule, maskResponse, maskWorld, kindOfName, luhn, verhoeff, shorten };
+    /** A HAR file's object, as devtools/har.js makes it. */
+    function maskHar(har, options) {
+        const masker = createMasker(options);
+        const pairs = (list) => (list || []).map((x) => ({ name: x.name, value: masker.headers({ [x.name]: x.value })[x.name] }));
+        const entries = har.log.entries.map((e) => Object.assign({}, e, {
+            request: Object.assign({}, e.request, { url: masker.url(e.request.url), headers: pairs(e.request.headers), queryString: pairs(e.request.queryString) }),
+            response: Object.assign({}, e.response, {
+                headers: pairs(e.response.headers), redirectURL: e.response.redirectURL ? masker.url(e.response.redirectURL) : e.response.redirectURL,
+                content: Object.assign({}, e.response.content, typeof e.response.content.text === 'string' ? { text: masker.body(e.response.content.text) } : null)
+            })
+        }));
+        return { har: { log: Object.assign({}, har.log, { entries }) }, found: masker.found(), warnings: [] };
+    }
+
+    const api = { createMasker, maskHar, maskCall, maskRule, maskResponse, maskWorld, kindOfName, luhn, verhoeff, shorten };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapMask = api;
 })(typeof window !== 'undefined' ? window : globalThis);

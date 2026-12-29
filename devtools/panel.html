@@ -97,7 +97,7 @@
         }
 
         /* Brand hairline along the top edge — same motif as the popup,
-           options page and in-page overlay. Decorative only; `fixed` so it
+           manager. Decorative only; `fixed` so it
            takes no layout space and overlays the body's 16px top padding. */
         body::before {
             content: '';
@@ -928,6 +928,29 @@
         body.theme-light .requests-list { scrollbar-color: rgba(15, 23, 42, 0.22) transparent; }
         body.theme-light .requests-list::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.22); }
 
+        /* ── This page, or the log ────────────────────────────────────── */
+        .views { display: flex; gap: 6px; margin-left: auto; }
+        .views [aria-pressed="true"] { background: rgba(47, 125, 250, 0.16); border-color: var(--accent-bright); }
+        #thisPage { border: 0; width: 100%; flex: 1; min-height: 0; }
+        #thisPage[hidden] { display: none; }
+        body.whole { display: flex; flex-direction: column; height: 100vh; padding: 0; }
+        body.whole .panel-header { margin: 0; padding: 8px 12px; }
+
+        /* ── What leaves is looked through first (ui/private.js) ──────── */
+        dialog { border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-app); color: var(--text-main); padding: 16px; width: min(560px, calc(100vw - 24px)); margin: auto; font-size: 13px; line-height: 1.5; }
+        dialog::backdrop { background: rgba(8, 12, 20, 0.45); }
+        dialog h2 { font-size: 15px; margin-bottom: 10px; }
+        dialog .stack { display: flex; flex-direction: column; gap: 10px; }
+        dialog .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+        dialog .field { display: flex; flex-direction: column; gap: 4px; }
+        dialog .hint { color: var(--text-muted); font-size: 12px; }
+        dialog .card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-card); }
+        dialog fieldset { min-width: 0; }
+        dialog input[type="text"] { background: var(--bg-card); color: inherit; border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 8px; font: inherit; }
+        dialog .btn { font: inherit; font-weight: 600; min-height: 28px; padding: 3px 12px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; color: inherit; cursor: pointer; }
+        dialog .btn.primary { background: #1e63f5; border-color: #1e63f5; color: #fff; }
+        dialog :focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 2px; }
+
         /* ── Motion / forced colours ──────────────────────────────────── */
         @media (prefers-reduced-motion: reduce) {
             *,
@@ -990,9 +1013,14 @@
             </svg>
         </div>
         <h1 class="panel-title">SpliceTap</h1>
+        <div id="views" class="views" role="group" aria-label="What to show" hidden>
+            <button type="button" class="row-tool-btn" id="showPage" aria-pressed="true">This page</button>
+            <button type="button" class="row-tool-btn" id="showLog" aria-pressed="false">Log of changed requests</button>
+        </div>
     </header>
 
-    <main>
+    <iframe id="thisPage" title="This page: its calls, rules and tools" hidden></iframe>
+    <main id="logView">
         <div id="errorContainer"></div>
 
         <!-- Announces new entries / clear actions politely, without forcing
@@ -1089,6 +1117,10 @@
     </main>
 
     <script src="../src/common.js"></script>
+    <script src="../src/json-text.js"></script>
+    <script src="../src/mask.js"></script>
+    <script src="../ui/kit.js"></script>
+    <script src="../ui/private.js"></script>
     <script src="har.js"></script>
     <script src="panel-helpers.js"></script>
     <script src="panel.js"></script>

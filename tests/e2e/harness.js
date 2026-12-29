@@ -325,6 +325,7 @@ async function launch(options = {}) {
         // frame, though a real display does; the editor tests click.
         headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
+        ...(options.devtools ? { devtools: true } : null), // DevTools open for every tab
         ...(options.userDataDir ? { userDataDir: options.userDataDir } : null), // a profile a test opens twice
         ...loader,
         // options.args: extra flags, e.g. tests/real's proxy settings.

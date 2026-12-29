@@ -887,8 +887,11 @@
         let version = '';
         try { version = chrome.runtime.getManifest().version; } catch (e) { /* shown blank */ }
         const har = window.SpliceTapHar.buildHar(logged, captures, { version });
+        // Feature 28: everything that leaves passes this one screen first.
+        const passed = await window.SpliceTapPrivate.pass({ mask: (options) => (options ? window.SpliceTapMask.maskHar(har, options) : { har, found: [], warnings: [] }), yes: 'Save the file' });
+        if (!passed) { say('Nothing was saved.'); return; }
         const fileName = window.SpliceTapHar.harFileName(new Date());
-        downloadText(fileName, JSON.stringify(har, null, 2), 'application/json');
+        downloadText(fileName, JSON.stringify(passed.har, null, 2), 'application/json');
         say('Exported ' + logged.length + (logged.length === 1 ? ' request' : ' requests') + ' to ' + fileName + '.');
     }
 
@@ -1055,8 +1058,29 @@
         updatePollingState();
     };
 
+    // Feature 2: inside DevTools, every call of the page, with all that the
+    // side panel can do to one. It is the side panel's own page.
+    function setupViews() {
+        const tabId = inspectedTabId();
+        const views = byId('views');
+        const frame = byId('thisPage');
+        if (tabId === undefined || !views || !frame) return;
+        const show = (id) => {
+            byId('logView').hidden = id !== 'log';
+            frame.hidden = id !== 'page';
+            document.body.classList.toggle('whole', id === 'page');
+            for (const [button, own] of [[byId('showPage'), 'page'], [byId('showLog'), 'log']]) button.setAttribute('aria-pressed', String(own === id));
+        };
+        frame.src = `../panel/panel.html?tab=${tabId}&in=devtools`;
+        byId('showPage').addEventListener('click', () => show('page'));
+        byId('showLog').addEventListener('click', () => show('log'));
+        views.hidden = false;
+        show('page');
+    }
+
     function init() {
         try {
+            setupViews();
             applyTheme({ theme: 'auto' }); // sane default before the first getRules resolves
             setupThemeMediaListener();
             setupClearButton();

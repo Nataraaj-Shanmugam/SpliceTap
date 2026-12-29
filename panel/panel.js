@@ -10,6 +10,7 @@
     const ASK_KEY = 'spliceTapPanelAsk';
     const params = new URLSearchParams(window.location.search);
     const pinned = params.has('tab') ? Number(params.get('tab')) : null; // one tab, in a page of its own
+    const inDevtools = params.get('in') === 'devtools';
     const world = {
         tab: null, work: null, rules: [], groups: [], settings: {}, windowId: null, watching: [], open: null, until: 'tab'
     };
@@ -269,6 +270,7 @@
         else if (a.do === 'report') window.SpliceTapTools.report();
     }
     async function takeAsks() {
+        if (inDevtools) return; // asked of the panel itself, or of its page in a tab
         const all = (await chrome.storage.session.get(ASK_KEY))[ASK_KEY];
         if (!Array.isArray(all) || all.length === 0) return;
         const mine = all.filter((a) => (pinned !== null ? a.page === true && a.tabId === pinned : a.page !== true && a.windowId === world.windowId) && Date.now() - a.ts < 30000);
@@ -298,6 +300,8 @@
         shownTabs.show(params.get('show') || 'calls');
         if (pinned !== null) await feed.watch(pinned);
         else await follow();
+        const devtools = inDevtools && window.parent.chrome && window.parent.chrome.devtools;
+        if (devtools && devtools.network) window.SpliceTapNetworkCalls.start(feed, devtools.network);
         await refresh();
         await takeAsks();
     })();

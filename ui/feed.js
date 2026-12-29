@@ -189,7 +189,9 @@
                 }
                 return Array.from(out.values());
             },
-            get: async (id) => { const port = portOf(id); const got = port && await answer({ type: 'get', id }, port); return got ? got.call : null; },
+            /** A call that only Chrome's own list has (panel/network-calls.js). */
+            outside(call) { add(call); callsSoon(); },
+            get: async (id) => { if (feed.more && calls.has(id) && calls.get(id).outside) return feed.more(id); const port = portOf(id); const got = port && await answer({ type: 'get', id }, port); return got ? got.call : null; },
             async search(text) {
                 const found = await Promise.all(Array.from(frames.values(), (port) => answer({ type: 'search', text }, port, 2000)));
                 return new Set([].concat(...found.map((f) => (f ? f.ids : []))));

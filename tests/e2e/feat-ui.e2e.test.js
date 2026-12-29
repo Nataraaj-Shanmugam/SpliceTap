@@ -525,6 +525,8 @@ describe('popup + panel (G4b)', () => {
         /** Click Export HAR and return the saved file's name and parsed JSON. */
         async function exportAndRead(suggested) {
             await panel.click('#exportHarBtn');
+            // Feature 28: what leaves is looked through first.
+            await (await panel.waitForSelector('dialog[open] .primary')).click();
             const file = await waitFor(() => {
                 const done = fs.readdirSync(downloadDir).filter((f) => !f.endsWith('.crdownload'));
                 return done.length ? done[0] : null;
@@ -663,6 +665,8 @@ describe('popup + panel (G4b)', () => {
             const { suggested } = await openPanel();
             await panel.focus('#exportHarBtn');
             expect(await panel.evaluate(() => document.activeElement.id)).toBe('exportHarBtn');
+            await panel.keyboard.press('Enter');
+            await (await panel.waitForSelector('dialog[open] .primary')).focus();
             await panel.keyboard.press('Enter');
             await waitFor(() => fs.readdirSync(downloadDir).some((f) => /^splicetap-.*\.har$/.test(f)), { label: 'download' });
             expect(await panel.$eval('#logAnnouncer', (el) => el.textContent)).toMatch(/Exported 1 request to splicetap-\d{8}-\d{6}\.har/);

@@ -14,7 +14,9 @@ export const panelMethods = {
         const onConnect = chrome.runtime.onConnect;
         if (!onConnect || !onConnect.addListener) return;
         onConnect.addListener((port) => {
-            if (port.name !== 'splicetap-look' || this._isContentScript(port.sender)) return;
+            if (this._isContentScript(port.sender)) return;
+            if (port.name.startsWith('splicetap-through ')) { this._through(port); return; }
+            if (port.name !== 'splicetap-look') return;
             let looking = null;
             port.onMessage.addListener((message) => {
                 if (!message || typeof message.page !== 'string') return;
@@ -26,6 +28,18 @@ export const panelMethods = {
                 if (looking) this._look(looking.tabId, looking.page, false);
             });
         });
+    },
+
+    /** The panel's page inside DevTools, which has no tabs API, to a frame of its tab (panel/bridge.js). */
+    _through(port) {
+        const [, tabId, frameId, name] = port.name.split(' ');
+        const gone = () => { try { port.postMessage({ through: 'gone' }); } catch (e) { /* closed too */ } };
+        let there;
+        try { there = chrome.tabs.connect(Number(tabId), { name, frameId: Number(frameId) }); } catch (e) { gone(); return; }
+        there.onMessage.addListener((message) => { try { port.postMessage(message); } catch (e) { /* closing */ } });
+        there.onDisconnect.addListener(() => { void chrome.runtime.lastError; gone(); });
+        port.onMessage.addListener((message) => { try { there.postMessage(message); } catch (e) { /* closing */ } });
+        port.onDisconnect.addListener(() => there.disconnect());
     },
 
     async _look(tabId, page, on) {
@@ -119,7 +133,25 @@ export const panelMethods = {
     }
 };
 
+/** What the panel's page may have done for it when it is inside DevTools. */
+const FOR_DEVTOOLS = {
+    'tabs.get': (id) => chrome.tabs.get(id),
+    'tabs.query': (q) => chrome.tabs.query(q),
+    'tabs.create': (p) => chrome.tabs.create(p),
+    'tabs.reload': (id, p) => chrome.tabs.reload(id, p),
+    'tabs.update': (id, p) => chrome.tabs.update(id, p),
+    'windows.create': (p) => chrome.windows.create(p),
+    'permissions.contains': (p) => chrome.permissions.contains(p),
+    frames: async (tabId) => (await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => true })).map((r) => ({ frameId: r.frameId }))
+};
+for (const area of ['local', 'session']) for (const what of ['get', 'set', 'remove']) FOR_DEVTOOLS[`storage.${area}.${what}`] = (x) => chrome.storage[area][what](x);
+
 export const PANEL_MESSAGES = {
+    async callFor(request) {
+        const todo = Object.prototype.hasOwnProperty.call(FOR_DEVTOOLS, request.name) ? FOR_DEVTOOLS[request.name] : null;
+        if (!todo) return { error: 'Unknown call' };
+        try { return { value: await todo(...(Array.isArray(request.args) ? request.args : [])) }; } catch (e) { return { error: e.message }; }
+    },
     /** From a page that is closing, when its connection had already gone with the worker. */
     async lookAt(request) {
         await this._look(request.tabId, String(request.page), request.on === true);

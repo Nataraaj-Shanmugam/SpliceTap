@@ -114,6 +114,7 @@ async function failed(page, error) {
 async function shot(page, name) {
     if (!process.env.SPLICETAP_SHOTS) return;
     require('fs').mkdirSync(process.env.SPLICETAP_SHOTS, { recursive: true });
+    if (!page.screenshot) return; // a frame
     await page.screenshot({ path: `${process.env.SPLICETAP_SHOTS}/${name}.jpg`, type: 'jpeg', quality: 55 });
 }
 
