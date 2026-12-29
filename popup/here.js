@@ -16,11 +16,14 @@
     let tab = null;
     let checking = false;
 
+    /** Nothing can be said about this tab: then the line that waits goes too. */
+    const nothing = () => { if (document.getElementById('hereWait')) box.hidden = true; };
+
     async function draw() {
         if (!tab) [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-        if (!tab || typeof tab.id !== 'number') return;
+        if (!tab || typeof tab.id !== 'number') { nothing(); return; }
         const [got, work, state] = await Promise.all([send({ type: 'getTab', tabId: tab.id }), send({ type: 'getWork' }), send({ type: 'getRules' })]);
-        if (!got || !got.success || !work || !work.success || checking) return;
+        if (!got || !got.success || !work || !work.success || checking) { nothing(); return; }
         const t = got.tab;
         const w = work.work;
         const settings = (state && state.settings) || {};
@@ -56,5 +59,5 @@
     chrome.runtime.onMessage.addListener((message) => { if (message && message.type === 'workChanged') draw(); });
     const about = document.getElementById('setupCheckBtn');
     if (about) about.addEventListener('click', () => { popup().switchTab('rules'); check(); });
-    window.SpliceTapPopupHere = { draw, check, first: draw().catch(() => {}) };
+    window.SpliceTapPopupHere = { draw, check, first: draw().catch(nothing) };
 })();

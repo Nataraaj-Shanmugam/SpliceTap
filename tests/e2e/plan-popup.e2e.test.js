@@ -77,6 +77,21 @@ describe('the popup', () => {
         } finally { await site.close(); }
     });
 
+    test('feature 21: while the popup opens, its tabs stand still under the pointer', async () => {
+        const here = await openPopup(h, page);
+        await here.evaluateOnNewDocument(() => {
+            window.__tops = [];
+            const look = () => { const el = document.getElementById('tabSettings'); if (el && document.styleSheets.length > 0 && el.getClientRects().length > 0) window.__tops.push(Math.round(el.getBoundingClientRect().top)); requestAnimationFrame(look); };
+            requestAnimationFrame(look);
+        });
+        await here.reload({ waitUntil: 'load' });
+        await sees(here, '#hereReal', 'Everything here is real');
+        await new Promise((r) => setTimeout(r, 300));
+        const tops = await here.evaluate(() => Array.from(new Set(window.__tops)));
+        await here.close();
+        expect(tops).toHaveLength(1);
+    });
+
     test('features 8, 19 and 25: what is not real here, one press to undo it, and the scenario of all tabs', async () => {
         const id = await tabId(h, page);
         await ok(h, { type: 'setRules', rules: [{ ...mock('Card declined', '*/api/pay*', { statusCode: 402 }), id: 'pay', enabled: false }] });

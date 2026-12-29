@@ -53,8 +53,9 @@
          counter in the footer). Filled by popup.js from getInterceptionLog. -->
     <p class="tab-status" id="tabStatus" hidden></p>
 
-    <!-- Features 1, 8, 19, 21, 25: this tab's situation. Drawn by here.js. -->
-    <section class="here" id="here" aria-label="This tab" hidden></section>
+    <!-- Features 1, 8, 19, 21, 25: this tab's situation. Drawn by here.js. Its
+         place is taken from the start, so that nothing below it moves under a press. -->
+    <section class="here" id="here" aria-label="This tab"><div class="here-line" id="hereWait"><p class="here-real">Looking at this page…</p><button type="button" class="mini-btn" style="visibility: hidden" tabindex="-1">Side panel</button></div></section>
 
     <!-- Tab strip: Rules / Data / Settings. All three moved here from the
          options page so everyday work never requires opening a new tab. -->

@@ -1083,12 +1083,15 @@
         seen.ms = Date.now() - seen.at;
         const fields = objectCreate(null);
         try {
-            fields.status = response.status;
-            fields.statusText = response.statusText;
-            fields.type = response.type;
-            fields.headers = objectAssign({}, plainHeaders(response.headers));
-            const type = response.headers.get('content-type') || '';
-            objectAssign(fields, await bodyOf(response.clone(), type, seen));
+            const copy = response.clone();
+            // The page first: its answer is with it before this one is read.
+            await new Promise((resolve) => { holdTimeout(resolve, 0); });
+            fields.status = copy.status;
+            fields.statusText = copy.statusText;
+            fields.type = copy.type;
+            fields.headers = objectAssign({}, plainHeaders(copy.headers));
+            const type = copy.headers.get('content-type') || '';
+            objectAssign(fields, await bodyOf(copy, type, seen));
             for (let i = 0; i < seen.waits.length; i++) await seen.waits[i];
         } catch (error) { /* told without its body */ }
         finishSeen(seen, fields);
