@@ -189,6 +189,7 @@ describe('the side panel', () => {
         await panel.evaluate(() => document.querySelector('dialog [aria-label="Always ignore extra"]').click());
         await waitFor(async () => Object.keys((await h.bg({ type: 'getWork' })).work.ignored).length === 1, { label: 'the ignored field to be kept' });
         await press(panel, 'Close', 'dialog');
+        await waitFor(() => panel.evaluate(() => !document.querySelector('dialog')), { label: 'the dialog to close, its messages not in the way' });
         await press(panel, 'Stop', '#against');
         await waitFor(async () => (await textOf(panel, '#against')) === null || !/differs/.test(await textOf(panel, '#against')), { label: 'the strip to go' });
     });

@@ -70,6 +70,8 @@ dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-e
 .menu .group { padding: 6px 10px 2px; font-size: 0.75rem; color: var(--text-muted); }
 
 .toasts { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 6px; width: min(460px, calc(100vw - 16px)); pointer-events: none; }
+/* In a dialog its buttons are at the bottom: a message must not lie over them. */
+dialog .toasts { top: 12px; bottom: auto; }
 .toast { pointer-events: auto; display: flex; gap: 8px; align-items: center; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-left: 4px solid var(--accent-bright); border-radius: 6px; padding: 8px 10px; box-shadow: var(--shadow); }
 .toast.bad { border-left-color: var(--danger); }
 .toast span { flex: 1; }
