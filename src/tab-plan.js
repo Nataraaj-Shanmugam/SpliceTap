@@ -249,6 +249,7 @@
             if (key !== shakyKey) {
                 shakyKey = key;
                 shakyCount = 0;
+                eligible = { could: 0, all: 0 };
                 shakyReplay = tab.shaky && Array.isArray(tab.shaky.replay) ? tab.shaky.replay.slice() : null;
             }
             (tab.keepGoing || []).forEach((ruleId) => { letRun.add(ruleId); paused.delete(ruleId); });

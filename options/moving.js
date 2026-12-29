@@ -380,12 +380,15 @@
         };
         fill();
         checkLinks().then(() => { if (box.isConnected) fill(); });
-        const again = () => { if (!box.isConnected) { window.removeEventListener('focus', again); return; } checkLinks().then(fill); };
+        const again = () => { if (!box.isConnected) { window.removeEventListener('focus', again); return; } checkLinks().then((changed) => { if (changed) fill(); }); };
         window.addEventListener('focus', again);
         drawPacks.fill = fill;
     }
+    /** Reads the linked files again; true when what is said about one has changed. A press that brings the window to the front must still find its button. */
     async function checkLinks() {
         const { store, sha256 } = await M.store();
+        const said = () => JSON.stringify(Array.from(linked, ([id, l]) => [id, l.name, l.state]));
+        const before = said();
         for (const p of M.state.work.packs) {
             const kept = await store.load('handles', p.id).catch(() => null);
             if (!kept || !kept.handle) continue;
@@ -399,6 +402,7 @@
                 await store.save('handles', Object.assign(kept, { at: l.at, hash: kept.hash || hash }));
             } catch (e) { l.state = e && e.name === 'NotFoundError' ? 'gone' : 'ask'; }
         }
+        return said() !== before;
     }
     async function openPack() {
         if (window.showOpenFilePicker) {

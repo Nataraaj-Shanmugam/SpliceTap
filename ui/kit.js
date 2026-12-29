@@ -80,6 +80,9 @@
             o.undo && h('button', { type: 'button', class: 'btn', onclick: () => { line.remove(); o.undo(); } }, o.undoText || 'Undo'),
             h('button', { type: 'button', class: 'btn quiet', 'aria-label': 'Close this message', onclick: () => line.remove() }, '×'));
         box.append(line);
+        // Beside an open dialog nothing can be pressed: then it is said in it.
+        const over = Array.from(document.querySelectorAll('dialog[open]')).pop();
+        if (over && !over.contains(box)) over.append(box);
         while (box.children.length > 3) box.firstChild.remove();
         if (!o.stay) setTimeout(() => { if (!line.contains(document.activeElement) && !line.matches(':hover')) line.remove(); else setTimeout(() => line.remove(), 10000); }, o.undo ? 12000 : o.bad ? 9000 : 5000);
         return line;
@@ -105,12 +108,14 @@
                     }
                 }, b.text))));
             d.addEventListener('close', () => {
+                if (box && d.contains(box)) (Array.from(document.querySelectorAll('dialog[open]')).pop() || document.body).append(box);
                 d.remove();
                 if (back && back.isConnected) back.focus();
                 resolve(result);
             });
             document.body.append(d);
             d.showModal();
+            if (box && box.children.length > 0) d.append(box);
         });
     }
     const confirm = (title, text, yes, danger) => dialog({ title, body: h('p', {}, text), buttons: [{ text: 'Cancel', value: null }, { text: yes || 'Yes', value: true, primary: !danger, danger }] });

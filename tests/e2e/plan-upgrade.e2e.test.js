@@ -80,14 +80,21 @@ describe.each(Object.keys(OLD))('a profile of %s', (version) => {
         const before = await seen(await live(h));
         const id = h.extensionId;
         await sleep(700); // counters are written a moment later
+
+        // New files under the running extension, and it starts again: what an update does.
+        putInPlace(dir);
+        await h.control.evaluate(() => chrome.runtime.reload()).catch(() => {});
+        const look = await h.browser.newPage();
+        await waitFor(async () => {
+            try {
+                await look.goto(h.extUrl('popup/popup.html'), { waitUntil: 'load' });
+                return await look.evaluate(async () => { const r = await chrome.runtime.sendMessage({ type: 'listBackups' }); return !!(r && r.backups && r.backups.length > 0); });
+            } catch (e) { return false; }
+        }, { timeout: 30000, label: 'the new version to be at work, and its backup' });
         await h.close();
 
-        putInPlace(dir);
         h = await open();
         expect(h.extensionId).toBe(id);
-        // Chrome may still run the old worker for a moment, or until the next start.
-        const isNew = () => waitFor(async () => { const r = await h.bg({ type: 'listBackups' }); return r && r.backups && r.backups.length > 0; }, { timeout: 8000, label: 'the new version to be at work' });
-        await isNew().catch(async () => { await h.close(); h = await open(); await isNew(); });
         const has = await waitFor(async () => { const r = await h.bg({ type: 'getRules' }); return r && r.rules && r.rules.length > 0 ? r.rules : null; }, { label: 'the rules to be read' });
         const heart = (r) => [r.id, r.name, r.enabled, r.type || 'mock', r.match.url, r.match.method, r.response ? [r.response.statusCode, typeof r.response.body === 'string' ? r.response.body.length : r.response.body] : null, r.headersMod || null];
         expect(has.map(heart)).toEqual(had.map(heart));
