@@ -119,6 +119,13 @@
             });
         }
 
+        /** Every frame that is there already; later ones are named. */
+        async function joinAll(tabId) {
+            let ids = [0];
+            try { ids = (await global.chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => true })).map((r) => r.frameId); } catch (e) { /* a page Chrome keeps us from */ }
+            if (feed.tabId === tabId) for (const id of new Set([0].concat(ids))) if (!frames.has(id)) join(id);
+        }
+
         function onHere(message) {
             if (message && message.type === 'frameHere' && message.tabId === feed.tabId) join(message.frameId);
         }
@@ -168,12 +175,7 @@
                 if (look) { try { look.postMessage({ tabId: tabId === null ? -1 : tabId, page }); } catch (e) { look = null; } }
                 if (!look && before !== null) global.chrome.runtime.sendMessage({ type: 'lookAt', tabId: before, page, on: false }).catch(() => undefined);
                 lookPort();
-                if (tabId !== null) {
-                    // Every frame that is there already; later ones are named.
-                    let ids = [0];
-                    try { ids = (await global.chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => true })).map((r) => r.frameId); } catch (e) { /* a page Chrome keeps us from */ }
-                    if (feed.tabId === tabId) for (const id of new Set([0].concat(ids))) join(id);
-                }
+                if (tabId !== null) await joinAll(tabId);
                 tell('status');
                 tell('calls');
                 tell('held');
@@ -224,7 +226,12 @@
             if (!look && feed.tabId !== null) global.chrome.runtime.sendMessage({ type: 'lookAt', tabId: feed.tabId, page, on: false }).catch(() => undefined);
         });
         // The worker sleeps and forgets the connection, not who looks; a new page asks again.
-        if (global.chrome.tabs && global.chrome.tabs.onUpdated) global.chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === feed.tabId && change.status === 'loading') lookPort(); });
+        if (global.chrome.tabs && global.chrome.tabs.onUpdated) global.chrome.tabs.onUpdated.addListener((tabId, change) => {
+            if (tabId !== feed.tabId) return;
+            if (change.status === 'loading') lookPort();
+            // A page that came up in the moment this tab was turned to: neither was told of the other.
+            else if (change.status === 'complete' && !feed.connected) joinAll(tabId);
+        });
         return feed;
     }
 
