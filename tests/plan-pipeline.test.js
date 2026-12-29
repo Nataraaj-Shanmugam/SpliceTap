@@ -308,6 +308,18 @@ describe.each(both)('feature 12 over %s: part of a batch', (way) => {
         expect(JSON.parse((await one.ways[way](URL1, batch)).text)[2]).toEqual({ data: { from: 'patched' } });
         expect(one.sent.length).toBe(1);
     });
+    test('code for one operation: the batch is sent once, whether the code sees the answer, fails or answers', async () => {
+        for (const [response, want] of [
+            [{ mode: 'code', codeSees: 'answer', code: 'return { data: { was: response.json.data.from } }' }, { data: { was: 'B' } }],
+            [{ mode: 'code', codeSees: 'answer', code: 'throw new Error("no")' }, { data: { from: 'B' } }],
+            [{ mode: 'code', code: 'throw new Error("no")' }, { data: { from: 'B' } }],
+            [{ mode: 'code', code: 'return { data: 1 }' }, { data: 1 }]
+        ]) {
+            const p = page([gql('B', response)], { server, settings: { allowCodeResponses: true } });
+            expect(JSON.parse((await p.ways[way](URL1, batch)).text)).toEqual([{ data: { from: 'A' } }, want, { data: { from: 'C' } }]);
+            expect(p.sent.length).toBe(1);
+        }
+    });
     test('a mock written for the whole batch still answers it whole', async () => {
         const p = page([gql('A', { body: [{ data: 1 }, { data: 2 }, { data: 3 }] })], { server });
         expect((await p.ways[way](URL1, batch)).text).toBe('[{"data":1},{"data":2},{"data":3}]');
@@ -463,6 +475,10 @@ describe.each(both)('feature 20 over %s: a held call', (way) => {
         const twice = page([], hold('request', () => ({ action: 'twice' })));
         await twice.ways[way](URL1, post);
         expect(twice.sent.length).toBe(2);
+        if (way === 'fetch') { // a Request's body can be read once, and is sent twice
+            await twice.viaFetch(new Request(URL1, post));
+            expect(twice.sent.slice(2).map((s) => s.body)).toEqual([post.body, post.body]);
+        }
         const typed = page([], hold('request', () => ({ action: 'answer', status: 402, body: '{"no":1}' })));
         expect(await typed.ways[way](URL1, post)).toMatchObject({ status: 402, text: '{"no":1}' });
         expect((await page([], hold('request', () => ({ action: 'fail' }))).ways[way](URL1, post)).failed).toBe('TypeError');

@@ -3410,8 +3410,9 @@
                 if (finalMethod === 'GET' || finalMethod === 'HEAD') delete init.body;
                 return init;
             };
-            call.send = async (changes) => {
-                if (!changes || objectKeys(changes).length === 0) return reflectApply(originalFetch, thisArg, args);
+            call.send = async (changes, again) => {
+                // Sent twice (feature 20): a Request's body can be read only once.
+                if (!changes || objectKeys(changes).length === 0) return reflectApply(originalFetch, thisArg, again && isRequestObj ? [resource.clone(), config] : args);
                 return reflectApply(originalFetch, thisArg, [changes.url !== undefined ? changes.url : url, await changedInit(changes)]);
             };
             call.bodyBytes = async (changes) => {

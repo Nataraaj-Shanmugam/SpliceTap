@@ -319,6 +319,7 @@
         for (const field of ['headers', 'headers2']) if (out[field]) out[field] = masker.headers(out[field]);
         for (const field of ['body', 'text', 'requestBody']) if (typeof out[field] === 'string') out[field] = masker.body(out[field]);
         if (out.to) out.to = masker.url(out.to);
+        if (typeof out.by === 'string') out.by = masker.text(out.by); // the name of the rule that changed it
         if (out.real) out.real = maskCall(masker, Object.assign({ url: '' }, out.real));
         if (out.sent) out.sent = Object.assign({}, out.sent, typeof out.sent.body === 'string' ? { body: masker.body(out.sent.body) } : null, out.sent.headers ? { headers: masker.headers(out.sent.headers) } : null);
         if (Array.isArray(out.pieces)) out.pieces = out.pieces.map((p) => Object.assign({}, p, { text: masker.body(p.text) }));
@@ -343,6 +344,9 @@
         } else if (typeof out.body === 'string') out.body = masker.body(out.body);
         else if (out.body !== undefined) out.body = masker.value(out.body);
         for (const field of ['patch', 'graphql']) if (out[field] !== undefined) out[field] = masker.value(out[field]);
+        if (typeof out.code === 'string') out.code = maskCode(masker, out.code);
+        if (Array.isArray(out.replace)) out.replace = out.replace.map((x) => maskPair(masker, x));
+        if (typeof out.name === 'string') out.name = masker.text(out.name);
         if (Array.isArray(out.ops)) out.ops = out.ops.map((op) => (op.value === undefined ? op : Object.assign({}, op, { value: masker.value(op.value, String(op.path || '').split('.').pop()) })));
         if (Array.isArray(out.variants)) out.variants = out.variants.map((v) => maskResponse(masker, v));
         if (out.stream && Array.isArray(out.stream.items)) out.stream = Object.assign({}, out.stream, { items: out.stream.items.map((i) => (typeof i.data === 'string' ? Object.assign({}, i, { data: masker.body(i.data) }) : i)) });
@@ -355,27 +359,98 @@
      */
     function maskRule(masker, rule, warnings) {
         const out = Object.assign({}, rule);
-        const match = rule.match || {};
-        for (const part of [match.url, match.payload && match.payload.value].concat((match.headerRules || []).map((h) => h.value), Object.values(match.headers || {}))) {
-            if (typeof part === 'string' && part !== '' && masker.text(part) !== part && warnings) warnings.push({ ruleId: rule.id, name: rule.name, value: shorten(part) });
+        if (warnings) {
+            for (const [value, name] of matchedOn(rule)) {
+                if (typeof value === 'string' && value !== '' && byName(masker, name, value) !== value) warnings.push({ ruleId: rule.id, name: rule.name, value: shorten(value) });
+            }
         }
+        for (const field of ['name', 'notes']) if (typeof out[field] === 'string') out[field] = masker.text(out[field]);
         if (rule.response) out.response = maskResponse(masker, rule.response);
-        if (rule.socket && Array.isArray(rule.socket.items)) out.socket = Object.assign({}, rule.socket, { items: rule.socket.items.map((i) => maskLine(masker, i)) });
-        if (rule.requestBody) out.requestBody = Object.assign({}, rule.requestBody, typeof rule.requestBody.bodyText === 'string' ? { bodyText: masker.body(rule.requestBody.bodyText) } : null, rule.requestBody.patch !== undefined ? { patch: masker.value(rule.requestBody.patch) } : null, rule.requestBody.body !== undefined ? { body: typeof rule.requestBody.body === 'string' ? masker.body(rule.requestBody.body) : masker.value(rule.requestBody.body) } : null);
+        if (rule.socket) {
+            out.socket = Object.assign({}, rule.socket);
+            if (typeof out.socket.with === 'string') out.socket.with = masker.text(out.socket.with);
+            if (Array.isArray(out.socket.items)) out.socket.items = out.socket.items.map((i) => maskLine(masker, i));
+        }
+        if (rule.requestBody) out.requestBody = Object.assign({}, rule.requestBody, typeof rule.requestBody.bodyText === 'string' ? { bodyText: masker.body(rule.requestBody.bodyText) } : null, rule.requestBody.patch !== undefined ? { patch: masker.value(rule.requestBody.patch) } : null, rule.requestBody.body !== undefined ? { body: typeof rule.requestBody.body === 'string' ? masker.body(rule.requestBody.body) : masker.value(rule.requestBody.body) } : null, typeof rule.requestBody.code === 'string' ? { code: maskCode(masker, rule.requestBody.code) } : null);
         if (rule.headersMod) {
-            const ops = (list) => (Array.isArray(list) ? list.map((op) => (typeof op.value === 'string' ? Object.assign({}, op, { value: masker.headers({ [op.name]: op.value })[op.name] }) : op)) : list);
+            const ops = (list) => (Array.isArray(list) ? list.map((op) => (typeof op.value === 'string' ? Object.assign({}, op, { value: byName(masker, op.name, op.value) }) : op)) : list);
             out.headersMod = Object.assign({}, rule.headersMod, { request: ops(rule.headersMod.request), response: ops(rule.headersMod.response) });
+        }
+        if (rule.queryParams && Array.isArray(rule.queryParams.add)) out.queryParams = Object.assign({}, rule.queryParams, { add: rule.queryParams.add.map((x) => (typeof x.value === 'string' ? Object.assign({}, x, { value: byName(masker, x.key || x.name, x.value) }) : x)) });
+        if (rule.redirect) {
+            out.redirect = Object.assign({}, rule.redirect);
+            if (typeof out.redirect.destination === 'string') out.redirect.destination = masker.url(out.redirect.destination);
+            if (Array.isArray(out.redirect.replace)) out.redirect.replace = out.redirect.replace.map((x) => maskPair(masker, x));
         }
         return out;
     }
 
-    /** A whole world (src/format.js): rules, recordings, scenarios. */
+    /** One value with the name it goes by, when it has one. */
+    const byName = (masker, name, value) => masker.headers({ [name || '-']: value })[name || '-'];
+    const maskPair = (masker, pair) => (typeof pair.with === 'string' ? Object.assign({}, pair, { with: masker.body(pair.with) }) : pair);
+
+    /** Everything a rule compares a call with: [value, its name]. */
+    function matchedOn(rule) {
+        const out = [];
+        const from = (m) => {
+            if (m === null || typeof m !== 'object') return;
+            out.push([m.url]);
+            const parts = m.parts || {};
+            for (const part of ['host', 'path']) if (parts[part]) out.push([parts[part].value]);
+            for (const q of parts.query || []) out.push([q.value, q.name]);
+            for (const h of m.headerRules || []) out.push([h.value, h.name]);
+            if (Array.isArray(m.headers)) for (const h of m.headers) out.push([h.value, h.name]);
+            else for (const [name, value] of Object.entries(m.headers || {})) out.push([value, name]);
+            if (m.payload) out.push([m.payload.value, String(m.payload.path || '').split('.').pop()]);
+            for (const v of (m.graphql && m.graphql.variables) || []) out.push([typeof v.value === 'string' ? v.value : undefined, String(v.path || v.name || '').split('.').pop()]);
+            for (const not of Array.isArray(m.not) ? m.not : []) from(not);
+        };
+        from(rule.match);
+        for (const x of [rule.redirect, rule.response].concat((rule.response && rule.response.variants) || [])) for (const pair of (x && x.replace) || []) out.push([pair.find]);
+        if (rule.socket) out.push([rule.socket.find], [rule.socket.drop]);
+        return out;
+    }
+
+    /** Code: only what stands in quotes, by the name in front of it and by pattern. */
+    function maskCode(masker, code) {
+        return masker.text(code.replace(/([\w$-]+)(["']?\]?\s*[:=]\s*)(["'`])((?:(?!\3)[^\\\n]|\\.)*)\3/g, (whole, name, between, quote, text) => {
+            const made = byName(masker, name, text);
+            return made === text ? whole : name + between + quote + made + quote;
+        }));
+    }
+
+    function maskWatch(masker, watch, warnings) {
+        if (warnings) maskRule(masker, { id: watch.id, name: watch.name || 'A check', match: watch.match }, warnings);
+        return Object.assign({}, watch, typeof watch.name === 'string' ? { name: masker.text(watch.name) } : null, Array.isArray(watch.checks) ? {
+            checks: watch.checks.map((c) => (typeof c.value === 'string' ? Object.assign({}, c, { value: byName(masker, String(c.path || '').split('.').pop(), c.value) }) : c))
+        } : null);
+    }
+
+    /** A whole world (src/format.js): rules, recordings, scenarios, values, checks. */
     function maskWorld(world, options) {
         const masker = createMasker(options);
         const warnings = [];
         const out = Object.assign({}, world);
+        const words = (thing) => {
+            const made = Object.assign({}, thing);
+            for (const field of ['name', 'notes']) if (typeof made[field] === 'string') made[field] = masker.text(made[field]);
+            for (const field of ['start', 'page', 'url']) if (typeof made[field] === 'string') made[field] = masker.url(made[field]);
+            return made;
+        };
         if (world.rules) out.rules = world.rules.map((r) => maskRule(masker, r, warnings));
-        if (world.recordings) out.recordings = world.recordings.map((rec) => Object.assign({}, rec, {
+        if (world.pack) out.pack = words(world.pack);
+        if (world.groups) out.groups = world.groups.map(words);
+        if (world.scenarios) out.scenarios = world.scenarios.map(words);
+        if (world.watches) out.watches = world.watches.map((w) => maskWatch(masker, w, warnings));
+        // The value of a secret is left out by the file itself, or goes in on a tick of its own.
+        if (world.environments && Array.isArray(world.environments.values)) {
+            out.environments = Object.assign({}, world.environments, {
+                values: world.environments.values.map((v) => (v.secret === true ? v : Object.assign({}, v, {
+                    values: Object.fromEntries(Object.entries(v.values || {}).map(([name, x]) => [name, typeof x !== 'string' ? x : /^https?:\/\//i.test(x) ? masker.url(x) : byName(masker, v.name, x)]))
+                })))
+            });
+        }
+        if (world.recordings) out.recordings = world.recordings.map((rec) => Object.assign(words(rec), {
             calls: rec.calls.map((c) => maskCall(masker, c)),
             sockets: rec.sockets ? rec.sockets.map((s) => Object.assign({}, s, { url: masker.url(s.url), items: s.items.map((i) => maskLine(masker, i)) })) : rec.sockets
         }));
@@ -396,7 +471,7 @@
         return { har: { log: Object.assign({}, har.log, { entries }) }, found: masker.found(), warnings: [] };
     }
 
-    const api = { createMasker, maskHar, maskCall, maskRule, maskResponse, maskWorld, kindOfName, luhn, verhoeff, shorten };
+    const api = { createMasker, maskHar, maskCall, maskRule, maskResponse, maskWatch, maskWorld, kindOfName, luhn, verhoeff, shorten };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapMask = api;
 })(typeof window !== 'undefined' ? window : globalThis);

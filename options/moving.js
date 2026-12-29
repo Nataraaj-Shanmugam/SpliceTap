@@ -273,8 +273,8 @@
         save(`${name.replace(/[^\w.-]+/g, '-').toLowerCase()}.splice.json`, made.text);
         toast(world.missing.length > 0 ? `Saved, without ${plural(world.missing.length, 'file')} that is missing here.` : 'Saved.');
     }
-    async function maskAndWrite(world, secrets) {
-        // Answers kept as files are looked through too, when they are text.
+    /** Through the one screen: the world as it may leave, its text files looked through too. Null: not sent. */
+    async function passWorld(world, yes) {
         const { fromBase64, toBase64, sha256 } = await M.store();
         const texts = new Map(world.files.filter((f) => /^(?:text\/|application\/(?:[\w.+-]*\+)?(?:json|xml|javascript|x-www-form-urlencoded))/.test(f.type)).map((f) => [f.id, new TextDecoder().decode(fromBase64(f.base64))]));
         const passed = await window.SpliceTapPrivate.pass({
@@ -284,7 +284,7 @@
                 made.texts = new Map(Array.from(texts, ([id, text]) => [id, made.masker.body(text)]));
                 made.found = made.masker.found();
                 return made;
-            }, yes: 'Save the file'
+            }, yes
         });
         if (!passed) return null;
         const files = [];
@@ -298,11 +298,15 @@
             files.push(Object.assign({}, f, { id, size: bytes.length, base64: toBase64(bytes) }));
         }
         const point = (r) => (r && typeof r === 'object' ? Object.assign({}, r, r.file && names.has(r.file.id) ? { file: Object.assign({}, r.file, { id: names.get(r.file.id) }) } : null, Array.isArray(r.variants) ? { variants: r.variants.map(point) } : null) : r);
-        const next = Object.assign({}, passed.world, {
+        return Object.assign({}, passed.world, {
             files, rules: passed.world.rules.map((r) => (r.response ? Object.assign({}, r, { response: point(r.response) }) : r)),
-            recordings: passed.world.recordings.map((rec) => T.recordingToFile(Object.assign({}, rec, { calls: rec.calls.map((c) => Object.assign({}, c, { response: point(c.response) })) })))
+            recordings: passed.world.recordings.map((rec) => Object.assign({}, rec, { calls: rec.calls.map((c) => Object.assign({}, c, { response: point(c.response) })) }))
         });
-        return { text: window.SpliceTapFormat.write(next, { app: app(), secrets }) };
+    }
+    async function maskAndWrite(world, secrets) {
+        const passed = await passWorld(world, 'Save the file');
+        if (!passed) return null;
+        return { text: window.SpliceTapFormat.write(Object.assign({}, passed, { recordings: passed.recordings.map(T.recordingToFile) }), { app: app(), secrets }) };
     }
 
     async function asCode(tool, value, picked, out) {
@@ -311,27 +315,44 @@
         const what = whatOf(value, picked);
         const scenario = what.scenarios ? all.scenarios.find((s) => s.id === what.scenarios[0]) : null;
         const ids = what.rules && new Set(what.rules);
-        // As they act: answers chosen, values filled in.
+        // As they act: answers chosen, values filled in. The value of a secret is
+        // never written into code: a name stands in its place.
+        const secretNames = [];
+        const environments = Object.assign({}, all.environments, {
+            values: all.environments.values.map((v) => {
+                if (v.secret !== true) return v;
+                secretNames.push(v.name);
+                return Object.assign({}, v, { values: Object.fromEntries(all.environments.names.map((n) => [n, 'SECRET_' + v.name])) });
+            })
+        });
         const setup = window.SpliceTapSetup.tabSetup({
-            rules: all.rules.filter((r) => (scenario ? true : what.packId ? r.packId === what.packId : !ids || ids.has(r.id))).map((r) => (scenario ? r : Object.assign({}, r, { enabled: true }))), groups: scenario ? all.groups : [], scenarios: all.scenarios, environments: all.environments,
+            rules: all.rules.filter((r) => (scenario ? true : what.packId ? r.packId === what.packId : !ids || ids.has(r.id))).map((r) => (scenario ? r : Object.assign({}, r, { enabled: true }))), groups: scenario ? all.groups : [], scenarios: all.scenarios, environments,
             browser: { active: true, scenario: scenario ? scenario.id : null, environment: M.state.work.browser.environment, shaky: [] }, tab: {}, runs: {}
         });
         const { store, toBase64 } = await M.store();
         const files = [];
         for (const r of setup.rules) for (const x of [r.response].concat((r.response && r.response.variants) || [])) if (x && x.file && !files.some((f) => f.id === x.file.id)) { const bytes = await store.get(x.file.id); if (bytes) files.push({ id: x.file.id, name: x.file.name, type: x.file.type, size: bytes.length, base64: toBase64(bytes) }); }
         const recording = scenario && scenario.recordingId ? ((await send({ type: 'getRecording', id: scenario.recordingId })) || {}).recording : null;
-        const world = { rules: setup.rules, recordings: recording ? [recording] : [] };
-        const passed = await window.SpliceTapPrivate.pass({ mask: (options) => (options ? window.SpliceTapMask.maskWorld(world, options) : { world, found: [], warnings: [] }), yes: 'Make it' });
+        const passed = await passWorld({
+            rules: setup.rules, recordings: recording ? [recording] : [], files, scenarios: scenario ? [scenario] : [],
+            watches: scenario ? all.watches.filter((w) => (scenario.watches || []).includes(w.id)) : []
+        }, 'Make it');
         if (!passed) return;
-        const title = scenario ? scenario.name : 'SpliceTap rules';
+        const [mine] = passed.scenarios;
+        const title = mine ? mine.name : 'SpliceTap rules';
         let made;
         if (tool === 'har') {
-            made = window.SpliceTapExporters.har.exportHar({ recording: passed.world.recordings[0], rules: passed.world.rules, app: app(), bodyOf: (id) => files.find((f) => f.id === id) });
+            made = window.SpliceTapExporters.har.exportHar({ recording: passed.recordings[0], rules: passed.rules, app: app(), bodyOf: (id) => passed.files.find((f) => f.id === id) });
             made.name = `${title.replace(/[^\w.-]+/g, '-').toLowerCase()}.har`;
         } else made = window.SpliceTapExporters.code.exportCode({
-            tool, title, rules: passed.world.rules, files, start: scenario && scenario.start, watches: scenario ? all.watches.filter((w) => (scenario.watches || []).includes(w.id)) : [], recording: recording ? recording.name : undefined, shaky: scenario && scenario.shaky,
+            tool, title, rules: passed.rules, files: passed.files, start: mine && mine.start, watches: passed.watches, recording: recording ? passed.recordings[0].name : undefined, shaky: scenario && scenario.shaky,
             fill: (text) => window.SpliceTapPlaceholders.processDynamicResponseToString(text, { url: 'https://example.com/', method: 'GET', headers: {}, body: null }, /^\s*[[{]/.test(text))
         });
+        // What never got as far as the code is said too.
+        const nameOf = (id) => (all.rules.find((r) => r.id === id) || {}).name || 'A rule';
+        for (const p of setup.problems) made.cannot.push(p.kind === 'missing' ? { rule: title, reason: `${plural(p.count, 'rule')} of it no longer ${p.count === 1 ? 'exists' : 'exist'}` } : { rule: nameOf(p.ruleId), reason: `there is no value for ${p.missing.join(', ')}${p.environment ? ` in ${p.environment}` : ': no environment is chosen'}, so the rule is left out` });
+        const text = JSON.stringify(passed.rules);
+        for (const name of secretNames) if (text.includes('SECRET_' + name)) made.cannot.push({ rule: name, reason: `a secret is not written into code: put its value where it says SECRET_${name}` });
         put(out, made.cannot.length > 0 && h('section', { class: 'card caution' }, h('h3', {}, 'What it cannot say'), h('ul', {}, made.cannot.map((c) => h('li', {}, `${c.rule}: ${c.reason}`)))), (made.notes || []).length > 0 && h('ul', { class: 'hint' }, made.notes.map((c) => h('li', {}, `${c.rule}: ${c.reason}`))),
             h('div', { class: 'bar' }, btn('Save the file', () => save(made.name, made.text, 'text/plain'), { class: 'btn primary' }), btn('Copy', () => copy(made.text, 'Copied'))), h('pre', { class: 'code', tabindex: '0', id: 'code' }, made.text.slice(0, 200000)));
     }

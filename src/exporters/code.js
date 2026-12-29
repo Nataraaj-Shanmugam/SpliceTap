@@ -380,7 +380,7 @@ function setUp() {
         } catch (e) {
             return cannot('its address: the pattern cannot be read');
         }
-        if (!everything && ctx.mixed) when.unshift('api');
+        if (!everything) when.unshift('api'); // a rule for fetch and XHR calls leaves pages, scripts and pictures alone
         const lines = [];
         const act = (what) => {
             const f = match.callFilter;
@@ -394,7 +394,7 @@ function setUp() {
         };
         if (type === 'socket') return cannot('a live connection');
         if (type === 'block') return act('return fail();');
-        if (type === 'delay') return act(rule.then === 'continue' ? `wait += ${rule.delayMs};` : `{ wait += ${rule.delayMs}; return real(); }`);
+        if (type === 'delay') return act(rule.then === 'continue' ? `wait = wait || ${rule.delayMs};` : `{ wait = wait || ${rule.delayMs}; return real(); }`) // the first of a kind acts;
         if (type === 'redirect') {
             const d = rule.redirect;
             let to;
@@ -405,7 +405,7 @@ function setUp() {
             } else if (Array.isArray(d.replace)) to = 'c.url' + d.replace.map((p) => (p.regex ? `.replace(${new RegExp(p.find, 'g')}, ${js(p.with)})` : `.split(${js(p.find)}).join(${js(p.with)})`)).join('');
             else if (/\$\d/.test(d.destination) && /^\/.+\/$/.test(match.url)) to = `c.url.match(${regexOf(match.url, match.caseSensitive === true)}).reduce((text, part, i) => (i === 0 ? text : text.split('$' + i).join(part || '')), ${js(d.destination)})`;
             else to = js(d.destination);
-            return act(rule.then === 'continue' ? `to = ${to};` : `{ to = ${to}; return real(); }`);
+            return act(rule.then === 'continue' ? `to = to || ${to};` : `{ to = to || ${to}; return real(); }`);
         }
         if (type === 'headers') {
             const parts = [];
@@ -486,14 +486,13 @@ function setUp() {
         const uses = new Set();
         const templates = global.SpliceTapPatch || (typeof require === 'function' ? require('../patch.js') : null);
         const rules = (options.rules || []).filter((r) => r && r.enabled !== false);
-        const mixed = rules.some((r) => r.appliesTo === 'all' || r.type === 'headers' || r.type === 'queryparams');
         // What is sent, headers and query come first: they do not decide who answers.
         const first = rules.filter((r) => ['requestBody', 'headers', 'queryparams'].includes(r.type));
         const blocks = [];
         for (const rule of first.concat(rules.filter((r) => !first.includes(r)))) {
             const name = String(rule.name || rule.id).replace(/[\r\n\u2028\u2029]+/g, ' ');
             const ctx = {
-                uses, tool, fill: options.fill, files: options.files, mixed,
+                uses, tool, fill: options.fill, files: options.files,
                 cannot: (reason) => { cannot.push({ rule: name, reason }); return null; },
                 note: (reason) => { notes.push({ rule: name, reason }); },
                 usualReason: (code, text) => !templates || templates.reasonPhrase(code) === text

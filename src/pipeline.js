@@ -529,14 +529,15 @@
         }
 
         /** Code that answers, which may see the real answer first (feature 11). */
-        async function codeAnswer(r, call, rule, where, changes, trace, notes) {
+        async function codeAnswer(r, call, rule, where, changes, trace, notes, given) {
+            // `given`: its part of a batch's real answer, or null while that is not here yet.
             const fn = h.codeFunction(rule, r.codeKey);
             const sees = r.codeSees === 'answer';
             let real = null;
             let seen;
             if (sees) {
-                real = await goReal(call, where, changes, trace);
-                if (call.seen) h.seenReal(call.seen, real);
+                real = given || await goReal(call, where, changes, trace);
+                if (call.seen && !given) h.seenReal(call.seen, real);
                 const text = h.hasNoBody(real.status, call.method) ? '' : await h.readCapped(real.clone().body, REAL_BODY_MAX);
                 if (text === null) {
                     notes[notes.length] = 'The real answer is larger than 10 MB, so the code was not run';
@@ -551,7 +552,7 @@
                 : fn;
             if (produced.note !== undefined) {
                 notes[notes.length] = produced.note;
-                return { __proto__: null, real: real || await goReal(call, where, changes, trace) };
+                return { __proto__: null, real: real || (given === null ? null : await goReal(call, where, changes, trace)) };
             }
             if (sees && !produced.envelope) { // only a body was returned: the rest is the real answer's
                 const headers = h.patchedHeaders(real.headers);
@@ -576,6 +577,7 @@
             const parts = [];
             const rest = [];
             const plans = [];
+            const said = [];
             let slowest = 0;
             for (let i = 0; i < operations.length; i++) {
                 const one = objectAssign(objectCreate(null), call, { bodyText: operations[i] });
@@ -584,7 +586,8 @@
                 parts[i] = null;
                 const type = rule ? rule.type || 'mock' : null;
                 const r = rule && rule.response;
-                if (type === 'mock' && r && !rule.real && (r.mode || 'static') !== 'patch') {
+                // Code that wants the real answer runs once that is here.
+                if (type === 'mock' && r && !rule.real && (r.mode || 'static') !== 'patch' && !(r.mode === 'code' && r.codeSees === 'answer')) {
                     const notes = [`One of ${operations.length} operations`];
                     const ms = (rule.also && rule.also.wait ? rule.also.wait.delayMs : 0) + (r.delay || 0);
                     if (ms > slowest) slowest = ms;
@@ -593,8 +596,9 @@
                         text = '{"data":null,"errors":[{"message":"The connection was lost"}]}';
                         notes[1] = 'In a batch, one operation cannot lose its connection alone, so it answers with an error';
                     } else if (r.mode === 'code') {
-                        const made = await codeAnswer(r, one, rule, null, changes, objectCreate(null), notes);
-                        text = made.real ? null : made.body;
+                        const made = await codeAnswer(r, one, rule, null, changes, objectCreate(null), notes, null);
+                        text = made.body;
+                        if (typeof text !== 'string' || text === '') said[i] = notes; // not sent alone: it goes with the rest
                     } else {
                         const made = await madeAnswer(r, one, rule, notes);
                         text = made ? made.body : null;
@@ -619,7 +623,7 @@
                     body += (i > 0 ? ',' : '') + operations[rest[i]];
                     const rule = plans[rest[i]];
                     if (rule && (rule.type === 'redirect' || (rule.also && rule.also.where))) where = rule.type === 'redirect' ? rule : rule.also.where;
-                    const ms = rule ? (rule.type === 'delay' ? rule.delayMs : (rule.also && rule.also.wait ? rule.also.wait.delayMs : 0)) : 0;
+                    const ms = rule ? (rule.type === 'delay' ? rule.delayMs : (rule.also && rule.also.wait ? rule.also.wait.delayMs : 0) + (rule.response && rule.response.mode === 'code' && !rule.real ? rule.response.delay || 0 : 0)) : 0;
                     if (ms > slowest) slowest = ms;
                 }
                 const trace = objectCreate(null);
@@ -635,8 +639,12 @@
                     const rule = plans[at];
                     parts[at] = answers[i];
                     if (!rule) continue;
-                    const notes = [`One of ${operations.length} operations`];
-                    if ((rule.type || 'mock') === 'mock' && rule.response && rule.response.mode === 'patch') {
+                    const notes = said[at] || [`One of ${operations.length} operations`];
+                    if ((rule.type || 'mock') === 'mock' && rule.response && rule.response.mode === 'code' && !rule.real && !said[at]) {
+                        const single = h.buildMockResponse(answers[i], 200, 'OK', { __proto__: null, 'Content-Type': 'application/json' });
+                        const made = await codeAnswer(rule.response, objectAssign(objectCreate(null), call, { bodyText: operations[at] }), rule, null, null, trace, notes, single);
+                        if (typeof made.body === 'string' && made.body !== '') parts[at] = made.body;
+                    } else if ((rule.type || 'mock') === 'mock' && rule.response && rule.response.mode === 'patch') {
                         const single = h.buildMockResponse(answers[i], 200, 'OK', { __proto__: null, 'Content-Type': 'application/json' });
                         const made = await changedAnswer(rule.response, single, objectAssign(objectCreate(null), call, { bodyText: operations[at] }), rule, notes);
                         if (made) parts[at] = made.body;
@@ -748,7 +756,7 @@
                     call = apply(call, changes);
                 }
                 if (action === 'twice') {
-                    const second = call.send(changes);
+                    const second = call.send(changes, true);
                     second.then((response) => h.tell('second', { __proto__: null, status: response.status }), () => h.tell('second', { __proto__: null, status: 0 }));
                 }
             }

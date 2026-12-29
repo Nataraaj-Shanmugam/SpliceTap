@@ -374,6 +374,19 @@
         return { __proto__: null, kind: 'raw', raw };
     }
 
+    /** A copy that can be changed without changing `node`. */
+    function copyNode(node) {
+        if (node.kind === 'raw') return node; // never changed, only replaced
+        const copy = objectCreate(null);
+        copy.kind = node.kind;
+        const list = node.kind === 'object' ? node.members : node.items;
+        const next = bareArray();
+        for (let i = 0; i < list.length; i++) next[i] = node.kind === 'object' ? { __proto__: null, key: list[i].key, node: copyNode(list[i].node) } : copyNode(list[i]);
+        if (node.kind === 'object') copy.members = next;
+        else copy.items = next;
+        return copy;
+    }
+
     function readNode(text, i) {
         const first = stringCharCodeAt(text, i);
         const node = objectCreate(null);
@@ -621,7 +634,7 @@
         } else if (name === 'repeat') {
             const had = node.items.length;
             if (had === 0) return false;
-            for (let i = had; i < op.n; i++) node.items[i] = node.items[i % had];
+            for (let i = had; i < op.n; i++) node.items[i] = copyNode(node.items[i % had]); // a later step may change one of them
         } else if (name === 'shuffle') {
             const random = seeded(op.seed === undefined || op.seed === '' ? seedText : op.seed);
             for (let i = node.items.length - 1; i > 0; i--) {

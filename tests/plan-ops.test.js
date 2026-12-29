@@ -42,6 +42,8 @@ describe('feature 11: each operation, five cases each', () => {
         expect(run({ l: [] }, { op: 'repeat', path: 'l', n: 5 }).missing).toEqual(['l']);
         expect(run({ l: 1 }, { op: 'repeat', path: 'l', n: 5 }).missing).toEqual(['l']);
         expect(after(ORDERS, { op: 'repeat', path: 'orders', n: 5000 }).orders.length).toBe(5000);
+        // A later step changes each one once, and one alone alone.
+        expect(after({ l: [{ p: 2 }] }, { op: 'repeat', path: 'l', n: 3 }, { op: 'negate', path: 'l[*].p' }, { op: 'set', path: 'l[1].p', value: 7 }).l).toEqual([{ p: -2 }, { p: 7 }, { p: -2 }]);
     });
     test('shuffle: same seed same order, all items kept, empty and missing lists', () => {
         const list = Array.from({ length: 30 }, (_, i) => i);

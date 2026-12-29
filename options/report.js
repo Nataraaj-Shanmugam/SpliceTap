@@ -174,8 +174,8 @@
             if (world && masker) { for (const x of world.recordings.concat(world.scenarios)) { if (x.url) x.url = masker.url(x.url); if (x.start) x.start = masker.url(x.start); if (x.notes) x.notes = t(x.notes); } }
             const report = {
                 title, steps: t(words.steps.value), expected: t(words.expected.value), actual: t(words.actual.value), picture, at: state.taken.at,
-                page: { url: masker ? masker.url(state.taken.url) : state.taken.url, title: t(state.taken.title) }, about: about(), calls: mine, suspect: state.suspect,
-                errors: state.errors.map((e) => ({ message: t(e.message), source: masker ? masker.url(e.source || '') : e.source, stack: t(e.stack) })), watches: state.watches, missing: missing(), app: chrome.runtime.getManifest().version,
+                page: { url: masker ? masker.url(state.taken.url) : state.taken.url, title: t(state.taken.title) }, about: about().map(([k, v]) => [k, t(v)]), calls: mine, suspect: state.suspect,
+                errors: state.errors.map((e) => ({ message: t(e.message), source: masker ? masker.url(e.source || '') : e.source, stack: t(e.stack) })), watches: masker ? masker.value(state.watches) : state.watches, missing: missing(), app: chrome.runtime.getManifest().version,
                 file: world && { name: 'same-answers.splice.json', scenario: world.scenarios[0].name, text: window.SpliceTapFormat.write(Object.assign({}, world, { recordings: world.recordings.map(window.SpliceTapTransfer.recordingToFile) }), { app: chrome.runtime.getManifest().version, secrets: false }) }
             };
             return { report, found: masker ? masker.found() : [], warnings: [] };
