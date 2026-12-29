@@ -252,6 +252,7 @@ async function startSites() {
         const accept = nodeCrypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
         socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
         socket.on('error', () => {});
+        socket.on('end', () => socket.destroy()); // or the server never closes
         socket.on('data', (d) => {
             const op = d[0] & 15;
             const length = d[1] & 127;

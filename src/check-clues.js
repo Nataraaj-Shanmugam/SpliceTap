@@ -73,7 +73,7 @@
         } else if (c.group === 'Empty') {
             if (now.length < base.length && !clues.length) {
                 const before = new Set(base.split(/(?<=[.!?])\s|\s{2,}/));
-                const fresh = (c.probe.blocks || []).some((b) => squeeze(b.text) !== '' && !(c.base.blocks || []).some((x) => squeeze(x.text) === squeeze(b.text)));
+                const fresh = (c.probe.blocks || []).some((b) => !(c.ignore || []).includes(b.at) && squeeze(b.text) !== '' && !(c.base.blocks || []).some((x) => squeeze(x.text) === squeeze(b.text)));
                 if (!fresh && before.size > 0) clues.push('The list is gone and nothing says that it is empty');
             }
         } else if (same && !c.repeating) clues.push('The call failed and the page looks the same: nothing says so');

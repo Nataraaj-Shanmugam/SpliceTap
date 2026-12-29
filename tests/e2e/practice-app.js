@@ -88,6 +88,7 @@ function startPracticeApp() {
         const accept = nodeCrypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
         socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
         socket.on('error', () => {});
+        socket.on('end', () => socket.destroy()); // or the server never closes
         socket.on('data', () => writes.push('/socket'));
     });
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({

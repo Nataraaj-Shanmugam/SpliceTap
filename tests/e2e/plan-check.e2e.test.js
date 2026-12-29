@@ -51,7 +51,6 @@ describe('the practice app', () => {
         await Promise.all([worker(), worker(), worker(), worker()]);
         const flagged = (kind) => Object.keys(results).filter((k) => k.startsWith(kind) && results[k].some((r) => /Look here/.test(r)));
         const said = JSON.stringify(results, null, 1);
-        console.log(said);
         expect([flagged('weak').length >= 8, flagged('good').length <= 3, said]).toEqual([true, true, said]);
         expect(Object.values(results).every((r) => r.length === 3 && !r.some((x) => /Could not run/.test(x)))).toBe(true);
     });
@@ -75,7 +74,7 @@ describe('what it must never do', () => {
         await waitFor(async () => { const s = await state(h); return s.check && s.check.first ? s : null; }, { timeout: 60000, label: 'load 1' });
         app.writes.length = 0;
         const got = await waitFor(async () => { const s = await state(h); return s.step && s.step.phase === 'choose' ? s : null; }, { timeout: 60000, label: 'load 2' });
-        expect(got.check.rows.find((r) => /orders/.test(r.url)).tick).toBe(true);
+        expect(got.check.rows.find((r) => /orders/.test(r.url))).toMatchObject({ why: '', tick: true });
         expect(got.check.rows.filter((r) => /write/.test(r.url)).every((r) => !r.tick)).toBe(true);
         const check = await cases(h, got, ['500', 'empty']);
         expect(check.runs[0].cells.map((c) => c.word)).not.toContain('Could not run');

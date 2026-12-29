@@ -50,6 +50,7 @@ describe('each clue, and what is not one', () => {
         expect(C.changesItself(a, b)).toEqual({ same: false, areas: [{ at: 'p:1', was: '10:01:02', now: '10:01:09' }] });
         expect(C.changesItself(a, b, ['p:1']).same).toBe(true);
         expect(look({ base: a, probe: b, ignore: ['p:1'] })[0]).toMatch(/looks the same/);
+        expect(look({ group: 'Empty', base: probe(['10:01', 'Orders', 'Lamp']), probe: probe(['10:02', 'Orders']), ignore: ['p:0'] })[0]).toMatch(/list is gone/);
     });
 });
 

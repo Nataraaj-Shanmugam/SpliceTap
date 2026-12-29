@@ -173,10 +173,13 @@ export const sweepMethods = {
 
     /**
      * Wait until the page has settled. `caseKey`: also wait for its retries.
-     * `at`: { ms: how long after the case call began, run } things to do on the way.
+     * `early`: a picture that long after the case's call began. `wanted`: calls to expect.
      */
     async _settle(run, options) {
         const { caseKey, early, afterFirstFailure } = options || {};
+        // Calls of the first load come again, about as late as they came then.
+        const wanted = caseKey ? [caseKey] : (options && options.wanted) || [];
+        const patience = (run.step.span || 0) + 3000;
         const started = Date.now();
         const did = { early: null, first: null, repeating: false };
         let before = null;
@@ -200,7 +203,7 @@ export const sweepMethods = {
             }
             if (afterFirstFailure && failed.length > 0 && did.first === null && now - failed[0] >= 1000) did.first = await this._picture(run, {});
             const quiet = now - last >= CHECK_LIMITS.QUIET_MS;
-            let done = loaded && open.size === 0 && quiet;
+            let done = loaded && open.size === 0 && quiet && (now - started > patience || wanted.every((key) => events.some((e) => e.kind === 'call' && e.key === key)));
             if (done && afterFirstFailure && failed.length > 0) done = now - failed[failed.length - 1] >= Clues.waitForRepeat(failed);
             if (done) return did;
             if (now - started >= CHECK_LIMITS.SETTLE_MS + (early ? SLOW_MS : 0)) {
@@ -285,7 +288,7 @@ export const sweepMethods = {
         }
         // Load 2: the recording answers.
         await this._load(run, { load: 2 });
-        await this._settle(run);
+        await this._settle(run, { wanted: check.calls.filter((c) => c.response).map((c) => c.key) });
         const second = await this._picture(run, {});
         const made = new Set(run.events.filter((e) => e.kind === 'call').map((e) => e.key));
         const refused = run.events.filter((e) => e.kind === 'done' && e.refused).map((e) => e.key);
@@ -326,8 +329,9 @@ export const sweepMethods = {
         if (this._drafts) this._drafts.delete(check.id + '_rec'); // of a run the worker's sleep cut short
         await this.bodies.remove('recordings', check.id + '_rec').catch(() => undefined);
         tab.record = { id: check.id + '_rec', at: Date.now(), url: step.url, calls: 0, size: 0 };
-        await this._load(run, { load: 1 });
+        const begun = await this._load(run, { load: 1 });
         await this._settle(run);
+        step.span = Math.min(10000, run.events.reduce((most, e) => (e.kind === 'call' ? Math.max(most, e.at - begun.at) : most), 0));
         const first = await this._picture(run, {});
         if (!first) throw new Error('The page could not be read');
         if (first.probe.worker) throw new Error('A service worker of this site still answers for the page, so the check cannot keep its calls away from your server');
