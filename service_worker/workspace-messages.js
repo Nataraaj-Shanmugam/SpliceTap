@@ -111,7 +111,7 @@ export const workspaceMethods = {
                 const from = isTab(tab && tab.openerTabId) ? this.work.tab(tab.openerTabId) : null;
                 if (!from || from.inherit !== true || !isTab(tab.id)) return;
                 const copy = JSON.parse(JSON.stringify(from));
-                for (const field of ['documentId', 'url', 'changed', 'kinds', 'totals', 'kept', 'off', 'bareLoads']) delete copy[field];
+                for (const field of ['documentId', 'url', 'changed', 'kinds', 'totals', 'shakable', 'kept', 'off', 'bareLoads']) delete copy[field];
                 this.work.tabs[String(tab.id)] = copy;
                 return this._tabChanged(tab.id);
             }));
@@ -448,17 +448,21 @@ export const workspaceMethods = {
         const setup = this._tabSetup(tabId, url);
         const site = siteOf(url);
         const totals = Object.values(tab.totals || {}).reduce((sum, n) => sum + n, 0);
+        const left = site !== '' && this.work.never.some((host) => Setup.hostMatches(site, host));
+        // Feature 14: the old switch for every site is shaky network too.
+        const shaky = setup.shaky || (this.isActive && !left ? globalThis.SpliceTapTabPlan.shakyFromSettings(this.settings) : null);
+        const [could, seen] = Object.values(tab.shakable || {}).reduce((sum, [c, all]) => [sum[0] + c, sum[1] + all], [0, 0]);
         return {
             tabId, url, site,
             active: this.isActive,
             acts: setup.acts,
-            left: site !== '' && this.work.never.some((host) => Setup.hostMatches(site, host)),
+            left,
             bare: tab.off === 'once',
             needsReload: tab.needsReload === true,
             scenario: setup.scenario ? { id: setup.scenario.id, name: setup.scenario.name, here: tab.scenario !== undefined, endsAt: tab.scenarioEndsAt } : null,
             follows: tab.scenario === undefined,
             environment: setup.environment,
-            shaky: setup.shaky,
+            shaky: shaky && Object.assign({}, shaky, seen > 0 ? { could, seen } : null),
             changes: setup.changes,
             problems: setup.problems,
             now: tab.now || [],
@@ -539,6 +543,9 @@ export const workspaceMethods = {
             } else if (event.kind === 'total' && Number.isInteger(event.n) && event.n >= 0) {
                 tab.totals = tab.totals || {};
                 tab.totals[String(sender.frameId || 0)] = event.n;
+            } else if (event.kind === 'shakable' && Number.isInteger(event.could) && Number.isInteger(event.all) && event.could >= 0 && event.all >= event.could) {
+                tab.shakable = tab.shakable || {};
+                tab.shakable[String(sender.frameId || 0)] = [event.could, event.all];
             } else if (event.kind === 'shaken' && Number.isInteger(event.n) && event.n >= 0 && event.n < LIMITS.SHAKEN_KEPT) {
                 tab.shaken = tab.shaken || [];
                 tab.shaken[event.n] = typeof event.fault === 'string' ? event.fault.slice(0, 32) : null;

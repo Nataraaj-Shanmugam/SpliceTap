@@ -307,6 +307,18 @@ describe('feature 18: values per environment', () => {
 });
 
 describe('feature 14: shaky network, only where wanted', () => {
+    test('the old switch for every site shows as shaky network, with your mocks; how many calls could be shaken comes from the page', async () => {
+        const { from, send } = await setup({ initial: { spliceTapRules: [], spliceTapSchemaVersion: 3, spliceTapSettings: { chaosMode: { enabled: true, failureRate: 0.2 } } } });
+        const shaky = async () => (await send({ type: 'getTab', tabId: 3 })).tab.shaky;
+        expect(await shaky()).toMatchObject({ where: 'all', percent: 20, mix: ['offline'], mocks: true, old: true });
+        await send({ type: 'setShaky', where: 'tab', tabId: 3, settings: { percent: 30 } });
+        await from(3, { type: 'tabEvents', events: [{ kind: 'shakable', could: 0, all: 14 }] });
+        await from(3, { type: 'tabEvents', events: [{ kind: 'shakable', could: 9, all: 3 }, { kind: 'shakable', could: 'x', all: 3 }] });
+        expect(await shaky()).toMatchObject({ where: 'tab', percent: 30, mocks: false, could: 0, seen: 14 });
+        await send({ type: 'setShaky', where: 'all', tabId: 3, settings: null });
+        await send({ type: 'setShaky', where: 'tab', tabId: 3, settings: null });
+        expect(await shaky()).toBe(null);
+    });
     test('this tab, this site, 30 minutes; the old switch goes when narrowed', async () => {
         const { from, send } = await setup({ initial: { spliceTapRules: [], spliceTapSchemaVersion: 3, spliceTapSettings: { chaosMode: { enabled: true, failureRate: 0.2 } } } });
         await send({ type: 'setShaky', where: 'site', tabId: 3, settings: { percent: 50, mix: ['500'] } });

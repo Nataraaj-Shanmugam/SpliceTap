@@ -18,7 +18,7 @@ how much there is of each, and deletes it:
   how many times each rule has matched, and the internal DNR
   rule id used to register `headers`/`queryparams` rules with
   `chrome.declarativeNetRequest`.
-- **Settings** (`chrome.storage.local`) — theme, debug mode, chaos mode
+- **Settings** (`chrome.storage.local`) — theme, debug mode, shaky network
   configuration, keyboard shortcut preferences, and the two opt-in switches:
   "Allow code responses" and "Show header, query-param and all-request rules
   in the log".

@@ -380,6 +380,7 @@ export class Workspace {
             if (next) tab.shaky = next;
             else delete tab.shaky;
             delete tab.shaken;
+            delete tab.shakable;
             return next;
         }
         if (next && where === 'site') next.site = site;
@@ -400,6 +401,7 @@ export class Workspace {
         tab.changed = 0;
         delete tab.kinds;
         delete tab.totals;
+        delete tab.shakable;
         delete tab.needsReload;
         delete tab.paused;
         delete tab.keepGoing;

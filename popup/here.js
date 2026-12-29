@@ -34,7 +34,10 @@
             w.environments.names.length > 0 && choose('hereEnvironment', 'Environment', w.environments.names.map((n) => [n, n, !!t && t.environment.name === n]), (e) => act({ type: 'useEnvironment', tabId: tab.id, name: e.target.value })()),
             t && t.now.slice(0, 3).map((r) => line('', `${D.does(r)}: ${r.name}, ${D.until(r.until)}`, btn('Undo', act({ type: 'undoNow', tabId: tab.id, id: r.id }), { 'aria-label': `Undo: ${r.name}` }), btn('Keep', act({ type: 'keepNow', tabId: tab.id, id: r.id }), { 'aria-label': `Keep as a rule: ${r.name}` }))),
             t && t.now.length > 3 && line('', `and ${plural(t.now.length - 3, 'more change')} just for now, in the side panel`),
-            t && t.shaky && line('hereShaky', `Shaky network: ${t.shaky.percent}% of calls`, t.shaky.where && btn('Stop', act({ type: 'setShaky', tabId: tab.id, where: t.shaky.where, settings: null }))),
+            t && t.shaky && line('hereShaky', `Shaky network${t.shaky.where === 'all' ? ' on every site' : ''}: ${t.shaky.percent}% of calls`, t.shaky.where && btn('Stop', act({ type: 'setShaky', tabId: tab.id, where: t.shaky.where, settings: null }))),
+            t && t.shaky && t.shaky.old && !settings.shakyAsked && t.site && line('askNarrow', `This was Chaos mode: calls fail on every open site. Only on ${t.site} from now on?`,
+                btn('Only here', act({ type: 'setShaky', tabId: tab.id, where: 'site', settings: { percent: t.shaky.percent, mix: t.shaky.mix, mocks: true, skipSignIn: false, minutes: null } })),
+                btn('Every site', act({ type: 'settingsUpdated', settings: Object.assign({}, settings, { shakyAsked: true }) }))),
             t && t.record && line('hereRecord', 'Recording this tab', btn('Go to it', () => popup().openInPanel({ do: 'show', what: 'tools' }))),
             work.askKeep && line('askKeep', 'Rules are on, and nothing was changed for three days.', btn('Keep them on', act({ type: 'answerKeep', keep: true })), btn('Pause', async () => { await act({ type: 'answerKeep', keep: false })(); popup().loadData().then(() => popup().updateStatus()); })),
             rules.length >= 20 && !settings.savedReminder && line('saveReminder', `You have ${rules.length} rules, on this computer only.`, btn('Save them to a file', async () => { await act({ type: 'settingsUpdated', settings: Object.assign({}, settings, { savedReminder: true }) })(); popup().openManager('export'); }), btn('Not now', act({ type: 'settingsUpdated', settings: Object.assign({}, settings, { savedReminder: true }) }))),
@@ -53,6 +56,5 @@
     chrome.runtime.onMessage.addListener((message) => { if (message && message.type === 'workChanged') draw(); });
     const about = document.getElementById('setupCheckBtn');
     if (about) about.addEventListener('click', () => { popup().switchTab('rules'); check(); });
-    draw();
-    window.SpliceTapPopupHere = { draw, check };
+    window.SpliceTapPopupHere = { draw, check, first: draw().catch(() => {}) };
 })();

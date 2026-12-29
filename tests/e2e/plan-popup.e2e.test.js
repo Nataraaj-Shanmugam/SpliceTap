@@ -109,6 +109,35 @@ describe('the popup', () => {
         await pressAt(popup, '#closeCheck');
     });
 
+    test('feature 14: the old Chaos mode asks once whether to stay on this site only; and a strip offers to shake the mocks too', async () => {
+        await ok(h, { type: 'settingsUpdated', settings: { chaosMode: { enabled: true, failureRate: 1 } } });
+        await settle(page, '/api/any', (r) => !r.ok);
+        popup = await openPopup(h, page);
+        await sees(popup, '#hereShaky', 'on every site: 100%');
+        await sees(popup, '#askNarrow', 'Only on 127.0.0.1');
+        expect(await serious(popup)).toEqual([]);
+        await press(popup, 'Only here', '#askNarrow');
+        await waitFor(async () => (await h.bg({ type: 'getRules' })).settings.chaosMode.enabled === false, { label: 'the old switch to go' });
+        const other = await h.browser.newPage();
+        await other.goto(h.baseUrl.replace('127.0.0.1', 'localhost') + '/page', { waitUntil: 'load' });
+        await settle(other, '/api/any', (r) => r.status === 200);
+        await settle(page, '/api/any', (r) => !r.ok);
+        await other.close();
+
+        // Rules answered every call: nothing left to shake.
+        const id = await tabId(h, page);
+        await h.saveRule(mock('all', '*/api/*'));
+        await ok(h, { type: 'setShaky', where: 'site', tabId: id, settings: { percent: 100, mix: ['500'] } });
+        await settle(page, '/api/one', (r) => r.status === 200);
+        const panel = await h.browser.newPage();
+        await panel.goto(h.extUrl(`panel/panel.html?tab=${id}`), { waitUntil: 'load' });
+        await sees(panel, '#shaky', /0 of \d+ calls? can be shaken, rules answered them all/);
+        await press(panel, 'Shake my mocks too', '#shaky');
+        await settle(page, '/api/one', (r) => r.status === 500);
+        await press(panel, 'Stop', '#shaky');
+        await settle(page, '/api/one', (r) => r.status === 200);
+    });
+
     test('feature 21: in Chrome\'s own side panel, it opens on a click, follows the tab, and lets go when closed', async () => {
         const id = await tabId(h, page);
         const real = await h.browser.newPage();

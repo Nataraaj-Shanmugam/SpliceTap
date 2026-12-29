@@ -45,7 +45,7 @@
         const focus = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : '';
         put(box,
             group('General', setting('active', 'SpliceTap is on', sw(active, (on) => ask({ type: 'toggleExtension', active: on }).then((a) => !!a))), setting('theme', 'Colours', themes),
-                setting('chaos', 'Fail calls by chance, everywhere', sw(chaos.enabled, (on) => save({ chaosMode: Object.assign({ failureRate: 10 }, chaos, { enabled: on }) })))),
+                setting('chaos', 'Shaky network on every site', sw(chaos.enabled, (on) => save({ chaosMode: Object.assign({ failureRate: 0.1 }, chaos, { enabled: on }) })))),
             group('Where it runs', setting('access', 'Chrome\'s own setting', btn('Open its details', details), h('p', { class: 'hint' }, access ? 'Now: every site.' : 'Now: only some sites.')),
                 setting('never', 'Never here', null, sites(work.never, (s) => ask({ type: 'setNever', site: s, on: true }), (s) => ask({ type: 'setNever', site: s, on: false }), 'never here')),
                 setting('live', 'Live connections', null, sites(work.live, ...site('live'), 'live connections')), setting('ready', 'Keep the last 50 calls ready', null, sites(work.ready, ...site('ready'), 'keep the last calls'))),

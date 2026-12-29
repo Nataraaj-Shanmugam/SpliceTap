@@ -133,7 +133,7 @@
     // F3: the badge says what a person would say; every other type reads as
     // its own key ("mock", "headers"). Display only — filtering and the badge's
     // data-type use the key.
-    const TYPE_LABELS = { requestBody: 'Request body' };
+    const TYPE_LABELS = { requestBody: 'Request body', chaos: 'Shaky network' };
 
     function typeLabel(type) {
         return Object.prototype.hasOwnProperty.call(TYPE_LABELS, type) ? TYPE_LABELS[type] : type;
@@ -186,11 +186,11 @@
     // in a fixed-width pill.
     //   redirect  neutral, "→ 200 via https://dest/" (a redirect is not an error)
     //   delay     "200 after 1500 ms", and never "pending" once finalStatus exists
-    //   chaos     "failed (chaos)"
+    //   chaos     "failed (shaky network)"
     function outcomeInfo(entry) {
         const type = entryType(entry);
         if (type === 'chaos') {
-            return { cls: 'status-error', text: 'failed (chaos)', detail: true };
+            return { cls: 'status-error', text: `${typeof entry.status === 'number' && entry.status > 0 ? entry.status : 'failed'} (shaky network)`, detail: true };
         }
         if (type === 'redirect') {
             const via = entry.redirectedTo ? ' via ' + truncateUrl(entry.redirectedTo, 160) : '';
@@ -656,7 +656,7 @@
         const ruleCell = document.createElement('div');
         ruleCell.className = 'rule-info';
         ruleCell.setAttribute('role', 'cell');
-        const displayName = entry.ruleName || (ruleType === 'chaos' ? 'Chaos mode' : '(unnamed rule)');
+        const displayName = entry.ruleName || (ruleType === 'chaos' ? 'Shaky network' : '(unnamed rule)');
         // PER-57: a rule's name is a button that opens it in the editor. Chaos
         // failures belong to no rule, so theirs stays plain text. The text is
         // exactly the name; ", edit rule" is only in the accessible name.

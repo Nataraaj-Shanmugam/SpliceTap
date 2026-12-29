@@ -358,7 +358,7 @@ describe('batch 2: popup and DevTools panel', () => {
             const list = entries ? entries() : [
                 entry({ url: `${h.baseUrl}/api/readme-user`, ruleId: 'readme-user', ruleName: 'Readme user' }),
                 entry({ url: `${h.baseUrl}/api/users`, ruleId: 'users', ruleName: 'Rule users' }),
-                entry({ url: `${h.baseUrl}/api/chaos`, ruleId: null, ruleName: 'Chaos mode', ruleType: undefined, status: 'failed', kind: 'chaos' })
+                entry({ url: `${h.baseUrl}/api/chaos`, ruleId: null, ruleName: 'Shaky network', ruleType: undefined, status: 'failed', kind: 'chaos' })
             ];
             await h.bg({ type: 'logInterceptionBatch', entries: list });
             panel = await h.browser.newPage();

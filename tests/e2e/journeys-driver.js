@@ -44,6 +44,7 @@ async function openPopup(h, on) {
     }
     await popup.goto(h.extUrl('popup/popup.html'), { waitUntil: 'load' });
     await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+    await popup.evaluate(() => window.SpliceTapPopupHere.first);
     return popup;
 }
 

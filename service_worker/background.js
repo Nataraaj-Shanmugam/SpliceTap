@@ -456,7 +456,7 @@ class SpliceTapBackground {
             let color = '#1e63f5';
 
             if (chaosOn && this.isActive) {
-                text = 'CHAOS';
+                text = 'SHAKY';
                 color = '#b91c1c';
             } else if (capturing && this.isActive) {
                 // Capture records real response bodies, so it gets the same
@@ -1992,9 +1992,9 @@ class SpliceTapBackground {
                 // panel, and the popup's empty state has three ways to start.
                 //
                 // No install badge either: the badge now carries live state
-                // (rule count, OFF, CHAOS) and a one-off "NEW" would either be
+                // (rule count, OFF, SHAKY) and a one-off "NEW" would either be
                 // overwritten by the first state change or, worse, mask the
-                // CHAOS warning. Chrome's own "Extension added" pin prompt
+                // SHAKY warning. Chrome's own "Extension added" pin prompt
                 // already points at the toolbar, and the popup's empty state
                 // carries the getting-started copy.
                 this.updateBadge();

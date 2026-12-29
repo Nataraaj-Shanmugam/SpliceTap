@@ -63,7 +63,8 @@
                 counters: (ruleId, state) => tabEvent({ kind: 'counters', ruleId, key: state.key, state: state.state }, 'counters:' + ruleId),
                 paused: (ruleId) => tabEvent({ kind: 'paused', ruleId }),
                 coverage: (coverage) => tabEvent(Object.assign({ kind: 'coverage' }, coverage), 'coverage'),
-                shaken: (entry) => tabEvent({ kind: 'shaken', n: entry.n, fault: entry.fault })
+                shaken: (entry) => tabEvent({ kind: 'shaken', n: entry.n, fault: entry.fault }),
+                shakable: (count) => tabEvent({ kind: 'shakable', could: count.could, all: count.all }, 'shakable')
             }
         })
         : null;

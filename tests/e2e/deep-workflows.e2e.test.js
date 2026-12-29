@@ -45,8 +45,11 @@ describe('deep: workflows', () => {
 
         await popup.bringToFront();
         await popup.reload({ waitUntil: 'load' });
+        await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+        await popup.evaluate(() => window.SpliceTapPopupHere.first);
         await popup.click('#tabData');
         await popup.waitForSelector('[data-capture-action="mock"]');
+        await sleep(300); // the list is drawn again as the worker answers
         await popup.click('[data-capture-action="mock"]');
 
         const rule = await waitFor(async () => (await stored())[0], { label: 'rule created from capture' });

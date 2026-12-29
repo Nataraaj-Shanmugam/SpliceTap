@@ -185,9 +185,14 @@
         }
         if (t.scenario && t.changes > 0) out.push(strip('changes', `${t.scenario.name}, ${plural(t.changes, 'change')}`, button('Save to scenario', act({ type: 'saveTabChanges' }, 'Saved to the scenario.')), button('Undo', act({ type: 'undoTabChanges' }))));
         if (t.shaky) {
-            const n = t.shaky.could === undefined ? '' : ` ${t.shaky.could} of ${t.shaky.seen} calls could be shaken.`;
+            const none = t.shaky.seen > 0 && t.shaky.could === 0;
+            const n = !(t.shaky.seen > 0) ? '' : none ? ` 0 of ${plural(t.shaky.seen, 'call')} can be shaken, rules answered them all.` : ` ${t.shaky.could} of ${plural(t.shaky.seen, 'call')} could be shaken.`;
             const where = { tab: 'in this tab', site: 'on this site', all: 'on every site', pattern: `for ${t.shaky.pattern}` }[t.shaky.where] || 'in this scenario';
-            out.push(strip('shaky', `Shaky network ${where}: ${t.shaky.percent}% of calls.${n}`, t.shaky.where && button('Stop', act({ type: 'setShaky', where: t.shaky.where, settings: null }))));
+            const { percent, mix, skipSignIn, seed, pattern, ms, endsAt } = t.shaky;
+            const minutes = endsAt ? Math.max(1, Math.ceil((endsAt - Date.now()) / 60000)) : null;
+            out.push(strip('shaky', `Shaky network ${where}: ${percent}% of calls.${n}`,
+                none && !t.shaky.mocks && t.shaky.where && button('Shake my mocks too', act({ type: 'setShaky', where: t.shaky.where, settings: { percent, mix, skipSignIn, seed, pattern, ms, minutes, mocks: true } })),
+                t.shaky.where && button('Stop', act({ type: 'setShaky', where: t.shaky.where, settings: null }))));
         }
         if (t.record) out.push(strip('recording', `Recording: ${plural(t.record.calls || 0, 'call')}${t.record.full ? '. It is full; later calls are left out' : ''}`, button('Stop and save', () => window.SpliceTapTools.stopRecording(), { class: 'btn primary' })));
         if (t.coverage) out.push(strip('coverage', `${t.coverage.used} of ${t.coverage.total} answers used`, t.coverage.missed.length > 0 && button(`${plural(t.coverage.missed.length, 'call')} not recorded`, () => window.SpliceTapTools.missed(t.coverage, t.playback))));

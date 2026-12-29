@@ -62,7 +62,7 @@ describe('journeys: settings, shortcuts and the editor tab', () => {
 
     // ---- settings ------------------------------------------------------------
 
-    test('SET-03, SET-05: chaos mode at 100% fails the page\'s requests and marks the toolbar CHAOS, until it is off', async () => {
+    test('SET-03, SET-05: shaky network on every site at 100% fails the page\'s requests and marks the toolbar SHAKY, until it is off', async () => {
         page = await h.openPage();
         popup = await openSettings();
         expect(await popup.$eval('#chaosFailureRate', (e) => e.disabled)).toBe(true);
@@ -74,12 +74,12 @@ describe('journeys: settings, shortcuts and the editor tab', () => {
             return !r.ok && /^Failed to fetch/.test(r.error);
         }, { label: 'requests to fail' });
         for (let i = 0; i < 5; i++) expect((await pageFetch(page, '/api/anything')).ok).toBe(false);
-        await waitFor(async () => (await badge()) === 'CHAOS', { label: 'CHAOS on the toolbar' });
+        await waitFor(async () => (await badge()) === 'SHAKY', { label: 'SHAKY on the toolbar' });
 
         await flip(popup, 'chaosModeEnabled');
         await until(page, '/api/anything', false);
         for (let i = 0; i < 5; i++) expect((await pageFetch(page, '/api/anything')).ok).toBe(true);
-        await waitFor(async () => (await badge()) !== 'CHAOS', { label: 'CHAOS gone from the toolbar' });
+        await waitFor(async () => (await badge()) !== 'SHAKY', { label: 'SHAKY gone from the toolbar' });
     });
 
     test('SET-04: a failure rate of 0, 101 or nothing goes back to the last good one', async () => {

@@ -179,9 +179,9 @@ a part of the test's name.
 |---|---|---|---|---|
 | SET-01 | Pick the light or dark theme; it is kept | yes | yes | popup: `theme choice persists across popup openings` |
 | SET-02 | The auto theme follows the system | yes | yes | deep-workflows: `the "auto" theme follows the system preference` |
-| SET-03 | Switch chaos mode on in Settings with a failure rate, and off again | no | yes | journeys-settings: `SET-03, SET-05: chaos mode at 100%` |
+| SET-03 | Switch shaky network on every site on in Settings with a failure rate, and off again | no | yes | journeys-settings: `SET-03, SET-05: shaky network on every site at 100%` |
 | SET-04 | A failure rate outside 1 to 100 is not accepted | no | yes | journeys-settings: `SET-04: a failure rate of 0` |
-| SET-05 | The toolbar shows CHAOS while chaos mode is on | no | yes | journeys-settings: `SET-03, SET-05: chaos mode at 100%` |
+| SET-05 | The toolbar shows SHAKY while shaky network is on for every site | no | yes | journeys-settings: `SET-03, SET-05: shaky network on every site at 100%` |
 | SET-06 | Switch on the log for header, query and all-request rules, and see such a rule in the log | no | yes | journeys-settings: `SET-06: switched on in Settings` |
 | SET-07 | Say no to Chrome's permission question: the switch goes back off and says why | no | no |  |
 | SET-08 | Switching that log off gives Chrome's permission back | no | no |  |
@@ -310,7 +310,7 @@ a part of the test's name.
 | HQB-08 | Merge fields into a JSON request body | yes | yes | feat-interceptor: `patch, fetch and XHR: the server receives the merged JSON` |
 | HQB-09 | A body that is not JSON is sent unchanged, and the log says why | yes | yes | feat-interceptor: `patch: FormData is sent unchanged` |
 | HQB-10 | A mock or redirect sees the changed body | yes | yes | feat-interceptor: `a redirect sends the modified body` |
-| HQB-11 | Chaos mode fails about the share of requests you set, and stops when off | yes | yes | deep-rule-types: `chaos mode at 50% fails roughly half of requests` |
+| HQB-11 | Shaky network fails about the share of requests you set, and stops when off | yes | yes | deep-rule-types: `chaos mode at 50% fails roughly half of requests` |
 
 ### Which requests a rule matches (13 journeys, 13 covered before, 13 now)
 
@@ -336,7 +336,7 @@ a part of the test's name.
 |---|---|---|---|---|
 | DEV-01 | The panel appears in Chrome's DevTools and lists only the inspected tab's requests | no | yes | journeys-page: `DEV-01: DevTools gets a SpliceTap panel` |
 | DEV-02 | Intercepted requests are listed as they happen | yes | yes | devtools: `lists intercepted requests as they happen` |
-| DEV-03 | Rows say how each request ended: redirected to, delayed for, failed by chaos | yes | yes | fix-panel-2: `a redirect reads` |
+| DEV-03 | Rows say how each request ended: redirected to, delayed for, failed by shaky network | yes | yes | fix-panel-2: `a redirect reads` |
 | DEV-04 | Filter by text and by rule type | yes | yes | devtools: `filters by text and by rule type` |
 | DEV-05 | Click a URL to see its query | no | yes | journeys-page: `DEV-05: a row hides the query` |
 | DEV-06 | Dismiss one row | yes | yes | fix-editor: `PER-80: dismissing a row moves focus` |

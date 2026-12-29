@@ -2414,7 +2414,7 @@
     const LOOP_MS = 10000;
 
     /**
-     * @param {object} deps { matcher, faults, now(), on: { used(id), counters(id, state), paused(id), coverage(c), shaken(entry) } }
+     * @param {object} deps { matcher, faults, now(), on: { used(id), counters(id, state), paused(id), coverage(c), shaken(entry), shakable({ could, all }) } }
      */
     function createTabPlan(deps) {
         const matcher = deps.matcher;
@@ -2595,6 +2595,7 @@
             if (counted) {
                 eligible.all++;
                 if (could) eligible.could++;
+                tell('shakable', Object.assign({}, eligible));
             }
             if (!could) return plan;
             const n = shakyCount;
@@ -3869,7 +3870,8 @@
                 counters: (ruleId, state) => tabEvent({ kind: 'counters', ruleId, key: state.key, state: state.state }, 'counters:' + ruleId),
                 paused: (ruleId) => tabEvent({ kind: 'paused', ruleId }),
                 coverage: (coverage) => tabEvent(Object.assign({ kind: 'coverage' }, coverage), 'coverage'),
-                shaken: (entry) => tabEvent({ kind: 'shaken', n: entry.n, fault: entry.fault })
+                shaken: (entry) => tabEvent({ kind: 'shaken', n: entry.n, fault: entry.fault }),
+                shakable: (count) => tabEvent({ kind: 'shakable', could: count.could, all: count.all }, 'shakable')
             }
         })
         : null;

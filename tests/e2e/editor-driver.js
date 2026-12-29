@@ -22,6 +22,8 @@ const where = (page) => (page.panel && !page.panel.isClosed() ? page.panel : pag
 /** Chrome may refuse a test the side panel; the same page then opens in a tab beside it. */
 async function findPanel(page) {
     if (page.panel && !page.panel.isClosed()) return page.panel;
+    // The editor in a tab of its own holds the form itself.
+    if (/\/options\/options\.html/.test(page.url())) return null;
     const pages = await page.browser().pages();
     const panel = pages.find((p) => p !== page && /\/panel\/panel\.html\?tab=/.test(p.url())) || null;
     if (panel) {

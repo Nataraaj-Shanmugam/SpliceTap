@@ -11,7 +11,7 @@
     const SETTINGS = {
         active: 'While this is off, every page is as if SpliceTap were not there.',
         theme: 'Light, dark, or as your computer is set.',
-        chaos: 'Some calls on every site fail by chance. To shake one tab or one site, use "Shaky network" in the side panel.',
+        chaos: 'Some calls on every site fail by chance, those your rules answer included. To shake one tab or one site, use "Shaky network" in the side panel.',
         access: 'Chrome decides where an extension may act. SpliceTap cannot act where Chrome does not let it.',
         never: 'On these sites SpliceTap does nothing at all: no rules, and none of its code in the page. The site can see a small mark that says so.',
         live: 'On these sites you can see and change WebSocket messages. Everywhere else the page\'s WebSocket is Chrome\'s own.',

@@ -72,6 +72,9 @@ class SpliceTapPopup {
             // where the user has downgraded this tab's site access from
             // chrome://extensions.
             await this.checkSiteAccess();
+            // What is shown above the list comes before it, so that the list
+            // does not move under the pointer. A slow answer never holds it up.
+            await Promise.race([window.SpliceTapPopupHere && window.SpliceTapPopupHere.first, new Promise((done) => setTimeout(done, 250))]);
 
             this.renderCurrentView();
             this.updateStatus();
@@ -84,7 +87,7 @@ class SpliceTapPopup {
 
             // NOTE: the popup must NOT clear the badge. It used to, back when
             // the badge was a one-off "NEW" install hint. The badge now shows
-            // live state — enabled-rule count, OFF, or the red CHAOS warning —
+            // live state — enabled-rule count, OFF, or the red SHAKY warning —
             // and clearing it here would silently erase exactly the warning
             // that stops someone debugging an unrelated site while chaos mode
             // randomly fails their requests. The background owns it.
@@ -2417,7 +2420,7 @@ class SpliceTapPopup {
         if (chaosEl) chaosEl.checked = !!chaos.enabled;
 
         const rateEl = document.getElementById('chaosFailureRate');
-        if (rateEl) {
+        if (rateEl && document.activeElement !== rateEl) { // never over what is being typed
             const pct = Math.round((typeof chaos.failureRate === 'number' ? chaos.failureRate : 0.1) * 100);
             rateEl.value = String(Math.min(100, Math.max(1, pct)));
         }

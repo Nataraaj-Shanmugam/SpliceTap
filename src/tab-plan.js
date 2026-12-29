@@ -156,7 +156,7 @@
     const LOOP_MS = 10000;
 
     /**
-     * @param {object} deps { matcher, faults, now(), on: { used(id), counters(id, state), paused(id), coverage(c), shaken(entry) } }
+     * @param {object} deps { matcher, faults, now(), on: { used(id), counters(id, state), paused(id), coverage(c), shaken(entry), shakable({ could, all }) } }
      */
     function createTabPlan(deps) {
         const matcher = deps.matcher;
@@ -337,6 +337,7 @@
             if (counted) {
                 eligible.all++;
                 if (could) eligible.could++;
+                tell('shakable', Object.assign({}, eligible));
             }
             if (!could) return plan;
             const n = shakyCount;

@@ -276,11 +276,11 @@
       </section>
 
       <section class="set-group" aria-labelledby="setChaos">
-        <h2 class="set-label" id="setChaos">Chaos mode</h2>
+        <h2 class="set-label" id="setChaos">Shaky network</h2>
         <div class="set-row">
           <label class="set-info" for="chaosModeEnabled">
-            <span class="set-title">Randomly fail requests</span>
-            <span class="set-desc">Test how your app handles network failures</span>
+            <span class="set-title">Fail calls on every site</span>
+            <span class="set-desc">By chance, your mocks too. For one tab or one site, use the side panel</span>
           </label>
           <label class="switch">
             <input type="checkbox" id="chaosModeEnabled">
@@ -289,11 +289,11 @@
         </div>
         <div class="set-row" id="chaosRateRow">
           <label class="set-info" for="chaosFailureRate">
-            <span class="set-title">Failure rate</span>
-            <span class="set-desc">Percent of requests that fail</span>
+            <span class="set-title">How many fail</span>
+            <span class="set-desc">Calls in a hundred</span>
           </label>
           <div class="num-field">
-            <input type="number" id="chaosFailureRate" min="1" max="100" step="1" value="10" aria-label="Chaos failure rate, percent">
+            <input type="number" id="chaosFailureRate" min="1" max="100" step="1" value="10" aria-label="How many calls fail, percent">
             <span class="num-suffix" aria-hidden="true">%</span>
           </div>
         </div>

@@ -1,7 +1,7 @@
 /**
  * Fix group A2b ("matcher-log") — the DevTools panel's reading of the log
  * entries Contract A adds (PER-54, PER-56): redirects, settled delays, chaos
- * failures, notes, the 2xx-rate card and the Chaos filter.
+ * failures, notes, the 2xx-rate card and the shaky network filter.
  *
  * The interceptor (A2a) emits the new fields; this suite feeds entries to the
  * background straight from an extension page, which is allowed past the sender
@@ -58,7 +58,7 @@ const ENTRIES = {
         url: 'http://127.0.0.1:9/api/d1/pending', ruleId: 'd1', ruleName: 'Rule d1', ruleType: 'delay', status: null
     }),
     chaos: () => entry({
-        url: 'http://127.0.0.1:9/api/anything/chaos', ruleId: null, ruleName: 'Chaos mode', ruleType: undefined,
+        url: 'http://127.0.0.1:9/api/anything/chaos', ruleId: null, ruleName: 'Shaky network', ruleType: undefined,
         status: 'failed', kind: 'chaos'
     }),
     note: () => entry({
@@ -162,13 +162,13 @@ describe('DevTools panel: the Contract A log entries', () => {
         expect(row.statusClass).toContain('status-pending');
     });
 
-    test('a chaos failure reads "failed (chaos)" under the name "Chaos mode", with no rule id', async () => {
+    test('a chaos failure reads "failed (shaky network)" under the name "Shaky network", with no rule id', async () => {
         await setUp(['chaos']);
         const row = await rowFor('/api/anything/chaos');
-        expect(row.status).toBe('failed (chaos)');
+        expect(row.status).toBe('failed (shaky network)');
         expect(row.statusClass).toContain('status-error');
-        expect(row.ruleName).toBe('Chaos mode');
-        expect(row.badge).toBe('chaos');
+        expect(row.ruleName).toBe('Shaky network');
+        expect(row.badge).toBe('Shaky network');
         expect(row.ruleTitle).toBe('');
     });
 
@@ -217,10 +217,10 @@ describe('DevTools panel: the Contract A log entries', () => {
         expect(await successRate()).toBe('0%');
     });
 
-    test('the type filter has "Chaos", and it shows only chaos failures', async () => {
+    test('the type filter has "Shaky network", and it shows only chaos failures', async () => {
         await setUp(['mock', 'redirect', 'delay', 'chaos', 'chaos']);
         const options = await panel.$$eval('#filterType option', (els) => els.map((o) => [o.value, o.textContent]));
-        expect(options).toContainEqual(['chaos', 'Chaos']);
+        expect(options).toContainEqual(['chaos', 'Shaky network']);
 
         await panel.select('#filterType', 'chaos');
         await waitFor(async () => (await visibleUrls()).length === 2, { label: 'two chaos rows' });

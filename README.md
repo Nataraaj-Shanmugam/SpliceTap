@@ -318,15 +318,17 @@ bounded: off until you switch it on, a **REC** badge on the toolbar icon the
 whole time it is running, at most 25 textual responses of up to 100 KB each, and
 session storage only — cleared when the browser closes, or by you, at any time.
 
-### Chaos Mode
-Fails a configurable percentage of requests at random, for exercising retry and
-error handling. Enable it in the popup's **Settings** tab.
+### Shaky network
+Fails or slows down a share of the calls by chance, for trying out retries and
+loading states. **Tools → Shaky network** in the side panel starts it for one
+tab, one site or an address pattern, for 30 minutes unless you say otherwise.
+Rules go first: a call a rule answered is left alone, unless you tick **Shake
+my mocks too**.
 
-**It is global and unscoped.** Unlike rules, it has no URL pattern — while it is
-on it fails requests on *every* site, not just the one you are testing. The
-toolbar icon shows a red **CHAOS** badge the entire time it is active, so you
-can see at a glance that failures are being injected deliberately rather than
-debugging a problem that isn't real.
+The switch in the popup's **Settings** (Chaos mode in 0.1.0) does it on *every*
+site, your mocks included. The toolbar icon shows a red **SHAKY** badge the
+entire time it is on, so you are not left debugging a problem that isn't real,
+and the popup asks once whether to keep it to the site you are on.
 
 ### DevTools Panel
 Open Chrome DevTools and select the **SpliceTap** panel. **This page** lists the page's calls with everything the side panel can do to one, and adds the calls of workers, which only Chrome sees. **Log of changed requests** is SpliceTap's own log, one row for every request a rule applied to, with HAR export: private data in it is masked, and shown to you, before the file is written.
