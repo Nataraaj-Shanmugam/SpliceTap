@@ -53,6 +53,9 @@
          counter in the footer). Filled by popup.js from getInterceptionLog. -->
     <p class="tab-status" id="tabStatus" hidden></p>
 
+    <!-- Features 1, 8, 19, 21, 25: this tab's situation. Drawn by here.js. -->
+    <section class="here" id="here" aria-label="This tab" hidden></section>
+
     <!-- Tab strip: Rules / Data / Settings. All three moved here from the
          options page so everyday work never requires opening a new tab. -->
     <div class="tabs" role="tablist" aria-label="SpliceTap sections">
@@ -200,41 +203,18 @@
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Export rules</div>
-            <p class="set-desc"><span id="exportCount">0</span> rules<span id="exportGroups"></span> &middot; downloads a JSON file</p>
+            <p class="set-desc"><span id="exportCount">0</span> rules<span id="exportGroups"></span> &middot; to a file, or as test code</p>
           </div>
           <button type="button" class="mini-btn" id="exportRulesBtn">Export</button>
         </div>
 
-        <!-- Import is paste-based, not a file picker: opening an OS file dialog
-             blurs the popup, which closes it and destroys the document before
-             the input's change event can ever fire. -->
         <div class="set-row">
           <div class="set-info">
             <div class="set-title">Import rules</div>
-            <p class="set-desc">Paste SpliceTap JSON, or an export from Requestly, ModHeader, Resource Override or Charles</p>
+            <p class="set-desc">SpliceTap files and packs, HAR, cURL, OpenAPI, Postman, Requestly, ModHeader, Resource Override, Charles</p>
           </div>
-          <button type="button" class="mini-btn" id="importToggleBtn" aria-expanded="false" aria-controls="importPanel">Import</button>
+          <button type="button" class="mini-btn" id="importToggleBtn">Import</button>
         </div>
-
-        <div class="sub-panel" id="importPanel" hidden>
-          <textarea id="importJson" rows="4" spellcheck="false" aria-label="Rules to import (JSON, or Charles XML)" placeholder='{ "rules": [ ... ] }'></textarea>
-          <!-- B2-F6 / B3-IMPORTERS: shown when the pasted text is an export from another tool. -->
-          <p class="sub-warn import-offer" id="importOffer" hidden></p>
-          <label class="check-row">
-            <input type="checkbox" id="importMerge" checked>
-            <span>Keep existing rules</span>
-          </label>
-          <p class="sub-warn is-danger" id="importReplaceWarn" hidden></p>
-          <div class="sub-actions">
-            <button type="button" class="mini-btn" id="importCancelBtn">Cancel</button>
-            <button type="button" class="mini-btn is-primary" id="importConfirmBtn">Import</button>
-            <button type="button" class="mini-btn is-primary" id="importConvertBtn" hidden>Convert Requestly rules</button>
-          </div>
-        </div>
-
-        <!-- PER-62: what the last import skipped, and why. A 3-second toast
-             named nothing; this stays until dismissed or the next import. -->
-        <div class="import-report" id="importReport" hidden></div>
       </section>
 
       <section class="set-group" aria-labelledby="setStorage">
@@ -391,6 +371,13 @@
         </div>
         <div class="set-row">
           <div class="set-info">
+            <span class="set-title" id="setupTitle">Setup check</span>
+            <span class="set-desc" id="setupDesc">What SpliceTap needs from Chrome, and whether it has it.</span>
+          </div>
+          <button type="button" class="mini-btn" id="setupCheckBtn" aria-labelledby="setupTitle" aria-describedby="setupDesc">Check</button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
             <span class="set-title" id="diagTitle">Copy diagnostics</span>
             <span class="set-desc" id="diagDesc">Copies the version, Chrome version, rule counts by type and which settings are on. No URLs, rule names, bodies, headers or captures.</span>
           </div>
@@ -452,21 +439,13 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="../src/common.js"></script>
-  <!-- B2-F6: the Requestly converter (another file; popup.js reads
-       window.SpliceTapImporters.requestly when it is time to import). It
-       validates what it produces with the schema, so the matcher and the
-       schema load first, in this order. -->
-  <script src="../src/matcher.js"></script>
-  <script src="../src/rule-schema.js"></script>
-  <script src="../src/importers/requestly.js"></script>
-  <!-- B3-IMPORTERS: written by another group; popup.js offers whichever of
-       these loaded (SpliceTapImporters.*) when the pasted text matches. -->
-  <script src="../src/importers/modheader.js"></script>
-  <script src="../src/importers/resource-override.js"></script>
-  <script src="../src/importers/charles.js"></script>
+  <script src="../src/describe.js"></script>
+  <script src="../ui/kit.js"></script>
+  <script src="../ui/setup-check.js"></script>
   <script src="popup-helpers.js"></script>
   <script src="popup.js"></script>
   <script src="popup-host.js"></script>
+  <script src="here.js"></script>
 </body>
 
 </html>

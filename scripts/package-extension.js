@@ -292,6 +292,11 @@ function buildAllowlist(manifest) {
         collectHtmlAssets(files, manifest.action.default_popup);
     }
 
+    if (manifest.side_panel && manifest.side_panel.default_path) {
+        addFile(files, manifest.side_panel.default_path);
+        collectHtmlAssets(files, manifest.side_panel.default_path);
+    }
+
     if (manifest.options_ui && manifest.options_ui.page) {
         addFile(files, manifest.options_ui.page);
         collectHtmlAssets(files, manifest.options_ui.page);
@@ -321,11 +326,31 @@ function buildAllowlist(manifest) {
         }
     }
 
+    // Pages that our own pages and the worker open by name, and what a page
+    // loads by name: getURL('options/check.html'), new Worker('x.js'),
+    // importScripts('../src/y.js'), import('../vendor/z.js').
+    const named = /['"`]((?:src|options|panel|popup|devtools)\/[\w./-]+\.(?:html|js))(?:[?#'"`$])|(?:Worker|import)\(\s*['"]([.\w/-]+\.js)['"]|['"](\.\.\/src\/[\w./-]+\.js)['"]/g;
+    const read = new Set();
+    for (let more = true; more;) {
+        more = false;
+        for (const f of [...files]) {
+            if (read.has(f) || !/^(?:service_worker|options|panel|popup|devtools|ui)\/.*\.js$/.test(f)) continue;
+            read.add(f);
+            more = true;
+            for (const m of readText(f).matchAll(named)) {
+                const found = m[1] || resolveRel(path.posix.dirname(f), m[2] || m[3]);
+                if (files.has(found) || !fs.existsSync(path.join(ROOT, found))) continue;
+                addFile(files, found);
+                if (found.endsWith('.html')) collectHtmlAssets(files, found);
+                else collectJsImports(files, found, new Set());
+            }
+        }
+    }
+
     for (const resource of manifest.web_accessible_resources || []) {
         for (const r of resource.resources || []) {
             if (r.includes('*')) continue;
             addFile(files, r);
-            // SWS-2: options/embed.html is framed into pages; ship what it loads.
             if (r.endsWith('.html')) collectHtmlAssets(files, r);
         }
     }

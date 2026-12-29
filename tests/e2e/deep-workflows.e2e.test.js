@@ -143,10 +143,11 @@ describe('deep: workflows', () => {
         return closed;
     }
 
-    test('Ctrl+N opens the editor — on the options page, where no web page is active', async () => {
+    test('Ctrl+N opens the editor in the side panel', async () => {
         await h.reset();
         await openPopup();
-        const opened = h.browser.waitForTarget((t) => t.url().includes('options/options.html?action=new'), { timeout: 5000 });
+        await popup.evaluate(() => { chrome.sidePanel.open = async () => { throw new Error('no side panel in this test'); }; });
+        const opened = h.browser.waitForTarget((t) => t.url().includes('panel/panel.html'), { timeout: 5000 });
         await pressClosing([['down', 'Control'], ['press', 'n'], ['up', 'Control']]);
         const target = await opened;
         const p = await target.page();
@@ -174,20 +175,7 @@ describe('deep: workflows', () => {
 
     // ---- import paths ------------------------------------------------------------------------
 
-    async function importJson(json, { keepExisting = true } = {}) {
-        await openPopup();
-        await popup.click('#tabData');
-        await popup.click('#importToggleBtn');
-        if (!keepExisting) await popup.click('#importMerge');
-        await popup.$eval('#importJson', (el, v) => { el.value = v; }, json);
-        await popup.click('#importConfirmBtn');
-        // PER-62: replacing every rule needs a second, confirming click.
-        if (!keepExisting) await popup.click('#importConfirmBtn');
-        return waitFor(() => popup.evaluate(() => {
-            const t = Array.from(document.querySelectorAll('.toast')).map((x) => x.innerText).join(' | ');
-            return t || null;
-        }), { label: 'an import result' });
-    }
+    const { openManager, bringIn, readIn } = require('./journeys-driver');
 
     test('a v1 rule file (no type, no mode) imports and works', async () => {
         await h.reset();
@@ -196,8 +184,8 @@ describe('deep: workflows', () => {
             match: { url: '*/api/v1-import*', method: 'GET' },
             response: { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: { v1: true }, delay: 0 }
         }];
-        const message = await importJson(JSON.stringify(v1));
-        expect(message).toMatch(/Imported 1 rule/);
+        popup = await openManager(h, 'import');
+        expect(await bringIn(popup, JSON.stringify(v1))).toMatch(/SpliceTap file: 1 rule/);
         page = await h.openPage();
         const r = await waitFor(async () => {
             const x = await pageFetch(page, '/api/v1-import');
@@ -206,14 +194,16 @@ describe('deep: workflows', () => {
         expect(r.body).toEqual({ v1: true });
     });
 
-    test('import with "Keep existing rules" unticked replaces the rule set', async () => {
+    test('what comes in is off, in a folder of its own, and one Undo takes it out; nothing here is replaced', async () => {
         await h.reset();
         await h.saveRule({ id: 'old', name: 'Old', enabled: true, type: 'block', match: { url: '*/old*', method: 'GET' } });
-        await importJson(JSON.stringify([{ id: 'new', name: 'New', enabled: true, type: 'block', match: { url: '*/new*', method: 'GET' } }]), { keepExisting: false });
-        await waitFor(async () => {
-            const names = (await stored()).map((r) => r.name);
-            return names.length === 1 && names[0] === 'New';
-        }, { label: 'replaced rule set' });
+        popup = await openManager(h, 'import');
+        await bringIn(popup, JSON.stringify([{ id: 'new', name: 'New', enabled: true, type: 'block', match: { url: '*/new*', method: 'GET' } }]), { keep: false });
+        const { rules, groups } = await h.bg({ type: 'getRules' });
+        expect(rules.map((r) => [r.name, r.enabled]).sort()).toEqual([['New', false], ['Old', true]]);
+        expect(groups.find((g) => g.id === rules.find((r) => r.name === 'New').groupId).name).toBe('What you pasted');
+        await popup.click('#undoImport');
+        await waitFor(async () => (await stored()).map((r) => r.name).join() === 'Old', { label: 'the undo' });
     });
 
     test('a Requestly export converts on import, and every converted rule works on real traffic', async () => {
@@ -242,19 +232,12 @@ describe('deep: workflows', () => {
                 }]
             }
         ];
-        await openPopup();
-        await popup.click('#tabData');
-        await popup.click('#importToggleBtn');
-        await popup.$eval('#importJson', (el, v) => {
-            el.value = v;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-        }, JSON.stringify(requestlyExport));
-        await waitFor(() => popup.evaluate(() => {
-            const b = document.getElementById('importConvertBtn');
-            return !!b && !b.hidden && b.getClientRects().length > 0;
-        }), { label: 'the Convert action' });
-        await popup.click('#importConvertBtn');
-        await popup.waitForSelector('#importReport:not([hidden])');
+        popup = await openManager(h, 'import');
+        await readIn(popup, JSON.stringify(requestlyExport));
+        // Requestly applies every rule that fits a call: said, and kept that way.
+        expect(await popup.$eval('#changedOnTheWay', (e) => e.innerText)).toMatch(/applies every matching rule/);
+        expect(await popup.$$eval('#review .red', (els) => els.length)).toBe(0);
+        await bringIn(popup, JSON.stringify(requestlyExport));
 
         const rules = await stored();
         expect(rules.map((r) => [r.name, r.type, r.enabled])).toEqual([

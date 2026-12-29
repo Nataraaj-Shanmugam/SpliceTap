@@ -1,6 +1,6 @@
 /**
- * Journeys through the popup's Data tab: recording real responses, backup and
- * restore, and exports from other tools (tests/e2e/JOURNEYS.md, CAP, BAK and
+ * Journeys around data: recording real responses (the popup's Data tab), backup
+ * and restore, and exports from other tools (the manager) (tests/e2e/JOURNEYS.md, CAP, BAK and
  * IMP). The converters are the shipped ones, and what they produce is tried on
  * the page or the server, not only listed.
  */
@@ -9,13 +9,14 @@ const { launch, pageFetch, waitFor } = require('./harness');
 const ed = require('./editor-driver');
 const {
     openPopup, textOf, shown, untilToast, clickAndClose, editorOpen, editorClosed,
-    storedRules, storedGroups, pasteImport, convertImport, download, mock
+    storedRules, storedGroups, openManager, readIn, bringIn, download, mock
 } = require('./journeys-driver');
 
 describe('journeys: the Data tab', () => {
     let h;
     let popup;
     let page;
+    let manager;
 
     beforeAll(async () => { h = await launch(); });
     afterAll(async () => { if (h) await h.close(); });
@@ -24,9 +25,10 @@ describe('journeys: the Data tab', () => {
         for (const group of await storedGroups(h)) await h.bg({ type: 'deleteGroup', groupId: group.id, deleteRules: true });
     });
     afterEach(async () => {
-        for (const p of [popup, page]) if (p && !p.isClosed()) await p.close();
+        for (const p of [popup, page, manager]) if (p && !p.isClosed()) await p.close();
         popup = null;
         page = null;
+        manager = null;
     });
 
     const captures = async () => (await h.bg({ type: 'getCaptures' })).captures;
@@ -144,16 +146,17 @@ describe('journeys: the Data tab', () => {
         popup = await openPopup(h);
         await popup.click('#tabData');
         expect(await textOf(popup, '#exportCount')).toBe('3');
-        const file = await download(h, popup, '#exportRulesBtn');
-        expect(file.name).toMatch(/^splicetap-rules-\d{4}-\d{2}-\d{2}\.json$/);
+        manager = await openManager(h, 'export');
+        const file = await download(h, manager, '#exportGo');
+        expect(file.name).toBe('splicetap.splice.json');
 
         await popup.click('#resetAllBtn');
         await popup.click('#resetConfirmBtn');
         await waitFor(async () => (await storedRules(h)).length === 0, { label: 'everything deleted' });
         expect(await storedGroups(h)).toEqual([]);
 
-        await pasteImport(popup, file.text);
-        await popup.click('#importConfirmBtn');
+        await manager.evaluate(() => { window.location.hash = '#import'; });
+        await bringIn(manager, file.text);
         await waitFor(async () => (await storedRules(h)).length === 3, { label: 'the import' });
         const groups = await storedGroups(h);
         expect(groups.map((g) => [g.name, g.enabled])).toEqual([['Checkout', true], ['Retired', false]]);
@@ -168,19 +171,21 @@ describe('journeys: the Data tab', () => {
     test('BAK-04: exporting with no rules says there is nothing to export', async () => {
         popup = await openPopup(h);
         await popup.click('#tabData');
-        await popup.click('#exportRulesBtn');
-        await untilToast(popup, /^No rules to export$/);
+        expect(await popup.$eval('#exportRulesBtn', (b) => b.disabled)).toBe(false);
+        manager = await openManager(h, 'export');
+        expect(await textOf(manager, '#exportWhat option')).toBe('Everything (0 rules)');
+        await manager.click('#exportGo');
+        await waitFor(async () => /There is nothing to export yet/.test(await textOf(manager, 'body')), { label: 'the reason' });
     });
 
     test('BAK-10: importing nothing, or JSON without rules, says so and keeps the rules', async () => {
         await h.saveRule(mock('mine'));
-        popup = await openPopup(h);
-        await pasteImport(popup, '');
-        await popup.click('#importConfirmBtn');
-        await untilToast(popup, /^Paste some JSON first$/);
-        await popup.type('#importJson', '{"rules":[]}');
-        await popup.click('#importConfirmBtn');
-        await untilToast(popup, /^No rules found in that JSON$/);
+        manager = await openManager(h, 'import');
+        await manager.waitForSelector('#readPaste');
+        await manager.click('#readPaste');
+        expect(await manager.evaluate(() => document.activeElement.id)).toBe('paste');
+        await readIn(manager, '{"hello":[]}');
+        expect((await textOf(manager, '#importError')).length).toBeGreaterThan(10);
         expect((await storedRules(h)).map((r) => r.id)).toEqual(['mine']);
     });
 
@@ -233,13 +238,13 @@ describe('journeys: the Data tab', () => {
             id, name: `Block ${id}`, objectType: 'rule', ruleType: 'Cancel', status: 'Active', groupId,
             pairs: [{ id: `${id}_p`, source: { key: 'Url', operator: 'Contains', value: `/api/${id}` } }]
         });
-        popup = await openPopup(h);
-        const report = await convertImport(popup, JSON.stringify([
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, JSON.stringify([
             group('Group_on', 'Staging', 'Active'), group('Group_off', 'Retired', 'Inactive'),
             cancel('metrics', 'Group_on'), cancel('pixels', 'Group_off')
         ]));
-        expect(report).toMatch(/^Converted 2 of 2 Requestly rules/);
-        await popup.click('#tabRules');
+        expect(report).toMatch(/Requestly: 2 rules/);
+        popup = await openPopup(h);
         const chips = await popup.$$eval('.group-chip', (els) => els.map((e) => [e.querySelector('.group-chip-name').textContent, e.querySelector('input').checked]));
         expect(chips).toEqual([['Staging', true], ['Retired', false]]);
 
@@ -249,14 +254,14 @@ describe('journeys: the Data tab', () => {
     });
 
     test('IMP-04: a ModHeader profile: its header reaches the server, its switched-off header does not', async () => {
-        popup = await openPopup(h);
-        const report = await convertImport(popup, JSON.stringify([{
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, JSON.stringify([{
             version: 2, title: 'Staging', shortTitle: 'S',
             headers: [{ enabled: true, name: 'X-From-ModHeader', value: 'yes' }, { enabled: false, name: 'X-Switched-Off', value: '1' }],
             respHeaders: [],
             urlFilters: [{ enabled: true, urlRegex: '.*127\\.0\\.0\\.1.*/echo.*' }]
         }]));
-        expect(report).toMatch(/^Converted 2 of \d+ ModHeader (rules?|profiles?)/);
+        expect(report).toMatch(/ModHeader/);
         page = await h.openPage();
         const seen = await answered('/echo', (r) => r.body.headers['x-from-modheader'], 'the header to reach the server');
         expect(seen.body.headers['x-from-modheader']).toBe('yes');
@@ -264,16 +269,16 @@ describe('journeys: the Data tab', () => {
     });
 
     test('IMP-05: a Resource Override export: its redirect and its file answer the page, and the script it injects is reported', async () => {
-        popup = await openPopup(h);
-        const report = await convertImport(popup, JSON.stringify({ v: 1, data: [{
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, JSON.stringify({ v: 1, data: [{
             id: 'd1', matchUrl: '*', on: true, rules: [
                 { type: 'normalOverride', match: `${h.baseUrl}/api/old`, replace: `${h.baseUrl}/api/new`, on: true },
                 { type: 'fileOverride', match: `${h.baseUrl}/api/file`, file: '{"from":"the file"}', fileId: 'f1', on: true },
                 { type: 'fileInject', fileName: 'inject.js', file: 'alert(1)', fileId: 'f2', fileType: 'js', injectLocation: 'head', on: true }
             ]
         }] }));
-        expect(report).toMatch(/^Converted 2 of 3 Resource Override rules/);
-        expect(report).toMatch(/inject\.js ?Injecting a file into pages/);
+        expect(report).toMatch(/Resource Override/);
+        expect(report).toMatch(/inject\.js: Injecting a file into pages/);
         page = await h.openPage();
         const file = await answered('/api/file', (r) => r.marker === 'true', 'the file rule');
         expect(file.body).toEqual({ from: 'the file' });
@@ -284,8 +289,8 @@ describe('journeys: the Data tab', () => {
     const location = (path) => `<protocol>http</protocol><host>127.0.0.1</host><port>${port()}</port><path>${path}</path>`;
 
     test('IMP-06: a Charles rewrite set: the header it adds reaches the server', async () => {
-        popup = await openPopup(h);
-        const report = await convertImport(popup, charles(`<rewriteSet-array><rewriteSet>
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, charles(`<rewriteSet-array><rewriteSet>
             <active>true</active><name>Add auth</name>
             <hosts><locationPatterns><locationMatch><location>${location('/echo*')}</location><enabled>true</enabled></locationMatch></locationPatterns></hosts>
             <rules><rewriteRule><active>true</active><ruleType>1</ruleType>
@@ -295,31 +300,31 @@ describe('journeys: the Data tab', () => {
                 <matchWholeValue>false</matchWholeValue><caseSensitive>false</caseSensitive><replaceType>2</replaceType>
             </rewriteRule></rules>
         </rewriteSet></rewriteSet-array>`));
-        expect(report).toMatch(/^Converted 1 of 1 Charles rule/);
+        expect(report).toMatch(/Charles/);
         page = await h.openPage();
         const seen = await answered('/echo/charles', (r) => r.body.headers['x-from-charles'], 'the header to reach the server');
         expect(seen.body.headers['x-from-charles']).toBe('yes');
     });
 
     test('IMP-07: a Charles Map Remote: the request goes to the mapped address', async () => {
-        popup = await openPopup(h);
-        const report = await convertImport(popup, charles(`<map><toolEnabled>true</toolEnabled><mappings><mapMapping>
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, charles(`<map><toolEnabled>true</toolEnabled><mappings><mapMapping>
             <sourceLocation>${location('/api/map-from')}</sourceLocation>
             <destLocation>${location('/api/map-to')}</destLocation>
             <preserveHostHeader>false</preserveHostHeader><enabled>true</enabled>
         </mapMapping></mappings></map>`));
-        expect(report).toMatch(/^Converted 1 of 1 Charles rule/);
+        expect(report).toMatch(/Charles/);
         page = await h.openPage();
         await answered('/api/map-from?id=7', (r) => r.body.path === '/api/map-to', 'the mapped address');
         expect(h.requests.filter((r) => r.path === '/api/map-to').pop().query).toBe('?id=7');
     });
 
     test('IMP-08: a Charles Block List: the request fails and never reaches the server', async () => {
-        popup = await openPopup(h);
-        const report = await convertImport(popup, charles(`<blacklist><locations><locationPatterns>
+        manager = await openManager(h, 'import');
+        const report = await bringIn(manager, charles(`<blacklist><locations><locationPatterns>
             <locationMatch><location>${location('/api/listed*')}</location><enabled>true</enabled></locationMatch>
         </locationPatterns></locations><toolEnabled>true</toolEnabled><action>0</action></blacklist>`));
-        expect(report).toMatch(/^Converted 1 of 1 Charles rule/);
+        expect(report).toMatch(/Charles/);
         page = await h.openPage();
         await answered('/api/listed', (r) => !r.ok, 'the request to be blocked');
         h.requests.length = 0;
@@ -330,14 +335,29 @@ describe('journeys: the Data tab', () => {
 
     test('IMP-09: XML from something else, and XML cut short, are refused with the reason', async () => {
         await h.saveRule(mock('mine'));
-        popup = await openPopup(h);
-        await pasteImport(popup, '<note><to>Someone</to></note>');
-        await popup.click('#importConfirmBtn');
-        await untilToast(popup, /^That XML is not an export SpliceTap can convert/);
-        await popup.$eval('#importJson', (el) => { el.value = '<note><to>Someone</to>'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-        await popup.click('#importConfirmBtn');
-        await untilToast(popup, /^That XML could not be read/);
+        manager = await openManager(h, 'import');
+        for (const text of ['<note><to>Someone</to></note>', '<note><to>Someone</to>']) {
+            await readIn(manager, text);
+            expect(await textOf(manager, '#importError')).toMatch(/XML/);
+        }
         expect((await storedRules(h)).map((r) => r.id)).toEqual(['mine']);
+    });
+
+    test('IMP-10: a rule that cannot work is skipped by name and reason, and what is here already is not brought in twice', async () => {
+        const users = mock('users', { type: 'block', response: undefined, match: { url: '*/users*', method: 'GET' } });
+        await h.saveRule(users);
+        manager = await openManager(h, 'import');
+        const review = await bringIn(manager, JSON.stringify([
+            { ...users, id: 'z', name: 'Users again' }, { ...users, id: 'y', name: 'Fresh', match: { url: '*/fresh*', method: 'GET' } },
+            { id: 'bad', name: 'Bad header op', enabled: true, type: 'headers', match: { url: '*/echo*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-Bad' }], response: [] } }
+        ]), { keep: false });
+        expect(review).toMatch(/Already here/);
+        expect(review).toMatch(/Bad header op: .{5,}/);
+        const rules = await storedRules(h);
+        expect(rules.map((r) => r.name).sort()).toEqual(['Fresh', 'Rule users']);
+        expect(rules.find((r) => r.name === 'Fresh').enabled).toBe(false);
+        await manager.click('#undoImport');
+        await waitFor(async () => (await storedRules(h)).length === 1, { label: 'the undo' });
     });
 
     test('ran without errors', () => {

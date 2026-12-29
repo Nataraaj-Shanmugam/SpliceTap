@@ -1,6 +1,6 @@
 /**
  * Editor feature group (G4a), end to end, in both hosts of the one editor:
- * the in-page overlay (CLOSED shadow root, driven through CDP) and the options
+ * the side panel and the manager's
  * page (OPEN root). F1 appliesTo checkbox, F3 "Modify request body", F4 code
  * responses. The pure form-to-rule mapping is in tests/feat-editor.test.js.
  */
@@ -8,7 +8,7 @@
 const { launch, pageFetch, waitFor, sleep, auditA11y } = require('./harness');
 const ed = require('./editor-driver');
 
-const HOSTS = ['overlay', 'options'];
+const HOSTS = ['panel', 'options'];
 
 // These save rules only the merged schema accepts (requestBody, code mode,
 // appliesTo) and, for the runtime pair, need the interceptor and the
@@ -23,7 +23,7 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
     beforeAll(async () => { h = await launch(); });
     afterAll(async () => { if (h) await h.close(); });
     beforeEach(async () => { await h.reset(); });
-    const opened = []; // extra pages a test opened; a stale one would answer the next test's openOverlay
+    const opened = []; // extra pages a test opened; a stale one would answer the next test's openInPanel
     afterEach(async () => {
         for (const p of opened.splice(0)) if (!p.isClosed()) await p.close();
         if (page && !page.isClosed()) await page.close();
@@ -32,9 +32,9 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
 
     async function openEditor(rule) {
         if (rule) await h.saveRule(rule);
-        if (hostKind === 'overlay') {
+        if (hostKind === 'panel') {
             page = await h.openPage();
-            await h.openOverlay(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
+            await h.openInPanel(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
         } else {
             page = await h.browser.newPage();
             await page.setViewport({ width: 1100, height: 900 });
@@ -257,14 +257,11 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
             expect(await stored()).toEqual([]);
         });
 
-        (hostKind === 'options' ? test : test.skip)('the form sends the rule the user described (payload captured at the message boundary)', async () => {
-            // The options page's main world can see chrome.runtime, so the
-            // saveRule message can be captured here; the overlay's isolated
-            // world cannot be reached that way (its mapping is in the unit
-            // suite). The editor's own schema pre-check is skipped so the
+        test('the form sends the rule the user described (payload captured at the message boundary)', async () => {
+            // Captured where the form runs. The editor's own schema pre-check is skipped so the
             // message goes out whatever the schema in this tree accepts.
             await pickType();
-            await page.evaluate(() => {
+            await ed.where(page).evaluate(() => {
                 window.SpliceTapRuleSchema = undefined;
                 window.__sentRules = [];
                 const original = chrome.runtime.sendMessage.bind(chrome.runtime);
@@ -278,7 +275,7 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
             await ed.fill(page, 'tmMethod', 'POST');
             await ed.fill(page, 'tmReqBody', '{"qty": 3}');
             await ed.click(page, 'tmSave');
-            const sent = await waitFor(() => page.evaluate(() => window.__sentRules.length && window.__sentRules), { label: 'the saveRule message' });
+            const sent = await waitFor(() => ed.where(page).evaluate(() => window.__sentRules.length && window.__sentRules), { label: 'the saveRule message' });
             expect(sent[0]).toMatchObject({
                 name: 'Rewrite order', type: 'requestBody', enabled: true,
                 match: { url: '*/api/orders*', method: 'POST' },
@@ -414,7 +411,7 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
             } else {
                 page = await h.openPage();
                 await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
-                await h.openOverlay(page, { mode: 'new' });
+                await h.openInPanel(page, { mode: 'new' });
             }
             await waitFor(() => ed.isOpen(page), { label: 'the editor to open' });
             await ed.fill(page, 'tmMode', 'code');

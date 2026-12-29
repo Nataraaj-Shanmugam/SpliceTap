@@ -5,7 +5,7 @@
  * "Versions". Mounted for real under jsdom (open shadow root), as
  * tests/b2-editor.test.js does; the background's group and history messages
  * are stubbed here. What needs real Chrome (trusted clicks, focus, axe, the
- * closed overlay root) is in tests/e2e/b3-editor.e2e.test.js.
+ * shadow root) is in tests/e2e/b3-editor.e2e.test.js.
  */
 
 require('../src/templates');

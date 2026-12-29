@@ -68,6 +68,7 @@ describe('the manager', () => {
         await press(page, 'Go on');
         await sees(page, '#review', 'New');
         await shot(page, 'manager-review');
+        expect((await auditA11y(page)).map((v) => v.id)).toEqual([]);
         await press(page, 'Bring in what is ticked');
         await sees(page, '#broughtIn', 'brought in');
         const before = await rules();

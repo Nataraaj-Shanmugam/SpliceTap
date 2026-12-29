@@ -44,7 +44,9 @@ describe('the bug report as a file', () => {
         const masker = Mask.createMasker({ own: [] });
         const calls = [call('a', { text: JSON.stringify(body), headers: { Authorization: 'Bearer abc.def.ghi' }, url: 'https://api.shop.in/a?token=tok_9_abcdefghijkl' })].map((c) => Mask.maskCall(masker, c));
         const all = R.bug(report({ calls, errors: [{ message: masker.text(`failed for person1@mail.example`), source: '', stack: '' }] })) + R.bugText(report({ calls, suspect: 'a' }));
-        expect(planted.filter((v) => all.includes(v))).toEqual([]);
+        expect(planted.filter((v) => v.length > 5 && all.includes(v))).toEqual([]);
+        // Short ones by their field: three digits turn up by chance.
+        expect(Object.entries(body).filter(([k, v]) => all.includes(`&quot;${k}&quot;: &quot;${v}&quot;`) || all.includes(`"${k}": "${v}"`))).toEqual([]);
         expect(all).not.toContain('abc.def.ghi');
     });
 });

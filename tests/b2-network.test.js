@@ -17,8 +17,8 @@ const dnr = require('../service_worker/dnr');
 
 const BACKGROUND = path.resolve(__dirname, '..', 'service_worker', 'background.js');
 const EXTENSION_PAGE = { id: 'test-extension-id', url: 'chrome-extension://test-extension-id/popup/popup.html' };
-// SWS-2: the in-page editor — the extension's embed page, framed in tab `id`.
-const EMBED = (id) => ({ id: 'test-extension-id', tab: { id }, frameId: 7, url: 'chrome-extension://test-extension-id/options/embed.html' });
+// The side panel's page, opened as tab `id`.
+const PANEL = (id) => ({ id: 'test-extension-id', tab: { id }, frameId: 0, url: 'chrome-extension://test-extension-id/panel/panel.html' });
 const quietConsole = Object.assign({}, console, { log() {}, error() {}, warn() {} });
 
 let restoreChrome = null;
@@ -414,7 +414,7 @@ describe('B2-F10: explainMatch — who may ask', () => {
         const { send } = await setup({ initial: { spliceTapRules: [mock()] } });
         const refused = { success: false, error: 'This request is not available to web pages' };
         expect((await send({ type: 'explainMatch', ruleId: 'm' })).success).toBe(true);
-        expect((await send({ type: 'explainMatch', ruleId: 'm' }, EMBED(1))).success).toBe(true);
+        expect((await send({ type: 'explainMatch', ruleId: 'm' }, PANEL(1))).success).toBe(true);
         expect(await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 0, url: 'https://a.test/' })).toEqual(refused);
         expect(await send({ type: 'explainMatch', ruleId: 'm' }, { tab: { id: 1 }, frameId: 3, url: 'https://a.test/frame' })).toEqual(refused);
     });
@@ -670,14 +670,13 @@ describe('B2-F10: explainMatch — shadowedBy', () => {
 // ---- PER-63: editor drafts --------------------------------------------------------------
 
 describe('PER-63: editor drafts', () => {
-    // SWS-2: the in-page editor is the framed embed page, an extension page
-    // that names its tab; a page's content script gets no draft at all.
-    const tab = (id) => EMBED(id);
+    // An extension page names whose draft it is; a page's content script gets none at all.
+    const tab = (id) => PANEL(id);
     const page = (id, frameId = 0) => ({ tab: { id }, frameId, url: 'https://a.test/page' });
     const draft = (name = 'Unsaved', extra = {}) => ({ rule: { name, type: 'mock', match: { url: '*/api/*', method: '*' } }, ...extra });
     const sendIn = (send, message, id) => send({ ...message, tabId: id }, tab(id));
 
-    test('the in-page editor saves, reads and clears its tab\'s draft, in session storage', async () => {
+    test('an extension page saves, reads and clears a tab\'s draft, in session storage', async () => {
         const { mock, send } = await setup();
         expect((await sendIn(send, { type: 'saveEditorDraft', draft: draft() }, 5)).success).toBe(true);
         expect(mock.rawSession.spliceTapDrafts['5'].draft).toEqual(draft());

@@ -4,7 +4,7 @@
  * F4 code responses. The form is mounted for real under jsdom (open shadow
  * root) and driven through its fields; `editor.collect()` is the rule the form
  * describes before the schema judges it. What needs a real Chrome (axe, the
- * closed overlay root, focus) is in tests/e2e/feat-editor.e2e.test.js.
+ * shadow root, focus) is in tests/e2e/feat-editor.e2e.test.js.
  */
 
 require('../src/templates'); // statusText comes from it, as in the extension

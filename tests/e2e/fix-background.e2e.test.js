@@ -220,8 +220,7 @@ describe('fix group B1 (background)', () => {
 
         const state = await fromContentScript(page, { type: 'getRules' });
         expect(state.success).toBe(true);
-        // SWS-5: the in-page editor is an extension page now (options/embed.html),
-        // so even the top frame's content script gets only what the
+        // SWS-5: nothing of the editor is in a page (feature 21), so even the top frame's content script gets only what the
         // interceptor needs: enabled rules, never a disabled one.
         expect(state.rules.map((r) => r.id)).toEqual(['kept']);
 

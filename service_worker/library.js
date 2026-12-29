@@ -252,13 +252,16 @@ export const LIBRARY_MESSAGES = {
         const waits = this._makeWait(chosen.rules.concat(Object.values(replaced)), changedValues);
         await this.work.save(['waiting']);
         const remove = new Set(chosen.remove || []);
-        const incoming = chosen.rules.map((r) => Object.assign({}, r, { enabled: false }));
-        const folder = isObject(chosen.folder) && incoming.length > 0 ? { id: String(chosen.folder.id), name: String(chosen.folder.name || 'Imported').slice(0, 80), enabled: true } : null;
+        const keep = chosen.keep === true; // its own folders, and on what was on (src/transfer.js, choose())
+        const incoming = chosen.rules.map((r) => Object.assign({}, r, { enabled: keep && r.enabled === true }));
+        const folder = !keep && isObject(chosen.folder) && incoming.length > 0 ? { id: String(chosen.folder.id), name: String(chosen.folder.name || 'Imported').slice(0, 80), enabled: true } : null;
         const groups = this.groups.slice();
         if (folder && !groups.some((g) => g.id === folder.id)) groups.push(chosen.pack ? Object.assign(folder, { packId: chosen.pack.id }) : folder);
+        if (keep) for (const g of chosen.folders || []) if (isObject(g) && !groups.some((x) => x.id === g.id)) groups.push({ id: String(g.id), name: String(g.name).slice(0, 80), enabled: g.enabled !== false });
         const result = await this._changeRules((stored) => {
             const kept = stored.filter((r) => !remove.has(r.id)).map((r) => (replaced[r.id] ? Object.assign({}, replaced[r.id], { id: r.id, enabled: r.enabled, dnrRuleId: r.dnrRuleId }) : r));
-            return incoming.concat(kept);
+            // What comes in switched on must not get ahead of what is on here.
+            return keep ? kept.concat(incoming) : incoming.concat(kept);
         }, groups);
         if (!result.success) return result;
 

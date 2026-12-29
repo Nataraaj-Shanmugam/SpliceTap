@@ -1,7 +1,6 @@
 /**
- * Journeys through the rule editor over a page (tests/e2e/JOURNEYS.md, EDT and
- * TPL): dismissing it, its first-time tip, keeping the keyboard and the scroll
- * to itself, and templates saved and then seen at work by the test server.
+ * Journeys through the rule editor beside a page (tests/e2e/JOURNEYS.md, EDT and
+ * TPL): dismissing it, its first-time tip, keeping the keyboard to itself, and templates saved and then seen at work by the test server.
  */
 
 const { launch, pageFetch, waitFor } = require('./harness');
@@ -13,7 +12,7 @@ const WITH_DATA = '/rt/api/text?type=application/json&body=' + encodeURIComponen
 
 const OUTSIDE = { x: 4, y: 4 };
 
-describe('journeys: the rule editor over a page', () => {
+describe('journeys: the rule editor beside a page', () => {
     let h;
     let page;
 
@@ -27,7 +26,7 @@ describe('journeys: the rule editor over a page', () => {
     afterEach(async () => { if (page && !page.isClosed()) await page.close(); });
 
     const openEditor = async () => {
-        await h.openOverlay(page);
+        await h.openInPanel(page);
         await editorOpen(page);
         await waitFor(() => ed.activeElementId(page), { label: 'the editor to take the focus' });
     };
@@ -78,34 +77,19 @@ describe('journeys: the rule editor over a page', () => {
         expect(await tipShown()).toBe(false);
     });
 
-    test('EDT-28: Tab goes round inside the editor, and the page behind does not scroll until it closes', async () => {
-        await page.evaluate(() => {
-            document.body.insertAdjacentHTML('beforeend', '<button id="behind">Behind</button><div style="height:5000px"></div>');
-        });
-        const scrolled = () => page.evaluate(() => window.scrollY);
-        await page.mouse.move(4, 300);
-        await page.mouse.wheel({ deltaY: 200 });
-        await waitFor(async () => (await scrolled()) === 200, { label: 'the wheel to scroll the page' });
-
+    test('EDT-28: Tab goes round inside the editor, and the page beside it scrolls as always', async () => {
+        await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="height:5000px"></div>'));
         await openEditor();
         const seen = [];
-        for (let i = 0; i < 70; i++) {
-            await page.keyboard.press('Tab');
+        for (let i = 0; i < 90; i++) {
+            await ed.where(page).keyboard.press('Tab');
             seen.push(await ed.activeElementId(page));
-            expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).not.toBe('behind');
         }
         expect(seen.filter((id) => id === 'tmName').length).toBeGreaterThan(1); // it came round
-
-        await page.mouse.move(5, 300);
-        // Not awaited: Chrome may never report back on a turn that scrolls nothing.
-        page.mouse.wheel({ deltaY: 200 }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 700));
-        expect(await scrolled()).toBe(200);
-
-        await page.keyboard.press('Escape');
-        await editorClosed(page);
+        await page.bringToFront();
         await page.keyboard.press('End');
-        await waitFor(async () => (await scrolled()) > 1000, { label: 'the page to scroll again' });
+        await waitFor(() => page.evaluate(() => window.scrollY > 1000), { label: 'the page to scroll' });
+        expect(await ed.isOpen(page)).toBe(true);
     });
 
     // ---- templates -----------------------------------------------------------

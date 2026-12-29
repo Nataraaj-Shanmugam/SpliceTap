@@ -712,7 +712,7 @@ export class SpliceTapStorage {
                         // and a caller rebuilding a rule from form inputs has
                         // no reason to know about `created` — spreading the
                         // incoming rule alone silently dropped it. Callers had
-                        // each been compensating separately (see overlay.js's
+                        // each been compensating separately (see the old overlay editor's
                         // `editingRule.created ||` fallback); the invariant
                         // belongs here, once, where the previous value is known.
                         created: rules[existingIndex].created || rule.created,

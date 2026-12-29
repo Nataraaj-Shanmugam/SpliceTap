@@ -93,8 +93,8 @@ export const panelMethods = {
      * it while the click still counts. A browser without a side panel, or one
      * that refuses, gets the same page in a tab.
      */
-    _openPanel(tab, ask) {
-        const opened = chrome.sidePanel && chrome.sidePanel.open && tab && Number.isInteger(tab.windowId)
+    _openPanel(tab, ask, already) {
+        const opened = already !== undefined ? Promise.resolve(already) : chrome.sidePanel && chrome.sidePanel.open && tab && Number.isInteger(tab.windowId)
             ? Promise.resolve(chrome.sidePanel.open({ windowId: tab.windowId })).then(() => true, () => false)
             : Promise.resolve(false);
         return (async () => {
@@ -140,10 +140,12 @@ export const PANEL_MESSAGES = {
         await chrome.tabs.create({ url: chrome.runtime.getURL(`options/report.html?tab=${tab.id}`), index: tab.index + 1, windowId: tab.windowId });
         return {};
     },
-    /** From DevTools and other pages of ours: { tabId, ask }. */
+    /** From the popup, DevTools and other pages of ours: { tabId, ask, opened: whether the panel is open already }. */
     async askPanel(request) {
         let tab = null;
-        try { tab = await chrome.tabs.get(request.tabId); } catch (e) { return { error: 'That tab is closed' }; }
-        return { panel: await this._openPanel(tab, request.ask) };
+        if (request.tabId !== undefined) {
+            try { tab = await chrome.tabs.get(request.tabId); } catch (e) { return { error: 'That tab is closed' }; }
+        }
+        return { panel: await this._openPanel(tab, request.ask, typeof request.opened === 'boolean' ? request.opened : undefined) };
     }
 };

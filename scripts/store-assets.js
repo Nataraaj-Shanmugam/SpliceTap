@@ -202,7 +202,7 @@ async function main() {
         await page.goto(base + '/', { waitUntil: 'load' });
         await waitFor(async () => (await pageFetch(page, '/api/user')).marker === 'true', { label: 'rules active on the demo page' });
         const orders = demoRules(groupId)[0];
-        await h.openOverlay(page, { mode: 'edit', rule: orders });
+        await h.openInPanel(page, { mode: 'edit', rule: orders });
         await sleep(900);
         await page.screenshot({ path: out('screenshot-2-editor.png'), type: 'png' });
         written.push('screenshot-2-editor.png');

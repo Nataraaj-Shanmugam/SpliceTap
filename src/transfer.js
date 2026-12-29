@@ -40,7 +40,7 @@
     }
 
     const isOwn = (json) => (isObject(json) && (json.format === 'splicetap' || (Array.isArray(json.rules) && json.rules.every((r) => isObject(r) && (r.match || r.type) && !r.pairs && !r.ruleType) && (json.version === 2 || json.exportedAt !== undefined || json.rules.length > 0))))
-        || (Array.isArray(json) && json.length > 0 && json.every((r) => isObject(r) && isObject(r.match) && r.type !== undefined));
+        || (Array.isArray(json) && json.length > 0 && json.every((r) => isObject(r) && isObject(r.match) && (r.type !== undefined || isObject(r.response))));
 
     /**
      * options: { parseYaml(text), parseXml(text), name }
@@ -185,6 +185,7 @@
                 continue;
             }
             const next = Object.assign({}, rule);
+            if (next.type === undefined && isObject(next.response)) next.type = 'mock'; // the first version's files
             // Files from other tools have no lasting ids: the content names them,
             // so the same file again is known.
             if (typeof next.id !== 'string' || !next.id || (found.id !== 'splicetap' && !/^(?:har|curl|postman|openapi)_/.test(next.id))) next.id = `${found.id}_${contentOf(next)}`;
@@ -375,7 +376,9 @@
     /**
      * What to store, from the ticks: { rules, scenarios, replace: { id: rule },
      * remove: [ids], removeScenarios, pack }. New rules are off, in one folder.
-     * options: { folder: { id, name }, mint(prefix) }
+     * options: { folder: { id, name }, mint(prefix), keep: groups here }
+     * With `keep` (the person asked: moving to another computer) the file's own
+     * folders come along and what was on is on, but nothing marked red is.
      */
     function choose(world, compared, options) {
         const { folder, mint } = options;
@@ -383,8 +386,33 @@
         const out = { rules: [], scenarios: [], replaceScenarios: [], replace: {}, remove: [], removeScenarios: [], folder, pack: null };
         const ids = new Map(); // the file's id -> the id here
         const packId = world.pack ? world.pack.id : undefined;
-        const mark = (rule) => {
+        const folders = new Map(); // the file's folder id -> the id here
+        if (options.keep && !packId) {
+            out.keep = true;
+            out.folders = [];
+            for (const g of world.groups || []) {
+                if (typeof g.name !== 'string' || !g.name.trim()) continue;
+                const all = () => options.keep.concat(out.folders);
+                const named = (text) => all().find((x) => x.name.trim().toLowerCase() === text.toLowerCase());
+                const on = g.enabled !== false;
+                let name = g.name.trim().slice(0, 60);
+                // One of the same name is joined only when both are on or both
+                // off: rules must not come on because of a name.
+                const here = named(name);
+                if (here && (here.enabled !== false) === on) { folders.set(g.id, here.id); continue; }
+                for (let n = 1; named(name); n++) name = `${g.name.trim().slice(0, 36)} (from the file, ${on ? 'on' : 'off'}${n > 1 ? `, ${n}` : ''})`;
+                folders.set(g.id, mint('group'));
+                out.folders.push({ id: folders.get(g.id), name, enabled: on });
+            }
+        }
+        const mark = (rule, red) => {
             const next = Object.assign({}, rule, { enabled: false });
+            if (out.keep) {
+                next.enabled = rule.enabled !== false && !red;
+                if (folders.has(rule.groupId)) next.groupId = folders.get(rule.groupId);
+                else delete next.groupId;
+                return next;
+            }
             if (packId) next.packId = packId;
             else delete next.packId;
             next.groupId = folder.id;
@@ -413,7 +441,7 @@
                 continue;
             }
             const taken = row.state === 'copy' || (mine && row.state !== 'gone');
-            const next = mark(item);
+            const next = mark(item, row.red.length > 0);
             if (taken) next.id = mint('rule');
             ids.set(item.id, next.id);
             out.rules.push(next);

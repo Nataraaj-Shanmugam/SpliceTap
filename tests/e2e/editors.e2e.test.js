@@ -1,9 +1,8 @@
 /**
  * The rule editor, end to end, in both places it appears:
  *
- *   - overlay:  in-page, opened over the user's tab from the popup;
- *   - options:  the extension's options page, the fallback where the overlay
- *               cannot run (chrome:// pages, the Web Store, PDFs).
+ *   - panel:    the side panel, opened from the popup;
+ *   - options:  the manager's page, beside the rule list.
  *
  * These used to be two separate editors that had drifted (CQ-1). The same
  * assertions run against both hosts, so they can only both pass if both hosts
@@ -25,7 +24,7 @@ const existing = (overrides = {}) => ({
     ...overrides
 });
 
-const HOSTS = ['overlay', 'options'];
+const HOSTS = ['panel', 'options'];
 
 describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
     let h;
@@ -39,9 +38,9 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
     /** Open the editor for a new rule, or to edit `rule` (seeded first). */
     async function openEditor(rule) {
         if (rule) await h.saveRule(rule);
-        if (hostKind === 'overlay') {
+        if (hostKind === 'panel') {
             page = await h.openPage();
-            await h.openOverlay(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
+            await h.openInPanel(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
         } else {
             page = await h.browser.newPage();
             await page.setViewport({ width: 1100, height: 900 });
@@ -257,10 +256,10 @@ describe.each(HOSTS)('rule editor — %s host', (hostKind) => {
     test('Escape with unsaved changes asks first; a second Escape discards (A11Y-7)', async () => {
         await openEditor();
         await ed.fill(page, 'tmName', 'Half-written');
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         expect(await ed.isOpen(page)).toBe(true);
         expect(await ed.errorText(page)).toMatch(/unsaved changes/i);
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
         expect(await stored()).toEqual([]);
     });

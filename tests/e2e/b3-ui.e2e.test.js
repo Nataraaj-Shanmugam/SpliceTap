@@ -1,14 +1,11 @@
 /**
  * Batch 3, group G6 "popup + panel": rule groups (the group bar, the group on
- * each row, Move to group, export/import v2), a rule's version history
- * (PER-65), and the other importers (ModHeader, Resource Override, Charles).
+ * each row, Move to group) and a rule's version history (PER-65). What goes
+ * out and comes in is in the manager: journeys-data and plan-manager.
  *
- * The background group (groups, history) and the importer group are not in
- * this tree, so until the branches merge:
- *   - the background's group and history messages are answered by a stub the
- *     popup page installs over chrome.runtime.sendMessage before it loads
- *     (everything else reaches the real background);
- *   - window.SpliceTapImporters.* are stubs the tests install.
+ * The background's group and history messages are answered by a stub the popup
+ * page installs over chrome.runtime.sendMessage before it loads (everything
+ * else reaches the real background).
  * Tests that can only pass with the real thing are marked afterMerge.
  */
 
@@ -119,7 +116,7 @@ const stubBackend = (cfg) => {
     };
 };
 
-describe('batch 3: popup groups, history and importers', () => {
+describe('batch 3: popup groups and history', () => {
     let h;
     let popup;
 
@@ -461,133 +458,6 @@ describe('batch 3: popup groups, history and importers', () => {
         });
     });
 
-    // ==================================================== EXPORT / IMPORT ===
-    describe('B3-GROUPS: export and import version 2', () => {
-        const exported = async () => {
-            await popup.click('#tabData');
-            await popup.click('#exportRulesBtn');
-            await waitFor(async () => (await popup.evaluate(() => window.__blobs.length)) === 1, { label: 'a download' });
-            return JSON.parse(await popup.evaluate(() => window.__blobs[0].text()));
-        };
-        const paste = async (json, { replace = false } = {}) => {
-            await popup.click('#tabData');
-            await popup.click('#importToggleBtn');
-            if (replace) await popup.click('#importMerge');
-            await popup.$eval('#importJson', (el, v) => {
-                el.value = v;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-            }, typeof json === 'string' ? json : JSON.stringify(json));
-        };
-
-        test('with groups, Export writes { version: 2, rules, groups }; the Data pane says how many groups', async () => {
-            await openPopup(RULES, WITH_GROUPS);
-            const file = await exported();
-            expect(file.version).toBe(2);
-            expect(file.groups).toEqual(G);
-            expect(file.rules.map((r) => [r.id, r.groupId])).toEqual([['a', 'g1'], ['b', 'g1'], ['c', 'g2'], ['d', undefined]]);
-            expect(await popup.$eval('#exportCount', (c) => c.parentElement.textContent)).toMatch(/4 rules and 2 groups/);
-        });
-
-        test('with no groups the export keeps today\'s format', async () => {
-            await openPopup(RULES);
-            const file = await exported();
-            expect('version' in file).toBe(false);
-            expect('groups' in file).toBe(false);
-            expect(file.rules).toHaveLength(4);
-        });
-
-        const V2 = {
-            version: 2,
-            rules: [
-                { id: 'x1', name: 'Imported one', enabled: true, type: 'block', match: { url: '*/imp1*', method: 'GET' }, groupId: 'gi' },
-                { id: 'x2', name: 'Imported two', enabled: true, type: 'block', match: { url: '*/imp2*', method: 'GET' }, groupId: 'g2-elsewhere' },
-                { id: 'x3', name: 'Imported three', enabled: true, type: 'block', match: { url: '*/imp3*', method: 'GET' }, groupId: 'missing' }
-            ],
-            groups: [{ id: 'gi', name: 'Imported group', enabled: false }, { id: 'g2-elsewhere', name: 'payments', enabled: false }]
-        };
-
-        test('merge: appends the groups that are new, joins a same-named one, sends the union with setRules', async () => {
-            await openPopup(RULES, WITH_GROUPS);
-            await paste(V2);
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await calls('setRules')).length === 1, { label: 'setRules' });
-            const message = (await calls('setRules'))[0];
-            expect(message.groups.map((g) => g.name)).toEqual(['Auth', 'Payments', 'Imported group']);
-            expect(message.groups[2]).toEqual({ id: 'gi', name: 'Imported group', enabled: false });
-            // the existing group wins over a same-named incoming one, and keeps its state
-            expect(message.groups[1]).toEqual(G[1]);
-            const byName = Object.fromEntries(message.rules.filter((r) => /^Imported/.test(r.name)).map((r) => [r.name, r.groupId]));
-            expect(byName).toEqual({ 'Imported one': 'gi', 'Imported two': 'g2', 'Imported three': undefined });
-            expect(message.rules.slice(0, 4).map((r) => r.id)).toEqual(['a', 'b', 'c', 'd']); // appended after
-            await waitFor(async () => (await chips()).length === 3, { label: 'the new chip' });
-            expect(await toastTexts()).toEqual(expect.arrayContaining([expect.stringMatching(/Imported 3 rules, added 1 group/)]));
-        });
-
-        test('replace: setRules carries the groups as the whole set (and an import without groups clears them)', async () => {
-            await openPopup(RULES, WITH_GROUPS);
-            await paste(V2, { replace: true });
-            await popup.click('#importConfirmBtn'); // arms
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await calls('setRules')).length === 1, { label: 'setRules' });
-            const message = (await calls('setRules'))[0];
-            expect(message.groups.map((g) => g.id)).toEqual(['gi', 'g2-elsewhere']);
-            expect(message.rules.map((r) => r.id)).toEqual(['x1', 'x2', 'x3']);
-            await waitFor(async () => (await chips()).length === 2, { label: 'replaced chips' });
-
-            // the "Keep existing rules" box is still unticked from above
-            await paste({ rules: [{ id: 'p', name: 'Plain', enabled: true, type: 'block', match: { url: '*/plain*', method: 'GET' } }] });
-            await popup.click('#importConfirmBtn');
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await calls('setRules')).length === 2, { label: 'second setRules' });
-            expect((await calls('setRules'))[1].groups).toEqual([]);
-        });
-
-        test('a file without groups, merged, does not send a groups key', async () => {
-            await openPopup(RULES, WITH_GROUPS);
-            await paste([{ name: 'Plain', enabled: true, type: 'block', match: { url: '*/plain*', method: 'GET' } }]);
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await calls('setRules')).length === 1, { label: 'setRules' });
-            expect('groups' in (await calls('setRules'))[0]).toBe(false);
-        });
-
-        test('a bad group in the file is reported, not imported', async () => {
-            await openPopup([]);
-            await paste({ version: 2, rules: [V2.rules[0]], groups: [{ id: 'gi', name: '' }, { id: 'ok', name: 'Fine', enabled: true }] });
-            await popup.click('#importConfirmBtn');
-            await popup.waitForSelector('#importReport:not([hidden])');
-            expect(await popup.$eval('#importReport', (r) => r.innerText)).toMatch(/Group name is required/);
-            expect((await chips()).map((c) => c.name)).toEqual(['Fine']);
-        });
-
-        // ---- Requestly groups through the converter -----------------------
-        test('Convert Requestly: the groups the converter returns are imported with the rules', async () => {
-            await openPopup([]);
-            await popup.evaluate(() => {
-                window.SpliceTapImporters = {
-                    requestly: {
-                        detect: (j) => Array.isArray(j) && j.some((i) => i && Array.isArray(i.pairs)),
-                        convert: () => ({
-                            rules: [{ id: 'c1', name: 'Block ads', enabled: true, type: 'block', appliesTo: 'all', match: { url: '*/ads*', method: 'GET' }, groupId: 'rg' }],
-                            groups: [{ id: 'rg', name: 'Ads', enabled: false }],
-                            skipped: [],
-                            warnings: []
-                        })
-                    }
-                };
-            });
-            await paste([{ id: 'r', name: 'Block ads', ruleType: 'Cancel', status: 'Active', objectType: 'rule', pairs: [{ source: { key: 'Url', operator: 'Contains', value: '/ads' } }] }]);
-            await popup.waitForSelector('#importConvertBtn:not([hidden])');
-            await popup.click('#importConvertBtn');
-            await waitFor(async () => (await calls('setRules')).length === 1, { label: 'setRules' });
-            const message = (await calls('setRules'))[0];
-            expect(message.groups).toEqual([{ id: 'rg', name: 'Ads', enabled: false }]);
-            expect(message.rules[0].groupId).toBe('rg');
-            await waitFor(async () => (await chips()).length === 1, { label: 'chip' });
-            expect((await chips())[0]).toMatchObject({ name: 'Ads', on: false, count: '1' });
-            expect(await popup.$eval('#importReport .import-report-title', (t) => t.textContent)).toMatch(/added 1 group/);
-        });
-    });
-
     // ================================================================ PER-65 ===
     describe('PER-65: a rule\'s version history', () => {
         const NOW = Date.now();
@@ -680,158 +550,6 @@ describe('batch 3: popup groups, history and importers', () => {
         });
     });
 
-    // ============================================================ IMPORTERS ===
-    describe('B3-IMPORTERS: ModHeader, Resource Override, Charles', () => {
-        const converted = (name) => ({
-            rules: [
-                { id: `${name}1`, name: `${name} one`, enabled: true, type: 'headers', match: { url: '*/h1*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A', value: '1' }], response: [] } },
-                { id: `${name}2`, name: `${name} two`, enabled: false, type: 'block', appliesTo: 'all', match: { url: '*/h2*', method: '*' } }
-            ],
-            skipped: [{ name: `${name} skipped`, reason: 'File injection is not supported' }],
-            warnings: []
-        });
-        // Each stub recognises its own format, as the real ones do.
-        const stubImporters = () => {
-            const make = (name, detect) => ({
-                detect,
-                convert: (input) => {
-                    window.__convertedWith = (window.__convertedWith || []).concat([[name, typeof input === 'string' ? 'string' : (input && input.nodeType === 9 ? 'document' : 'json')]]);
-                    return window.__conv(name);
-                }
-            });
-            window.SpliceTapImporters = {
-                requestly: make('Requestly', (j) => Array.isArray(j) && j.some((i) => i && Array.isArray(i.pairs))),
-                modheader: make('ModHeader', (j) => Array.isArray(j) && j.some((p) => p && Array.isArray(p.headers))),
-                resourceOverride: make('Resource Override', (j) => !!j && !Array.isArray(j) && Array.isArray(j.rules) && j.rules.some((r) => r && r.type === 'fileOverride')),
-                charles: make('Charles', (x) => typeof x === 'string' && /<charles-config|<rewriteSet-array/.test(x))
-            };
-        };
-        const install = async () => {
-            await popup.evaluate((src) => { window.__conv = eval(`(${src})`); }, `(name) => (${converted.toString()})(name)`);
-            await popup.evaluate(stubImporters);
-        };
-        const paste = async (text) => {
-            await popup.click('#tabData');
-            await popup.click('#importToggleBtn');
-            await popup.$eval('#importJson', (el, v) => {
-                el.value = v;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-            }, text);
-        };
-        const offer = () => popup.evaluate(() => {
-            const b = document.getElementById('importConvertBtn');
-            return { convert: b && !b.hidden ? b.textContent.trim() : null, importHidden: document.getElementById('importConfirmBtn').hidden, note: document.getElementById('importOffer').textContent };
-        });
-
-        const MOD = JSON.stringify([{ title: 'Profile 1', headers: [{ enabled: true, name: 'X-A', value: '1' }] }]);
-        const RO = JSON.stringify({ rules: [{ type: 'fileOverride', matchUrl: '*/a.js', file: 'x' }] });
-        const CHARLES = '<?xml version="1.0" encoding="UTF-8"?>\n<charles-config><rewriteSet-array></rewriteSet-array></charles-config>';
-
-        test.each([
-            ['ModHeader', MOD, 'Convert 3 ModHeader rules'],
-            ['Resource Override', RO, 'Convert 3 Resource Override rules'],
-            ['Charles', CHARLES, 'Convert 3 Charles rules']
-        ])('%s: pasting its export offers "%s" in place of Import', async (label, text, expected) => {
-            await openPopup([rule('mine')]);
-            await install();
-            await paste(text);
-            await waitFor(async () => (await offer()).convert, { label: 'the Convert action' });
-            const state = await offer();
-            expect(state.convert).toBe(expected);
-            expect(state.importHidden).toBe(true);
-            expect(state.note).toMatch(new RegExp(`looks like a ${label} export with 3 rules`));
-            expect(await liveText()).toMatch(new RegExp(`This looks like a ${label} export`));
-        });
-
-        test('Convert imports the converted rules and reports what it skipped, naming the tool', async () => {
-            await openPopup([rule('mine')]);
-            await install();
-            await paste(MOD);
-            await popup.waitForSelector('#importConvertBtn:not([hidden])');
-            await popup.click('#importConvertBtn');
-            await popup.waitForSelector('#importReport:not([hidden])');
-            expect(await popup.$eval('#importReport .import-report-title', (t) => t.textContent)).toBe('Converted 2 of 3 ModHeader rules, imported 2, skipped 1 (1 not converted)');
-            expect(await popup.$eval('#importReport', (r) => r.innerText)).toMatch(/File injection is not supported/);
-            expect((await storedRules()).map((r) => r.name)).toEqual(['Rule mine', 'ModHeader one', 'ModHeader two']);
-        });
-
-        test('Charles XML is handed to the importer as text (and as a document)', async () => {
-            await openPopup([]);
-            await install();
-            await popup.evaluate(() => {
-                // A detect() that wants the parsed document, as an importer built on DOMParser might.
-                window.SpliceTapImporters.charles.detect = (x) => !!x && x.nodeType === 9 && !!x.querySelector('charles-config');
-            });
-            await paste(CHARLES);
-            await popup.waitForSelector('#importConvertBtn:not([hidden])');
-            await popup.click('#importConvertBtn');
-            await waitFor(async () => (await storedRules()).length === 2, { label: 'converted rules' });
-            // convert() runs once to count the offer and once on the click; every call got the document
-            const seen = await popup.evaluate(() => window.__convertedWith);
-            expect(seen.length).toBeGreaterThanOrEqual(1);
-            expect(seen.every((s) => s[0] === 'Charles' && s[1] === 'document')).toBe(true);
-        });
-
-        test('XML nothing recognises is explained as XML; broken XML as unreadable; other text still "not valid JSON"', async () => {
-            await openPopup([]);
-            await install();
-            await paste('<html><body>hi</body></html>');
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await toastTexts()).some((t) => /not an export SpliceTap can convert/.test(t)), { label: 'XML message' });
-
-            await popup.$eval('#importJson', (el) => { el.value = '<a><b></a>'; });
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await toastTexts()).some((t) => /could not be read/.test(t)), { label: 'unreadable XML' });
-
-            await popup.$eval('#importJson', (el) => { el.value = 'just some words'; });
-            await popup.click('#importConfirmBtn');
-            await waitFor(async () => (await toastTexts()).some((t) => /not valid JSON/.test(t)), { label: 'JSON message' });
-            expect(await storedRules()).toEqual([]);
-        });
-
-        test('SpliceTap\'s own export is never offered for conversion, even if an importer\'s detect is loose', async () => {
-            await openPopup([]);
-            await install();
-            await popup.evaluate(() => { window.SpliceTapImporters.modheader.detect = () => true; });
-            await paste(JSON.stringify({ version: 2, rules: [{ name: 'Plain', enabled: true, type: 'block', match: { url: '*/plain*', method: 'GET' } }], groups: [] }));
-            await sleep(400);
-            expect((await offer()).convert).toBeNull();
-        });
-
-        test('replace mode still asks twice, naming the tool\'s Convert button', async () => {
-            await openPopup([rule('mine')]);
-            await install();
-            await paste(MOD);
-            await popup.click('#importMerge');
-            await popup.waitForSelector('#importConvertBtn:not([hidden])');
-            await popup.click('#importConvertBtn');
-            expect(await storedRules()).toHaveLength(1);
-            expect(await popup.$eval('#importConvertBtn', (b) => b.textContent)).toBe('Replace all 1 rule — confirm');
-            await popup.click('#importConvertBtn');
-            await waitFor(async () => (await storedRules()).length === 2, { label: 'replacement' });
-        });
-
-        // The real converters, once the importer group has merged.
-        afterMerge('with the real converters: a ModHeader profile export is offered and converted', async () => {
-            await openPopup([]);
-            await paste(JSON.stringify([{
-                title: 'Profile 1',
-                headers: [{ enabled: true, name: 'X-Debug', value: '1' }],
-                respHeaders: [],
-                urlFilters: [{ enabled: true, urlRegex: '.*example.*' }]
-            }]));
-            await popup.waitForSelector('#importConvertBtn:not([hidden])', { timeout: 3000 });
-            expect(await popup.$eval('#importConvertBtn', (b) => b.textContent)).toMatch(/^Convert \d+ ModHeader rules?$/);
-        });
-
-        afterMerge('with the real converters: a Charles rewrite export is offered and converted', async () => {
-            await openPopup([]);
-            await paste('<?xml version="1.0" encoding="UTF-8" ?>\n<rewriteSet-array><rewriteSet><active>true</active><name>Set</name><hosts/><rules/></rewriteSet></rewriteSet-array>');
-            await popup.waitForSelector('#importConvertBtn:not([hidden])', { timeout: 3000 });
-            expect(await popup.$eval('#importConvertBtn', (b) => b.textContent)).toMatch(/^Convert \d+ Charles rules?$/);
-        });
-    });
-
     // ========================================================= ACCESSIBILITY ===
     describe('accessibility of the new states', () => {
         test.each(['dark', 'light'])('axe: the group bar with chips, an off group and the filter (%s)', async (theme) => {
@@ -867,19 +585,6 @@ describe('batch 3: popup groups, history and importers', () => {
             await hoverRow('b');
             await popup.click('.rule-action[data-action="history"][data-rule-id="b"]');
             await popup.waitForSelector('.history-item');
-            await settle(popup);
-            expect(await auditA11y(popup)).toEqual([]);
-        });
-
-        test.each(['dark', 'light'])('axe: the Data pane offering a ModHeader conversion (%s)', async (theme) => {
-            await openPopup([rule('mine')], { settings: { theme } });
-            await popup.evaluate(() => {
-                window.SpliceTapImporters = { modheader: { detect: (j) => Array.isArray(j), convert: () => ({ rules: [{ name: 'x' }], skipped: [], warnings: [] }) } };
-            });
-            await popup.click('#tabData');
-            await popup.click('#importToggleBtn');
-            await popup.$eval('#importJson', (el) => { el.value = '[{"title":"p"}]'; el.dispatchEvent(new Event('input', { bubbles: true })); });
-            await popup.waitForSelector('#importConvertBtn:not([hidden])');
             await settle(popup);
             expect(await auditA11y(popup)).toEqual([]);
         });

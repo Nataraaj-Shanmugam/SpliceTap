@@ -1,10 +1,8 @@
 /**
  * Drive the SpliceTap rule editor from a test, wherever it is mounted.
  *
- * The editor lives in a CLOSED shadow root on web pages (S-1: so the page's
- * own scripts cannot read its fields or script a click on Save). That also
- * hides it from Puppeteer's selectors, which go through `element.shadowRoot`
- * — null for a closed root. The Chrome DevTools Protocol is not limited that
+ * The editor lives in a shadow root. One that is CLOSED is hidden from
+ * Puppeteer's selectors, which go through `element.shadowRoot`. The Chrome DevTools Protocol is not limited that
  * way: DOM.getDocument with pierce:true returns closed shadow roots too, so
  * this driver resolves the root through CDP and runs queries against it.
  *
@@ -14,27 +12,28 @@
  * path a user's input takes, which is the point of an end-to-end test.
  */
 
-const HOST_ID = 'splicetap-rule-overlay-host';
-const EMBED_PATH = '/options/embed.html';
+const HOST_ID = 'splicetap-rule-editor-host';
 
 /**
- * SWS-2: on a web page the editor is an extension page framed over the tab
- * (options/embed.html, out of the page's reach), with an open shadow root in
- * its own document. On the options page it is in that page. Either way the
- * frame holding the editor is returned, or null.
+ * Feature 21: the editor is on the manager's page or in the side panel. A web
+ * page whose panel is open (harness.openInPanel) stands for that panel here.
  */
-function editorFrame(page) {
-    const embedded = page.frames().find((frame) => {
-        try {
-            return new URL(frame.url()).pathname === EMBED_PATH;
-        } catch (e) {
-            return false;
-        }
-    });
-    return embedded || page.mainFrame();
+const where = (page) => (page.panel && !page.panel.isClosed() ? page.panel : page);
+/** Chrome may refuse a test the side panel; the same page then opens in a tab beside it. */
+async function findPanel(page) {
+    if (page.panel && !page.panel.isClosed()) return page.panel;
+    const pages = await page.browser().pages();
+    const panel = pages.find((p) => p !== page && /\/panel\/panel\.html\?tab=/.test(p.url())) || null;
+    if (panel) {
+        page.panel = panel;
+        page.once('close', () => { if (!panel.isClosed()) panel.close().catch(() => {}); });
+    }
+    return panel;
 }
+const editorFrame = (page) => where(page).mainFrame();
 
-async function findShadowRoot(page) {
+async function findShadowRoot(given) {
+    const page = where(given);
     const frame = editorFrame(page);
     // A frame being taken down can leave an evaluation unanswered: give up
     // on it after a moment rather than hang the test.
@@ -48,8 +47,6 @@ async function findShadowRoot(page) {
     ]);
     clearTimeout(timer);
     if (open) return { frame };
-    if (frame !== page.mainFrame()) return null; // the embed frame is up but its editor is not
-
     // A closed root (a host that mounts the editor in one) is reachable
     // through CDP: DOM.getDocument with pierce:true returns closed roots too.
     const client = await page.createCDPSession();
@@ -124,7 +121,7 @@ async function click(page, id) {
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     }, id);
     if (!point) throw new Error('no #' + id + ' in the editor');
-    await page.mouse.click(point.x, point.y);
+    await where(page).mouse.click(point.x, point.y);
 }
 
 /**
@@ -158,7 +155,7 @@ async function fill(page, id, value) {
     }, id, value);
     if (kind === 'missing') throw new Error('no #' + id + ' in the editor');
     if (kind === 'text') {
-        await page.keyboard.press('Backspace');
+        await where(page).keyboard.press('Backspace');
         // Long JSON is pasted in one go rather than typed key by key: the
         // editor is not what is under test there, and typing it is slow.
         if (String(value).length > 40) {
@@ -168,7 +165,7 @@ async function fill(page, id, value) {
                 el.dispatchEvent(new Event('input', { bubbles: true }));
             }, id, String(value));
         } else {
-            await page.keyboard.type(String(value));
+            await where(page).keyboard.type(String(value));
         }
     }
 }
@@ -201,22 +198,12 @@ async function activeElementId(page) {
     return inShadow(page, (root) => (root.activeElement && root.activeElement.id) || null);
 }
 
-/**
- * SWS-2: stand in for the background in the in-page editor's own world — the
- * framed extension page — from before its scripts run (and on every later
- * open in this tab). The options host stubs its page the same way.
- */
-async function stubEditorFrame(page, source) {
-    await page.evaluateOnNewDocument(
-        `if (location.protocol === 'chrome-extension:' && location.pathname === ${JSON.stringify(EMBED_PATH)}) { ${source} }`
-    );
-}
+/** Runs in the panel's page ahead of its scripts, at every later opening too. */
+async function stubEditorFrame(page, source) { page.panelBefore = source; }
 
-/** Evaluate an expression in the framed in-page editor's document. */
+/** Evaluate an expression in the page that holds the editor. */
 async function inEditorFrame(page, expression) {
-    const frame = editorFrame(page);
-    if (frame === page.mainFrame()) throw new Error('the in-page editor frame is not open');
-    return frame.evaluate(expression);
+    return editorFrame(page).evaluate(expression);
 }
 
-module.exports = { stubEditorFrame, inEditorFrame, inShadow, isOpen, click, fill, value, errorText, visibleFieldIds, activeElementId, editorFrame, HOST_ID, EMBED_PATH };
+module.exports = { where, findPanel, stubEditorFrame, inEditorFrame, inShadow, isOpen, click, fill, value, errorText, visibleFieldIds, activeElementId, editorFrame, HOST_ID };

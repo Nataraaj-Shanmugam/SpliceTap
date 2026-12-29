@@ -24,45 +24,12 @@ const existing = (overrides = {}) => ({
     ...overrides
 });
 
-/** Like editor-driver's inShadow, but for any closed-root host (the toast). */
-async function inHostShadow(page, hostId, fn, ...args) {
-    const client = await page.createCDPSession();
-    try {
-        const { root } = await client.send('DOM.getDocument', { depth: -1, pierce: true });
-        const stack = [root];
-        let backendNodeId = null;
-        while (stack.length && backendNodeId === null) {
-            const node = stack.pop();
-            const attrs = node.attributes || [];
-            for (let i = 0; i < attrs.length; i += 2) {
-                if (attrs[i] === 'id' && attrs[i + 1] === hostId && node.shadowRoots && node.shadowRoots[0]) {
-                    backendNodeId = node.shadowRoots[0].backendNodeId;
-                }
-            }
-            for (const child of node.children || []) stack.push(child);
-            for (const sr of node.shadowRoots || []) stack.push(sr);
-        }
-        if (backendNodeId === null) return null;
-        const { object } = await client.send('DOM.resolveNode', { backendNodeId });
-        const { result, exceptionDetails } = await client.send('Runtime.callFunctionOn', {
-            objectId: object.objectId,
-            functionDeclaration: `function (...args) { return (${fn.toString()})(this, ...args); }`,
-            arguments: args.map((value) => ({ value })),
-            returnByValue: true
-        });
-        if (exceptionDetails) throw new Error('in-shadow evaluation failed: ' + exceptionDetails.text);
-        return result.value;
-    } finally {
-        await client.detach().catch(() => {});
-    }
-}
-
 const attr = (page, id, name) => ed.inShadow(page, (root, i, n) => {
     const el = root.getElementById(i);
     return el ? el.getAttribute(n) : undefined;
 }, id, name);
 
-describe('in-page editor (overlay host)', () => {
+describe('the editor in the side panel', () => {
     let h;
     let page;
 
@@ -71,12 +38,12 @@ describe('in-page editor (overlay host)', () => {
     beforeEach(async () => { await h.reset(); });
     afterEach(async () => { if (page && !page.isClosed()) await page.close({ runBeforeUnload: false }); page = null; });
 
-    async function openOverlay(rule, { prepare } = {}) {
+    async function openPanel(rule, { prepare } = {}) {
         if (rule) await h.saveRule(rule);
         page = await h.openPage();
         await page.bringToFront();
         if (prepare) await page.evaluate(prepare);
-        await h.openOverlay(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
+        await h.openInPanel(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
         await waitFor(() => ed.isOpen(page), { label: 'the editor to open' });
         await sleep(150);
     }
@@ -106,17 +73,9 @@ describe('in-page editor (overlay host)', () => {
         }, SIZED);
     }
 
-    test('PER-73: the editor renders at the same size whatever the host page sets as its root font size', async () => {
-        await openOverlay();
+    test('PER-73: the editor renders at the size of its design, whatever the page beside it sets', async () => {
+        await openPanel(null, { prepare: () => { document.documentElement.style.fontSize = '62.5%'; } });
         const plain = await computedSizes();
-        await page.close();
-
-        await openOverlay(null, { prepare: () => { document.documentElement.style.fontSize = '62.5%'; } });
-        expect(await page.evaluate(() => window.getComputedStyle(document.documentElement).fontSize)).toBe('10px'); // the reset took effect
-        const reset = await computedSizes();
-
-        expect(reset).toEqual(plain);
-        // and those sizes are the design's, not a shrunken version of them
         expect(plain.label).toBe('10px');
         expect(plain.tmUrl).toBe('12.5px');
         expect(plain.tmUrlHint).toBe('11px');
@@ -127,7 +86,7 @@ describe('in-page editor (overlay host)', () => {
     // ---- PER-78 ----------------------------------------------------------
 
     test('PER-78: an RTL host page does not flip the English editor or its code fields', async () => {
-        await openOverlay(null, { prepare: () => { document.documentElement.dir = 'rtl'; document.body.dir = 'rtl'; } });
+        await openPanel(null, { prepare: () => { document.documentElement.dir = 'rtl'; document.body.dir = 'rtl'; } });
         const dirs = await ed.inShadow(page, (root) => ({
             root: root.querySelector('.tm-backdrop').getAttribute('dir'),
             panel: window.getComputedStyle(root.querySelector('.tm-panel')).direction,
@@ -146,7 +105,7 @@ describe('in-page editor (overlay host)', () => {
     // ---- PER-77 / PER-86 -------------------------------------------------
 
     test('PER-77: required fields are marked, visibly and for assistive tech', async () => {
-        await openOverlay();
+        await openPanel();
         expect(await attr(page, 'tmName', 'aria-required')).toBe('true');
         expect(await attr(page, 'tmUrl', 'aria-required')).toBe('true');
         const marks = await ed.inShadow(page, (root) => ({
@@ -161,7 +120,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-77: a failed save marks each invalid field, describes it, and focuses the first', async () => {
-        await openOverlay();
+        await openPanel();
         await save();
         await waitFor(async () => /name is required/i.test(await ed.errorText(page)), { label: 'the summary' });
 
@@ -185,7 +144,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-77: focus goes to the first invalid field in form order, and fixing a field clears its error', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Has a name');
         await ed.fill(page, 'tmType', 'delay');
         await ed.fill(page, 'tmDelayMs', '0'); // below the minimum; URL empty as well
@@ -204,7 +163,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-77: malformed JSON is tied to its own field', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Bad json');
         await ed.fill(page, 'tmUrl', '*/api/x*');
         await ed.fill(page, 'tmMatchHeaders', '{"x-api-key": ');
@@ -216,7 +175,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-86: the hints under URL, Patch, Delay and Redirect are linked with aria-describedby', async () => {
-        await openOverlay();
+        await openPanel();
         const links = await ed.inShadow(page, (root) => ['tmUrl', 'tmPatch', 'tmDelayMs', 'tmRedirect'].map((id) => {
             const el = root.getElementById(id);
             const target = root.getElementById(el.getAttribute('aria-describedby'));
@@ -233,38 +192,38 @@ describe('in-page editor (overlay host)', () => {
     // ---- PER-84 ----------------------------------------------------------
 
     test('PER-84: the "press Escape again" arming does not lapse after a few seconds', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Half-written');
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         expect(await ed.errorText(page)).toMatch(/unsaved changes/i);
 
         await sleep(4600); // the old window was 4000 ms
         expect(await ed.isOpen(page)).toBe(true);
         expect(await ed.errorText(page)).toMatch(/unsaved changes/i); // still armed, still saying so
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close on the second Escape' });
         expect(await stored()).toEqual([]);
     });
 
     test('PER-84: any other input disarms it, and withdraws the message with it', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Half-written');
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         expect(await ed.errorText(page)).toMatch(/unsaved changes/i);
 
-        await page.keyboard.type('x'); // the next input that is not Escape
+        await ed.where(page).keyboard.type('x'); // the next input that is not Escape
         expect(await ed.errorText(page)).toBe('');
-        await page.keyboard.press('Escape'); // arms again; does not close
+        await ed.where(page).keyboard.press('Escape'); // arms again; does not close
         expect(await ed.isOpen(page)).toBe(true);
         expect(await ed.errorText(page)).toMatch(/unsaved changes/i);
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
     });
 
     // ---- PER-26 ----------------------------------------------------------
 
     test('PER-26: renaming a rule that serves an empty body keeps it empty', async () => {
-        await openOverlay(existing({ response: { statusCode: 200, headers: {}, body: '', delay: 0, mode: 'static' } }));
+        await openPanel(existing({ response: { statusCode: 200, headers: {}, body: '', delay: 0, mode: 'static' } }));
         await ed.fill(page, 'tmName', 'Renamed');
         const rules = await saveAndWait((r) => r[0] && r[0].name === 'Renamed', 'the rename');
         expect(rules[0].response.body).toBe('');
@@ -281,7 +240,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-26: a new rule saved with a blank or whitespace body stores an empty string, not {}', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Empty 200');
         await ed.fill(page, 'tmUrl', '*/api/empty*');
         await ed.fill(page, 'tmBody', '  ');
@@ -292,7 +251,7 @@ describe('in-page editor (overlay host)', () => {
     // ---- PER-50 ----------------------------------------------------------
 
     test('PER-50: a delay typed as 2e3 is 2000 ms, not 2', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmType', 'delay');
         await ed.fill(page, 'tmName', 'Slow');
         await ed.fill(page, 'tmUrl', '*/api/slow*');
@@ -302,7 +261,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-50: status and mock-delay accept the same notation', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Notation');
         await ed.fill(page, 'tmUrl', '*/api/n*');
         await ed.fill(page, 'tmStatus', '4e2');
@@ -316,7 +275,7 @@ describe('in-page editor (overlay host)', () => {
         ['tmDelayMs', 'delay', '2e-1'],
         ['tmStatus', 'mock', '200.5']
     ])('PER-50: %s = %s is refused as not a whole number, never truncated', async (id, type, text) => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmType', type);
         await ed.fill(page, 'tmName', 'Fractional');
         await ed.fill(page, 'tmUrl', '*/api/frac*');
@@ -329,7 +288,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-50: a number field left with unparseable text is refused, not saved as blank', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmType', 'delay');
         await ed.fill(page, 'tmName', 'Garbage');
         await ed.fill(page, 'tmUrl', '*/api/g*');
@@ -342,7 +301,7 @@ describe('in-page editor (overlay host)', () => {
     // ---- PER-55 (editor) -------------------------------------------------
 
     test('PER-55: the URL placeholder matches a path with no trailing segment, and a new rule defaults to Any method', async () => {
-        await openOverlay();
+        await openPanel();
         expect(await attr(page, 'tmUrl', 'placeholder')).toBe('*/api/users*');
         expect(await ed.value(page, 'tmMethod')).toBe('*');
         const label = await ed.inShadow(page, (root) => root.getElementById('tmMethod').selectedOptions[0].textContent);
@@ -350,7 +309,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-55: a rule created from the placeholder pattern fires for /api/users', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Users');
         await ed.fill(page, 'tmUrl', '*/api/users*'); // what the placeholder now suggests
         await saveAndWait((r) => r.length === 1, 'the rule to save');
@@ -364,89 +323,68 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-55: editing a rule keeps its own method, GET included', async () => {
-        await openOverlay(existing());
+        await openPanel(existing());
         expect(await ed.value(page, 'tmMethod')).toBe('GET');
     });
 
     // ---- PER-61 ----------------------------------------------------------
 
-    test('PER-61: saving shows a confirmation toast in a closed shadow root with a live region, then removes it', async () => {
-        await openOverlay();
+    const said = () => ed.inEditorFrame(page, `Array.from(document.querySelectorAll('[role="status"], .toast'), (e) => e.textContent).join(' ')`);
+    test('PER-61: saving says so in the panel, politely, and leaves no trace in the page', async () => {
+        await openPanel();
         await ed.fill(page, 'tmName', 'My new rule');
         await ed.fill(page, 'tmUrl', '*/api/toast*');
+        const before = await page.evaluate(() => document.documentElement.outerHTML);
         await save();
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
-
-        const read = () => inHostShadow(page, 'splicetap-toast-host', (root) => {
-            const live = root.querySelector('[role="status"]');
-            return live ? {
-                text: live.textContent.replace(/\s+/g, ' ').trim(),
-                polite: live.getAttribute('aria-live'),
-                atomic: live.getAttribute('aria-atomic'),
-                pointerEvents: window.getComputedStyle(live).pointerEvents
-            } : null;
-        });
-        const toast = await waitFor(async () => {
-            const t = await read();
-            return t && t.text ? t : null;
-        }, { label: 'the toast text' });
-        // SWS-2: the toast is on the page, which can read text there (window.find),
-        // so it no longer names the rule. The tick is aria-hidden.
-        expect(toast.text).toBe('✓Rule saved');
-        expect(await page.evaluate(() => window.find('My new rule'))).toBe(false);
-        expect(toast).toMatchObject({ polite: 'polite', atomic: 'true', pointerEvents: 'none' });
-
-        // S-1: closed, so the page cannot read it
-        expect(await page.evaluate(() => {
-            const host = document.getElementById('splicetap-toast-host');
-            return host ? host.shadowRoot : 'missing';
-        })).toBeNull();
-
-        // it goes away by itself
-        await waitFor(async () => (await read()) === null, { timeout: 9000, label: 'the toast to remove itself' });
-        expect(await page.evaluate(() => !!document.getElementById('splicetap-toast-host'))).toBe(false);
+        await waitFor(async () => /Saved "My new rule"/.test(await said()), { label: 'the word that it is saved' });
+        expect(await ed.inEditorFrame(page, `!!Array.from(document.querySelectorAll('[aria-live], [role="status"]')).find((e) => /My new rule/.test(e.textContent))`)).toBe(true);
+        // SWS-2: nothing of it reaches the page.
+        expect(await page.evaluate(() => document.documentElement.outerHTML)).toBe(before);
+        await waitFor(async () => !/My new rule/.test(await ed.inEditorFrame(page, `Array.from(document.querySelectorAll('.toast'), (e) => e.textContent).join(' ')`)), { timeout: 12000, label: 'it to go by itself' });
     });
 
-    test('PER-61: no toast when the editor is cancelled', async () => {
-        await openOverlay();
+    test('PER-61: nothing is said when the editor is cancelled', async () => {
+        await openPanel();
         await ed.fill(page, 'tmName', 'Never saved');
         await ed.click(page, 'tmCancel');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
         await sleep(300);
-        expect(await page.evaluate(() => !!document.getElementById('splicetap-toast-host'))).toBe(false);
+        expect(await said()).not.toMatch(/Never saved/);
     });
 
     // ---- PER-63 ----------------------------------------------------------
 
-    /** Reload and report which dialogs the page raised. */
+    /** Reload the editor's page and report which dialogs it raised. */
     async function reloadAndWatchDialogs() {
         const dialogs = [];
         const onDialog = async (d) => { dialogs.push(d.type()); await d.accept(); };
-        page.on('dialog', onDialog);
-        await page.reload({ waitUntil: 'load' });
-        page.off('dialog', onDialog);
+        const holder = ed.where(page); // the page that holds the editor
+        holder.on('dialog', onDialog);
+        await holder.reload({ waitUntil: 'load' });
+        holder.off('dialog', onDialog);
         return dialogs;
     }
 
     test('PER-63: a dirty form no longer makes the browser prompt before the page unloads (drafts replaced the prompt, B2)', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Draft in progress');
         expect(await reloadAndWatchDialogs()).toEqual([]);
     });
 
     test('PER-63: no prompt while nothing has been typed, after Cancel, or after Save', async () => {
-        await openOverlay();
+        await openPanel();
         expect(await reloadAndWatchDialogs()).toEqual([]); // opened, untouched
 
         await page.close();
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Typed then cancelled');
         await ed.click(page, 'tmCancel');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
         expect(await reloadAndWatchDialogs()).toEqual([]);
 
         await page.close();
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'Typed then saved');
         await ed.fill(page, 'tmUrl', '*/api/saved*');
         await saveAndWait((r) => r.length === 1, 'the rule to save');
@@ -455,7 +393,7 @@ describe('in-page editor (overlay host)', () => {
     });
 
     test('PER-63: the draft is not kept anywhere the page can read', async () => {
-        await openOverlay();
+        await openPanel();
         await ed.fill(page, 'tmName', 'SECRET-DRAFT-NAME');
         const leaked = await page.evaluate(() => {
             const hay = [];

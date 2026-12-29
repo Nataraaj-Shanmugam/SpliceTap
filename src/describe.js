@@ -74,7 +74,18 @@
     const UNTIL = { next: 'next use only', reload: 'until reload', tab: 'until the tab closes', day: 'until the end of today' };
     const until = (u) => (!u ? '' : UNTIL[u.kind || u] || `for ${u.minutes} minutes`);
 
-    const api = { calls, does, answer, until, seconds };
+    /** "3 of 24 calls here were not real" (feature 25). `t`: what getTab answers. */
+    function real(t) {
+        if (!t) return '';
+        const network = t.network && !t.networkLog ? ' Header and query rules are on; turn on the network log to count them.' : '';
+        if (t.bare) return 'This page was loaded without SpliceTap. Everything here is real.';
+        if (!t.active) return 'SpliceTap is off. Everything here is real.';
+        const total = Math.max(t.total, t.changed);
+        if (t.changed > 0) return `${t.changed} of ${total} call${total === 1 ? '' : 's'} here ${t.changed === 1 ? 'was' : 'were'} not real.${network}`;
+        return `Everything here is real.${network}`;
+    }
+
+    const api = { calls, does, answer, until, seconds, real };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapDescribe = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -90,6 +90,27 @@ describe('against what is here', () => {
             expect(again.rows.every((r) => r.state === 'same' && !r.tick)).toBe(true);
         }
     });
+    test('asked to keep it as it was: its folders come, on and off too, but nothing marked red is on', () => {
+        const code = mock('code', { groupId: 'g1' }, { mode: 'code', code: 'return 1' });
+        const { world } = open(file([mock('a', { groupId: 'g1' }), mock('b', { enabled: false, groupId: 'g2' }), mock('c'), code], { groups: [{ id: 'g1', name: 'Checkout', enabled: true }, { id: 'g2', name: 'Retired', enabled: false }] }));
+        let n = 0;
+        const chosen = T.choose(world, T.compare(world, nothing), { folder: { id: 'f', name: 'In' }, mint: (p) => p + (++n), keep: [{ id: 'mine', name: 'checkout', enabled: true }] });
+        expect(chosen.keep).toBe(true);
+        expect(chosen.folders).toEqual([{ id: 'group1', name: 'Retired', enabled: false }]);
+        expect(chosen.rules.map((r) => [r.id, r.enabled, r.groupId])).toEqual([['a', true, 'mine'], ['b', false, 'group1'], ['c', true, undefined], ['code', false, 'mine']]);
+        // A folder of the same name that is off here must not hold what is on in the file.
+        const apart = T.choose(world, T.compare(world, nothing), { folder: { id: 'f', name: 'In' }, mint: (p) => p + (++n), keep: [{ id: 'mine', name: 'Checkout', enabled: false }] });
+        expect(apart.folders.map((g) => [g.name, g.enabled])).toEqual([['Checkout (from the file, on)', true], ['Retired', false]]);
+        // A pack never does this: what is on stays each person's own.
+        const pack = open(file([mock('a')], { pack: { id: 'p1', name: 'P', version: '1' } })).world;
+        expect(T.choose(pack, T.compare(pack, nothing), { folder: { id: 'f', name: 'In' }, mint: () => 'x', keep: [] }).rules[0].enabled).toBe(false);
+    });
+    test('the first version\'s file, a bare list without types, is SpliceTap\'s own', () => {
+        const { type: _type, ...old } = mock('old');
+        const got = open(JSON.stringify([old]));
+        expect(got.label).toBe('SpliceTap file');
+        expect(got.world.rules[0].type).toBe('mock');
+    });
     test('a rule under the same id that is something else becomes a copy, unticked', () => {
         expect(states(file([mock('a')]), { ...nothing, rules: [mock('a', {}, { body: 'mine' })] })).toEqual([['a', 'copy', false]]);
         expect(states(file([mock('a')]), { ...nothing, rules: [{ ...mock('a'), id: 'z', name: 'a', hitCount: 5, enabled: false }] })).toEqual([['a', 'same', false]]);
@@ -208,6 +229,13 @@ describe('the background', () => {
         await send({ type: 'takeIn', chosen: { rules: [mock('a')], folder: { id: 'f', name: 'F' } }, label: 'x' });
         expect(stored()[0].enabled).toBe(false);
         expect((await send({ type: 'takeIn' })).error).toMatch(/nothing/);
+        // Kept as it was: after the rules here, in its own folders, no new one made.
+        const kept = await send({ type: 'takeIn', chosen: { keep: true, rules: [mock('k', { groupId: 'kg' })], folders: [{ id: 'kg', name: 'Kept', enabled: false }], folder: { id: 'nope', name: 'Nope' } }, label: 'x' });
+        expect(kept.added).toBe(1);
+        const all = await send({ type: 'getRules' });
+        expect(all.rules[all.rules.length - 1]).toMatchObject({ id: 'k', enabled: true, groupId: 'kg' });
+        expect(all.groups.map((g) => g.name)).toEqual(expect.arrayContaining(['Kept']));
+        expect(all.groups.map((g) => g.name)).not.toContain('Nope');
     });
 
     describe('a pack and its next version', () => {

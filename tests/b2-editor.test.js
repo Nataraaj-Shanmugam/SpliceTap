@@ -6,7 +6,7 @@
  * captured-response panel (PER-60); restorable drafts (PER-63).
  *
  * Mounted for real under jsdom (open shadow root), as tests/feat-editor.test.js
- * does. What needs a real Chrome (focus, axe, the closed overlay root, the
+ * does. What needs a real Chrome (focus, axe, the shadow root, the
  * background) is in tests/e2e/b2-editor.e2e.test.js.
  */
 

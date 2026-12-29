@@ -5,7 +5,7 @@
  * (c) a CommonJS module under Jest, (d) via ESM side-effect import.
  *
  * Why this exists. Three places decided whether a rule was valid — the
- * background's save boundary, the options editor and the in-page overlay —
+ * background's save boundary, the manager and the side panel —
  * and each had its own copy of the checks, which had drifted (CQ-1):
  *
  *   - Only the options editor enforced the name and URL length limits.

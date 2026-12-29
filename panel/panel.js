@@ -17,7 +17,7 @@
     const editor = window.SpliceTapRuleEditor.create({
         shadowMode: 'open', draftKey: 'panel',
         onClose({ saved, rule }) {
-            if (saved) toast(`Saved "${rule && rule.name}"`);
+            if (saved) toast(`Saved "${rule && rule.name}"${rule && rule.enabled === false ? '. It is switched off: it does nothing until you turn it on' : ''}`);
             refresh();
         }
     });
@@ -49,12 +49,14 @@
     const list = window.SpliceTapCalls.createList({ feed, actions, onOpen: (c) => openCall(c) });
 
     async function openEditor(detail) {
+        // Something typed and not saved is asked about, not lost.
+        if (editor.isOpen() && editor.isDirty() && !await window.Kit.confirm('Leave this rule without saving?', 'What you typed is kept as a draft, and offered when you open it again.', 'Leave it')) return;
         if (detail.ruleId) {
             const found = world.rules.find((r) => r.id === detail.ruleId);
             if (!found) { toast('That rule no longer exists', { bad: true }); return; }
-            editor.open({ rule: found, enableOnSave: detail.enableOnSave });
-        } else if (detail.rule) editor.open({ rule: detail.rule.id ? detail.rule : Object.assign({ enabled: true, hitCount: 0 }, detail.rule), referenceBody: detail.referenceBody });
-        else editor.open({ prefillUrl: detail.prefillUrl || (feed.url ? `*${hostOf(feed.url)}*` : undefined) });
+            editor.open({ rule: found, enableOnSave: detail.enableOnSave, referenceBody: detail.referenceBody });
+        } else if (detail.rule) editor.open({ rule: detail.rule.id ? detail.rule : Object.assign({ enabled: true, hitCount: 0 }, detail.rule), referenceBody: detail.referenceBody, enableOnSave: detail.enableOnSave });
+        else editor.open({ referenceBody: detail.referenceBody, prefillUrl: detail.prefillUrl || (feed.url ? `*${hostOf(feed.url)}*` : undefined) });
     }
 
     async function openCall(c) {
@@ -96,21 +98,11 @@
         if (again) { again = false; refreshSoon(50); }
     }
 
-    /** "3 of 24 calls here were not real" (feature 25). */
-    function realLine(t) {
-        if (!t) return '';
-        const network = t.network && !t.networkLog ? ' Header and query rules are on; turn on the network log to count them.' : '';
-        if (t.bare) return 'This page was loaded without SpliceTap. Everything here is real.';
-        if (!t.active) return 'SpliceTap is off. Everything here is real.';
-        if (t.changed > 0) return `${t.changed} of ${plural(Math.max(t.total, t.changed), 'call')} here ${t.changed === 1 ? 'was' : 'were'} not real.${network}`;
-        return `Everything here is real.${network}`;
-    }
-
     function drawTop() {
         const t = world.tab;
         const host = hostOf(feed.url || (t && t.url) || '');
         $('site').textContent = host || 'No page';
-        $('real').textContent = feed.tabId === null ? 'Go to a page to see its calls.' : realLine(t);
+        $('real').textContent = feed.tabId === null ? 'Go to a page to see its calls.' : window.SpliceTapDescribe.real(t);
         const blocked = $('blocked');
         blocked.hidden = true;
         if (t && t.active && t.left) {

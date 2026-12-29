@@ -72,20 +72,20 @@ a part of the test's name.
 | POP-12 | Ctrl+F goes to the search box | yes | yes | deep-workflows: `Ctrl+F focuses search` |
 | POP-13 | Ctrl+T checks every enabled rule | no | yes | journeys-popup: `POP-13: Ctrl+T checks the enabled rules` |
 | POP-14 | Escape closes one thing at a time: message, open panel, search text, then the popup | no | yes | journeys-popup: `POP-14: Escape closes the message` |
-| POP-15 | Messages can be dismissed and never block the button under them | yes | yes | fix-popup: `PER-81: Escape dismisses the toast first`<br>popup: `a toast never leaves the control beneath it unreachable` |
+| POP-15 | Messages can be dismissed and never block the button under them | yes | yes | fix-popup: `PER-81: Escape dismisses the toast first`<br>fix-popup: `PER-68: the click meant for a control under a toast reaches the control` |
 | POP-16 | When Chrome withholds access to the current site, the popup says so and offers to grant it | no | yes | journeys-popup: `POP-16: when Chrome withholds the site` |
-| POP-17 | On a tab SpliceTap cannot reach yet, New rule offers to reload the tab, and the reload makes it work | no | yes | journeys-popup: `POP-17: on a tab with no content script` |
+| POP-17 | On a tab that has not loaded, New rule still opens the editor beside it | no | yes | journeys-popup: `POP-17: on a tab that has not loaded` |
 
 ### Popup: the rule list (21 journeys, 15 covered before, 21 now)
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | RUL-01 | With no rules, "Create a rule" opens the editor | yes | yes | fix-popup: `PER-61: "Create a rule" opens the editor` |
-| RUL-02 | With no rules, "Record a real response" starts recording and shows the Data tab | yes | yes | fix-popup: `PER-61: the empty state offers "Create a rule" and "Record a real response"` |
+| RUL-02 | With no rules, "Record a real response" starts recording and shows the Data tab | yes | yes | fix-popup: `PER-61: the empty state offers to create a rule, record, and three ways to start` |
 | RUL-03 | The list shows each rule in order with its name, type, method, URL and outcome | yes | yes | popup: `lists saved rules in order, with the count on the tab` |
 | RUL-04 | Switch one rule off and on with the mouse; a rule that is off lets the request through | yes | yes | popup: `the rule checkbox disables and re-enables a rule`<br>interception: `a disabled rule passes through` |
 | RUL-05 | Switch one rule off and on with the keyboard | no | yes | journeys-popup: `RUL-05: Space and Enter on a rule` |
-| RUL-06 | New rule opens the editor over the page you are on, with that site already filled in | no | yes | journeys-popup: `RUL-06: New rule opens the editor over the page` |
+| RUL-06 | New rule opens the editor beside the page you are on, with that site already filled in | no | yes | journeys-popup: `RUL-06: New rule opens the editor beside the page` |
 | RUL-07 | New rule on a page that cannot show the editor opens it in a tab | yes | yes | deep-workflows: `Ctrl+N opens the editor` |
 | RUL-08 | Edit a rule from its pencil, its name or anywhere on its row | no | yes | journeys-popup: `RUL-08: a rule opens in the editor from %s` |
 | RUL-09 | Duplicate a rule: the copy is switched off and has its own identity | yes | yes | popup: `duplicate adds a disabled copy with its own identity` |
@@ -133,7 +133,7 @@ a part of the test's name.
 | CAP-02 | The list shows each captured call and offers Patch only for a JSON object | yes | yes | fix-popup: `PER-82 / PER-19: capture buttons name their request` |
 | CAP-03 | Turn a captured response into a mock that serves the same body | yes | yes | deep-workflows: `capture a real response in the popup, turn it into a mock` |
 | CAP-04 | Turn a captured response into a patch: add a change, save, and the page gets the real body with it | no | yes | journeys-data: `CAP-04: a captured response becomes a patch` |
-| CAP-05 | The captured response is shown beside the form while the rule is written | yes | yes | b2-ui: `%s: opens the editor on the active tab with the rule and the captured body` |
+| CAP-05 | The captured response is shown beside the form while the rule is written | yes | yes | b2-ui: `%s: opens the editor in the side panel with the rule and the captured body` |
 | CAP-06 | A rule made from a capture stays off until Save, and Save switches it on | yes | yes | rt-ui: `Save from a capture hand-off enables the rule` |
 | CAP-07 | Clear the captured responses | no | yes | journeys-data: `CAP-07: Clear removes the captured responses`<br>journeys-data: `CAP-07: with nothing captured` |
 | CAP-08 | Only the newest 25 responses are kept | no | yes | journeys-data: `CAP-08: only the newest 25` |
@@ -144,15 +144,15 @@ a part of the test's name.
 
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
-| BAK-01 | Export the rules as JSON | yes | yes | popup: `export produces the rules as JSON` |
-| BAK-02 | Import an exported file and get the same rules | yes | yes | popup: `an exported file imports back to the same rules` |
+| BAK-01 | Export the rules as JSON | yes | yes | journeys-data: `BAK-03: an export carries groups`<br>fix-popup: `PER-62: an export carries no runtime fields` |
+| BAK-02 | Import an exported file and get the same rules | yes | yes | journeys-data: `BAK-03: an export carries groups` |
 | BAK-03 | Export and import carry groups, their on/off state and which rules are in them | no | yes | journeys-data: `BAK-03: an export carries groups` |
 | BAK-04 | Exporting with no rules says there is nothing to export | no | yes | journeys-data: `BAK-04: exporting with no rules` |
-| BAK-05 | Import beside the existing rules | yes | yes | fix-popup: `PER-5: "Keep existing rules" appends the import` |
-| BAK-06 | Exact duplicates are skipped and named | yes | yes | fix-popup: `PER-62: exact duplicates are skipped and reported by name` |
-| BAK-07 | Replace all rules, after a second click to confirm | yes | yes | fix-popup: `PER-62: Replace mode says how many rules it replaces`<br>deep-workflows: `import with "Keep existing rules" unticked replaces the rule set` |
-| BAK-08 | Invalid rules are skipped with the reason and the rest are imported | yes | yes | popup: `an import containing a rule the network layer would reject tells the user` |
-| BAK-09 | Text that is not JSON is refused with a message | yes | yes | popup: `invalid import JSON is reported, not silently ignored` |
+| BAK-05 | What comes in lands beside the existing rules, switched off, in a folder of its own, and one Undo takes it out | yes | yes | deep-workflows: `what comes in is off, in a folder of its own` |
+| BAK-06 | What is here already is named as such and not brought in twice | yes | yes | journeys-data: `IMP-10: a rule that cannot work is skipped` |
+| BAK-07 | Bringing in a file never replaces or removes a rule of yours | yes | yes | deep-workflows: `what comes in is off, in a folder of its own` |
+| BAK-08 | Invalid rules are skipped with the reason and the rest are imported | yes | yes | journeys-data: `IMP-10: a rule that cannot work is skipped` |
+| BAK-09 | Text that is not JSON is refused with a message | yes | yes | journeys-data: `BAK-10: importing nothing` |
 | BAK-10 | Importing an empty box, or JSON with no rules in it, says so | no | yes | journeys-data: `BAK-10: importing nothing` |
 | BAK-11 | Import a file from version 1 | yes | yes | deep-workflows: `a v1 rule file (no type, no mode) imports and works` |
 | BAK-12 | The Data tab shows how much is stored | no | yes | journeys-data: `BAK-12: the Data tab says how much` |
@@ -164,7 +164,7 @@ a part of the test's name.
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | IMP-01 | Convert a Requestly export; the converted rules work on real requests | yes | yes | deep-workflows: `a Requestly export converts on import` |
-| IMP-02 | What a Requestly export cannot carry over is listed with the reason | yes | yes | b2-ui: `with the real converter: a Requestly export becomes rules` |
+| IMP-02 | What a Requestly export cannot carry over is listed with the reason | yes | yes | journeys-data: `IMP-05: a Resource Override export`<br>journeys-data: `IMP-10: a rule that cannot work is skipped` |
 | IMP-03 | Requestly groups come in as groups, on or off as they were | no | yes | journeys-data: `IMP-03: Requestly groups` |
 | IMP-04 | Convert a ModHeader profile; its headers reach the server | no | yes | journeys-data: `IMP-04: a ModHeader profile` |
 | IMP-05 | Convert a Resource Override export; its redirect and file rules answer the page | no | yes | journeys-data: `IMP-05: a Resource Override export` |
@@ -200,10 +200,10 @@ a part of the test's name.
 |---|---|---|---|---|
 | SHO-01 | Chrome assigns both shortcuts on install | yes | yes | deep-workflows: `both browser-level shortcuts are actually assigned by Chrome` |
 | SHO-02 | The on/off shortcut switches SpliceTap off and on for the open page | no | yes | journeys-settings: `SHO-02: the on/off shortcut` |
-| SHO-03 | The new-rule shortcut opens the editor over the page, with the site filled in | no | yes | journeys-settings: `SHO-03: the new-rule shortcut` |
-| SHO-04 | The new-rule shortcut opens the editor tab where a page cannot show the editor | no | yes | journeys-settings: `SHO-04: the new-rule shortcut` |
-| SHO-05 | "New SpliceTap rule for this site" opens the editor over the page, with the site filled in | no | yes | journeys-settings: `SHO-05: the menu entry` |
-| SHO-06 | The same menu entry, on a page that cannot show the editor, opens the editor tab with the site filled in | no | yes | journeys-settings: `SHO-06, SHO-09: the menu entry` |
+| SHO-03 | The new-rule shortcut opens the editor beside the page, with the site filled in | no | yes | journeys-settings: `SHO-03: the new-rule shortcut` |
+| SHO-04 | The new-rule shortcut works on a tab that has not loaded too | no | yes | journeys-settings: `SHO-04: the new-rule shortcut works on a tab` |
+| SHO-05 | "New SpliceTap rule for this site" opens the editor beside the page, with the site filled in | no | yes | journeys-settings: `SHO-05: the menu entry` |
+| SHO-06 | The same menu entry works on a tab that has not loaded | no | yes | journeys-settings: `SHO-06, SHO-09: the menu entry` |
 | SHO-07 | In the editor tab, saving a rule says so, and New rule starts another | no | yes | journeys-settings: `SHO-07: in the editor tab` |
 | SHO-08 | The editor tab says so when the rule to edit no longer exists | no | yes | journeys-settings: `SHO-08: the editor tab says so` |
 | SHO-09 | "Close this tab" closes the editor tab | no | yes | journeys-settings: `SHO-06, SHO-09: the menu entry` |
@@ -237,9 +237,9 @@ a part of the test's name.
 | EDT-23 | Unsaved work is offered back after the page reloads | yes | yes | b2-editor: `PER-63: with the real background, a draft survives a reload and is offered back` |
 | EDT-24 | A rule deleted elsewhere is not brought back by saving an old edit | yes | yes | editors: `a rule deleted elsewhere is not resurrected` |
 | EDT-25 | The first-time tip shows until it is dismissed, and then never again | no | yes | journeys-editor: `EDT-25: the first-time tip` |
-| EDT-26 | After Save the page says "Rule saved" | yes | yes | fix-editor: `PER-61: saving shows a confirmation toast` |
+| EDT-26 | After Save the page says "Rule saved" | yes | yes | fix-editor: `PER-61: saving says so in the panel` |
 | EDT-27 | Saving a rule switched off says that it is not intercepting | yes | yes | rt-ui: `the saved toast says when the rule was saved switched off` |
-| EDT-28 | While the editor is open, Tab stays inside it and the page behind does not scroll | no | yes | journeys-editor: `EDT-28: Tab goes round` |
+| EDT-28 | While the editor is open, Tab goes round inside it, and the page beside it scrolls as always | no | yes | journeys-editor: `EDT-28: Tab goes round` |
 | EDT-29 | A template fills the form and keeps the name already typed | yes | yes | editors: `a template fills the form without overwriting a typed name` |
 | EDT-30 | Picking a second template leaves nothing behind from the first | no | yes | journeys-editor: `EDT-30: CORS Unblock, then Custom User-Agent`<br>journeys-editor: `EDT-30: GraphQL Mock, then Patch Response` |
 
@@ -370,7 +370,7 @@ a part of the test's name.
 | ID | Journey | Before | Now | Test |
 |---|---|---|---|---|
 | SEC-01 | A page cannot read your rules or add its own | yes | yes | features: `a page script cannot read the rule set`<br>features: `a page script cannot inject rules by forging the channel` |
-| SEC-02 | A page cannot see into the editor or hear what is typed there | yes | yes | sws2-editor-frame: `the page neither finds the editor's text nor hears what is typed into it` |
+| SEC-02 | A page cannot see into the editor or hear what is typed there | yes | yes | fix-editor: `PER-61: saving says so in the panel`<br>fix-editor: `PER-63: the draft is not kept anywhere the page can read` |
 | SEC-03 | A page cannot write into the log | yes | yes | features: `a page script cannot write rows into the interception log` |
 | SEC-04 | Secret values in URLs are hidden in the log | yes | yes | features: `sensitive query values are redacted before they are logged` |
 | SEC-05 | HTML in a rule's name or URL is shown as text | yes | yes | devtools: `a hostile rule name and URL are shown as text everywhere` |

@@ -5,7 +5,7 @@
  * (c) via ESM side-effect import.
  *
  * These lived only in options/options.js, which meant the README advertised
- * six presets that the editor people actually use — the in-page overlay, opened
+ * six presets that the editor people actually use — the in-page overlay of 0.1.0, opened
  * by the popup, the context menu and the new-rule shortcut — did not have (PROD-3).
  * Copying them into the overlay would have created a third place for the same
  * knowledge to drift, on top of the two rule editors that already have

@@ -159,6 +159,8 @@
         const table = h('tbody', {}, sorted.slice(0, 200).map(row));
         const bring = btn(update ? 'Update the pack' : 'Bring in what is ticked', commit, { class: 'btn primary', id: 'bringIn' });
         const reds = rows.filter((r) => r.red.length > 0).length;
+        const keep = h('input', { type: 'checkbox', id: 'keepAsItWas' });
+        const canKeep = !world.pack && rows.some((r) => r.what === 'rule' && (r.state === 'new' || r.state === 'copy') && (r.item.enabled || (world.groups || []).some((g) => g.id === r.item.groupId)));
         const section = (heading, ...body) => h('section', { class: 'stack' }, h('h3', {}, heading), body);
         put(area, title,
             update && h('p', {}, `You have version ${update.version} of "${update.name}". This is version ${world.pack.version}.`), world.pack && world.pack.notes && h('p', { class: 'card' }, world.pack.notes),
@@ -172,7 +174,8 @@
             world.recordings.length > 0 && section('Recordings', h('p', {}, world.recordings.map((r) => `${r.name}, ${plural(r.calls.length, 'call')}`).join('; '))),
             made.changed.length > 0 && section('Changed on the way', h('ul', { class: 'plain', id: 'changedOnTheWay' }, made.changed.slice(0, 200).map((c) => h('li', {}, c.name ? `${c.name}: ` : '', c.message)))),
             made.skipped.length > 0 && section('Skipped', h('ul', { class: 'plain', id: 'skipped' }, made.skipped.slice(0, 200).map((c) => h('li', {}, c.name ? `${c.name}: ` : '', c.reason)), made.skipped.length > 200 && h('li', {}, `and ${made.skipped.length - 200} more`))),
-            h('p', { class: 'hint' }, update ? 'What is new comes in switched off. A backup is made first.' : 'Everything comes in switched off, in a folder of its own. A backup is made first, and one Undo takes it all out again.'), h('div', { class: 'bar' }, bring));
+            canKeep && h('label', {}, keep, ' Keep its folders, and leave on what is on in the file. For moving to another computer.'),
+            h('p', { class: 'hint' }, update ? 'What is new comes in switched off. A backup is made first.' : `${canKeep ? 'Without that tick, everything' : 'Everything'} comes in switched off, in a folder of its own. ${canKeep && reds > 0 ? 'What is marked red comes in switched off either way. ' : ''}A backup is made first, and one Undo takes it all out again.`), h('div', { class: 'bar' }, bring));
         said();
 
         async function commit() {
@@ -187,15 +190,15 @@
             }
             const label = String(name).replace(/\.(?:json|har|ya?ml|xml|txt)$/i, '').slice(0, 60);
             const mint = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-            const chosen = T.choose(world, compared, { folder: { id: update && all.groups.find((g) => g.packId === update.id) ? all.groups.find((g) => g.packId === update.id).id : mint('group'), name: world.pack ? world.pack.name : label }, mint });
+            const chosen = T.choose(world, compared, { folder: { id: update && all.groups.find((g) => g.packId === update.id) ? all.groups.find((g) => g.packId === update.id).id : mint('group'), name: world.pack ? world.pack.name : label }, mint, keep: canKeep && keep.checked ? all.groups : null });
             const taken = Array.from(area.querySelectorAll('input[data-take]')).filter((i) => i.checked).map((i) => i.dataset.take);
             const answer = await ask({ type: 'takeIn', chosen, environments: T.mergeEnvironments(world.environments, all.environments, taken), recordings: world.recordings, watches: world.watches, label });
             if (!answer) { bring.disabled = false; return; }
             if (handle && world.pack) await link(world.pack.id, handle);
             await M.refresh();
             const undo = async () => { if (await ask({ type: 'undoTakeIn', undo: answer.undo })) { await M.refresh(); put(area, h('p', { role: 'status' }, 'Taken out again. Everything is as it was.')); } };
-            put(area, h('div', { class: 'card stack', role: 'status', id: 'broughtIn' }, h('p', { class: 'ok' }, `${plural(answer.added, 'rule')} brought in${Object.keys(chosen.replace).length ? `, ${plural(Object.keys(chosen.replace).length, 'rule')} updated` : ''}${chosen.remove.length ? `, ${plural(chosen.remove.length, 'rule')} taken out` : ''}. New ones are switched off.`),
-                (answer.problems || []).map((p) => h('p', { class: 'bad-text' }, p)), h('div', { class: 'bar' }, btn('Undo', undo, { id: 'undoImport' }), btn('See them', () => { window.SpliceTapManagerRules.view.group = chosen.folder.id; window.location.hash = '#rules'; }))));
+            put(area, h('div', { class: 'card stack', role: 'status', id: 'broughtIn' }, h('p', { class: 'ok' }, `${plural(answer.added, 'rule')} brought in${Object.keys(chosen.replace).length ? `, ${plural(Object.keys(chosen.replace).length, 'rule')} updated` : ''}${chosen.remove.length ? `, ${plural(chosen.remove.length, 'rule')} taken out` : ''}.${chosen.keep ? '' : ' New ones are switched off.'}`),
+                (answer.problems || []).map((p) => h('p', { class: 'bad-text' }, p)), h('div', { class: 'bar' }, btn('Undo', undo, { id: 'undoImport' }), btn('See them', () => { window.SpliceTapManagerRules.view.group = chosen.keep ? '' : chosen.folder.id; window.location.hash = '#rules'; }))));
             const main = area.parentNode;
             main.querySelector('#waiting').replaceWith(waitingBox());
         }
@@ -258,6 +261,7 @@
     async function asFile(value, picked, withFiles, secrets) {
         const world = await worldOf(whatOf(value, picked), withFiles);
         if (!world) return;
+        if (world.rules.length + world.scenarios.length + world.recordings.length + world.environments.names.length === 0) { toast('There is nothing to export yet.'); return; }
         const name = world.pack ? `${world.pack.name} ${world.pack.version}` : value.startsWith('scenario:') ? world.scenarios[0].name : 'splicetap';
         const made = await maskAndWrite(world, secrets);
         if (!made) return;

@@ -82,16 +82,20 @@ describe('scripts/package-extension.js', () => {
         expect(fs.readFileSync(path.join(DIST, `${name}.sha256`), 'utf8')).toBe(`${sha}  ${name}\n`);
     });
 
-    test('the framed editor page ships with everything it loads (SWS-2)', () => {
+    test.each(['options/options.html', 'options/check.html', 'options/report.html', 'panel/panel.html', 'popup/popup.html', 'devtools/panel.html'])('%s ships with everything it loads', (file) => {
         const names = entriesOf(build().bytes).map((e) => e.name);
-        const html = fs.readFileSync(path.join(ROOT, 'options', 'embed.html'), 'utf8');
+        const html = fs.readFileSync(path.join(ROOT, file), 'utf8');
         const refs = [...html.matchAll(/<(?:script[^>]*\ssrc|link[^>]*\shref)=["']([^"':]+)["']/g)]
-            .map((m) => path.posix.normalize(path.posix.join('options', m[1])));
+            .map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
         expect(refs.length).toBeGreaterThan(0);
-        for (const file of ['options/embed.html', ...refs]) expect(names).toContain(file);
-        for (const bundle of ['content/main-world.bundle.js', 'content/relay.bundle.js']) expect(names).toContain(bundle);
-        // SWS-4: registered with chrome.userScripts by path, not by the manifest.
-        expect(names).toContain('src/code-bridge.js');
-        expect(names).toContain('service_worker/code-responses.js');
+        for (const one of [file, ...refs]) expect(names).toContain(one);
+    });
+
+    test('so does what is loaded by name, and nothing of the retired overlay is left', () => {
+        const names = entriesOf(build().bytes).map((e) => e.name);
+        for (const file of ['content/main-world.bundle.js', 'content/relay.bundle.js', 'content/live-on.js', 'content/check-probe.js', 'src/code-bridge.js', 'src/body-store.js', 'service_worker/code-responses.js', 'options/import-worker.js', 'vendor/yaml/dist/index.js']) expect(names).toContain(file);
+        const worker = fs.readFileSync(path.join(ROOT, 'options', 'import-worker.js'), 'utf8');
+        for (const m of worker.matchAll(/'\.\.\/(src\/[^']+\.js)'/g)) expect(names).toContain(m[1]);
+        expect(names.filter((n) => /overlay|embed|^tools\/|^tests\//.test(n))).toEqual([]);
     });
 });

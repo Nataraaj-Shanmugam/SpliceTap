@@ -141,7 +141,7 @@ describe('journeys: settings, shortcuts and the editor tab', () => {
         await until(page, '/api/switched', true);
     });
 
-    test('SHO-03: the new-rule shortcut opens the editor over the page, with the site filled in, and the rule works', async () => {
+    test('SHO-03: the new-rule shortcut opens the editor beside the page, with the site filled in, and the rule works', async () => {
         page = await h.openPage();
         await page.bringToFront();
         await fireInWorker(h, 'commands', 'onCommand', 'new-rule');
@@ -155,19 +155,15 @@ describe('journeys: settings, shortcuts and the editor tab', () => {
         await until(page, '/api/shortcut', true);
     });
 
-    test('SHO-04: the new-rule shortcut opens the editor tab where a page cannot show the editor', async () => {
+    test('SHO-04: the new-rule shortcut works on a tab that has not loaded too', async () => {
         late = await openUnreachable(h);
         await late.page.bringToFront();
         await fireInWorker(h, 'commands', 'onCommand', 'new-rule');
-        const target = await h.browser.waitForTarget((t) => t.url().startsWith(h.extUrl('options/options.html')), { timeout: 10000 });
-        const tab = await target.page();
-        await tab.waitForSelector('#newRuleBtn');
-        await waitFor(() => tab.$eval('#version', (e) => /^v\d/.test(e.textContent)), { label: 'the tab to be ready' });
-        await tab.click('#newRuleBtn');
-        await editorOpen(tab);
+        await editorOpen(late.page);
+        expect(await ed.value(late.page, 'tmUrl')).toBe(`*${late.host}*`);
     });
 
-    test('SHO-05: the menu entry opens the editor over the page, with the site filled in', async () => {
+    test('SHO-05: the menu entry opens the editor beside the page, with the site filled in', async () => {
         page = await h.openPage();
         await page.bringToFront();
         await fireInWorker(h, 'contextMenus', 'onClicked', { menuItemId: 'splicetap-add-rule', editable: false, pageUrl: page.url() }, await tabAt(h, page.url()));
@@ -176,14 +172,15 @@ describe('journeys: settings, shortcuts and the editor tab', () => {
         expect(await ed.value(page, 'tmName')).toBe('');
     });
 
-    test('SHO-06, SHO-09: the menu entry where a page cannot show the editor: a tab with the site filled in, closed by its own button', async () => {
+    test('SHO-06, SHO-09: the menu entry on a tab that has not loaded; and the editor tab closes by its own button', async () => {
         late = await openUnreachable(h);
         await fireInWorker(h, 'contextMenus', 'onClicked', { menuItemId: 'splicetap-add-rule', editable: false, pageUrl: late.tab.url }, late.tab);
-        const target = await h.browser.waitForTarget((t) => t.url().startsWith(h.extUrl('options/options.html')), { timeout: 10000 });
-        const tab = await target.page();
-        await editorOpen(tab);
-        await waitFor(async () => (await ed.value(tab, 'tmUrl')) === `*${late.host}*`, { label: 'the site to be filled in' });
+        await editorOpen(late.page);
+        expect(await ed.value(late.page, 'tmUrl')).toBe(`*${late.host}*`);
 
+        const tab = await h.browser.newPage();
+        await tab.goto(h.extUrl('options/options.html?action=new'), { waitUntil: 'load' });
+        await editorOpen(tab);
         await press(tab, 'tmCancel');
         await editorClosed(tab);
         const closed = new Promise((resolve) => tab.once('close', () => resolve(true)));

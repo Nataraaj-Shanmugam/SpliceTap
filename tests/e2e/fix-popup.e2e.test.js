@@ -55,7 +55,6 @@ describe('fix: popup', () => {
 
     const storedRules = async () => (await h.bg({ type: 'getRules' })).rules;
     const storedIds = async () => (await storedRules()).map((r) => r.id);
-    const storedNames = async () => (await storedRules()).map((r) => r.name);
     const active = () => popup.evaluate(() => {
         const a = document.activeElement;
         return {
@@ -82,12 +81,6 @@ describe('fix: popup', () => {
         await popup.keyboard.press('Enter');
         await waitFor(async () => !(await storedIds()).includes(id), { label: `rule ${id} deleted` });
         await popup.waitForSelector('.toast-action');
-    }
-    async function importJson(json, { replace = false } = {}) {
-        await popup.click('#tabData');
-        await popup.click('#importToggleBtn');
-        if (replace) await popup.click('#importMerge');
-        await popup.$eval('#importJson', (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, json);
     }
 
     // ---- PER-71 / PER-29: Undo after Delete -------------------------------------------------
@@ -430,8 +423,7 @@ describe('fix: popup', () => {
 
     test('PER-68: the click meant for a control under a toast reaches the control', async () => {
         await openPopup([rule('a')]);
-        await popup.click('#tabData');
-        await popup.click('#exportRulesBtn');
+        await popup.click('.rule-action[data-action="copy"][data-rule-id="a"]');
         await popup.waitForSelector('.toast');
 
         // Put a button exactly where the toast is, beneath it in stacking order,
@@ -486,12 +478,11 @@ describe('fix: popup', () => {
     test('PER-60: creating a rule from a capture goes to the Rules tab and focuses the new rule', async () => {
         await openPopup([rule('existing')]);
         await seedCaptures();
-        // B2-PER-60: creating the rule now also hands it to the editor and closes the popup. Here
-        // the "active tab" is an editor that opens, and the popup's close is recorded, not obeyed,
-        // so the Rules-tab state below can still be read. (The hand-off itself is in b2-ui.e2e.test.js.)
+        // B2-PER-60: creating the rule also hands it to the editor in the side panel and closes the
+        // popup. Here the panel "opens", and the popup's close is recorded, not obeyed, so the
+        // Rules-tab state below can still be read. (The hand-off itself is in b2-ui.e2e.test.js.)
         await popup.evaluate(() => {
-            chrome.tabs.query = async () => [{ id: 4242, url: 'http://app.example.test/' }];
-            chrome.tabs.sendMessage = async () => ({ success: true });
+            chrome.sidePanel.open = async () => {};
             window.close = () => { window.__closed = true; };
         });
         await popup.click('[data-capture-action="patch"]');
@@ -513,10 +504,10 @@ describe('fix: popup', () => {
 
     // ---- PER-61: the empty state ----------------------------------------------------------------------
 
-    test('PER-61: the empty state offers "Create a rule" and "Record a real response"', async () => {
+    test('PER-61: the empty state offers to create a rule, record, and three ways to start', async () => {
         await openPopup([]);
-        const buttons = await popup.$$eval('#rulesContainer .empty-state button', (els) => els.map((e) => e.textContent.trim()));
-        expect(buttons).toEqual(['Create a rule', 'Record a real response']);
+        const buttons = await popup.$$eval('#rulesContainer .empty-state button', (els) => els.map((e) => e.dataset.emptyAction));
+        expect(buttons.slice().sort()).toEqual(['calls', 'create', 'import', 'practice', 'record']);
 
         await popup.click('[data-empty-action="record"]');
         await waitFor(async () => (await h.bg({ type: 'getCaptures' })).armed, { label: 'capture armed' });
@@ -524,59 +515,16 @@ describe('fix: popup', () => {
         await h.bg({ type: 'setCaptureArmed', armed: false });
     });
 
-    test('PER-61: "Create a rule" opens the editor (the options page where no web page is active)', async () => {
+    test('PER-61: "Create a rule" opens the editor in the side panel, or in a tab where Chrome refuses it', async () => {
         await openPopup([]);
-        const opened = h.browser.waitForTarget((t) => t.url().includes('options/options.html?action=new'), { timeout: 8000 });
+        await popup.evaluate(() => { chrome.sidePanel.open = async () => { throw new Error('no side panel in this test'); }; });
+        const opened = h.browser.waitForTarget((t) => t.url().includes('panel/panel.html'), { timeout: 8000 });
         const closed = new Promise((resolve) => popup.once('close', resolve));
         await popup.click('[data-empty-action="create"]').catch(() => {});
-        const target = await opened;
+        const p = await (await opened).page();
         await closed;
-        const p = await target.page();
-        if (p) await p.close();
-    });
-
-    // ---- PER-32: no content script on this tab ------------------------------------------------------------
-
-    async function stubTabs({ url, reject = true }) {
-        await popup.evaluate((u, rej) => {
-            window.__reloads = [];
-            chrome.tabs.query = async () => [{ id: 4242, url: u }];
-            chrome.tabs.sendMessage = async () => {
-                if (rej) throw new Error('Could not establish connection. Receiving end does not exist.');
-                return { success: true };
-            };
-            chrome.tabs.reload = async (id) => { window.__reloads.push(id); };
-        }, url, reject);
-    }
-
-    test('PER-32: on an http(s) tab with no content script, New rule offers "Reload this tab" instead of opening the options page', async () => {
-        await openPopup([]);
-        await stubTabs({ url: 'http://app.example.test/dashboard' });
-        await popup.click('#newRuleBtn');
-        await popup.waitForSelector('#reloadNotice');
-
-        const text = await popup.$eval('#reloadNotice', (n) => n.innerText.replace(/\s+/g, ' ').trim());
-        expect(text).toMatch(/Reload this tab to start intercepting/);
-        expect(popup.isClosed()).toBe(false);
-        expect((await h.browser.pages()).some((p) => p.url().includes('options/options.html'))).toBe(false);
-        expect((await active()).id).toBe('reloadTabBtn');
-
-        await popup.click('#reloadTabBtn');
-        await waitFor(() => popup.evaluate(() => window.__reloads.length === 1), { label: 'chrome.tabs.reload called' });
-        expect(await popup.evaluate(() => window.__reloads)).toEqual([4242]);
-        expect(await popup.$('#reloadNotice')).toBeNull();
-    });
-
-    test('PER-32: on the Web Store (where a reload cannot help) the options-page fallback is kept', async () => {
-        await openPopup([]);
-        await stubTabs({ url: 'https://chromewebstore.google.com/detail/x' });
-        const opened = h.browser.waitForTarget((t) => t.url().includes('options/options.html?action=new'), { timeout: 8000 });
-        const closed = new Promise((resolve) => popup.once('close', resolve));
-        await popup.click('#newRuleBtn').catch(() => {});
-        const target = await opened;
-        await closed;
-        const p = await target.page();
-        if (p) await p.close();
+        await waitFor(() => p.evaluate(() => { const host = document.getElementById('splicetap-rule-editor-host'); return !!(host && host.shadowRoot); }), { label: 'the editor' });
+        await p.close();
     });
 
     // ---- PER-27: the background's `rejected` list is surfaced ----------------------------------------------
@@ -606,121 +554,20 @@ describe('fix: popup', () => {
         await waitFor(async () => (await toastTexts()).some((t) => /Disabled 2 of 3/.test(t) && /Old legacy rule/.test(t)), { label: 'a refusal toast (toggle all)' });
     });
 
-    // ---- PER-62 / PER-5: import ---------------------------------------------------------------------------------
+    // ---- PER-62: what leaves --------------------------------------------------------------------------------------
 
-    test('PER-5: "Keep existing rules" appends the import after the existing rules and keeps each imported rule\'s enabled flag', async () => {
-        await openPopup([rule('e1', { name: 'Mine' })]);
-        const incoming = [
-            rule('x1', { name: 'Theirs on', enabled: true, match: { url: '*/api/x1*', method: 'GET' } }),
-            rule('x2', { name: 'Theirs off', enabled: false, match: { url: '*/api/x2*', method: 'GET' } })
-        ];
-        await importJson(JSON.stringify(incoming));
-        await popup.click('#importConfirmBtn');
-        await waitFor(async () => (await storedRules()).length === 3, { label: 'import to land' });
-
-        const rules = await storedRules();
-        expect(rules.map((r) => r.name)).toEqual(['Mine', 'Theirs on', 'Theirs off']);
-        expect(rules.map((r) => r.enabled)).toEqual([true, true, false]);
-    });
-
-    test('PER-62: exact duplicates are skipped and reported by name, persistently, with error styling', async () => {
-        await openPopup([rule('e1', { name: 'Users', type: 'block', match: { url: '*/users*', method: 'GET' }, response: undefined })]);
-        const incoming = [
-            { id: 'z', name: 'Users again', enabled: true, type: 'block', match: { url: '*/users*', method: 'GET' } },
-            { id: 'y', name: 'Fresh', enabled: true, type: 'block', match: { url: '*/fresh*', method: 'GET' } }
-        ];
-        await importJson(JSON.stringify(incoming));
-        await popup.click('#importConfirmBtn');
-        await popup.waitForSelector('#importReport:not([hidden])');
-
-        expect(await storedNames()).toEqual(['Users', 'Fresh']);
-        const report = await popup.$eval('#importReport', (el) => ({ cls: el.className, text: el.innerText.replace(/\s+/g, ' ').trim() }));
-        expect(report.cls).toContain('is-error');
-        expect(report.text).toMatch(/Imported 1 rule/);
-        expect(report.text).toMatch(/Users again/);
-        expect(report.text).toMatch(/duplicate/i);
-
-        // The toast is long gone; the report is not.
-        await sleep(7500);
-        expect(await popup.$('.toast')).toBeNull();
-        expect(await popup.$eval('#importReport', (el) => !el.hidden && /Users again/.test(el.textContent))).toBe(true);
-
-        // Dismissing removes it and returns focus to the Import button.
-        await popup.click('#importReportDismiss');
-        expect(await popup.$eval('#importReport', (el) => el.hidden)).toBe(true);
-        expect((await active()).id).toBe('importToggleBtn');
-    });
-
-    test('PER-62: a rule the background refuses is listed with its name and reason', async () => {
-        await openPopup([]);
-        const incoming = [
-            rule('ok', { name: 'Fine' }),
-            { id: 'bad', name: 'Bad header op', enabled: true, type: 'headers', match: { url: '*/echo*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-Bad' }], response: [] } }
-        ];
-        await importJson(JSON.stringify(incoming));
-        await popup.click('#importConfirmBtn');
-        await popup.waitForSelector('#importReport:not([hidden])');
-
-        expect(await storedNames()).toEqual(['Fine']);
-        const items = await popup.$$eval('#importReport li', (els) => els.map((li) => ({
-            name: li.querySelector('.ir-name').textContent,
-            reason: li.querySelector('.ir-reason').textContent
-        })));
-        expect(items).toHaveLength(1);
-        expect(items[0].name).toBe('Bad header op');
-        expect(items[0].reason.length).toBeGreaterThan(5);
-        expect(await popup.$eval('#importReport', (el) => el.className)).toContain('is-error');
-    });
-
-    test('PER-62: Replace mode says how many rules it replaces and needs a second click', async () => {
-        await openPopup([rule('o1'), rule('o2')]);
-        await importJson(JSON.stringify([rule('n1', { name: 'Brand new' })]), { replace: true });
-        expect(await popup.$eval('#importConfirmBtn', (b) => b.textContent.trim())).toBe('Replace all 2 rules');
-
-        await popup.click('#importConfirmBtn');
-        await sleep(500);
-        // Nothing was replaced by the first click; it only asked.
-        expect(await storedIds()).toEqual(['o1', 'o2']);
-        expect(await popup.$eval('#importReplaceWarn', (w) => ({ hidden: w.hidden, text: w.textContent }))).toMatchObject({ hidden: false });
-        expect(await popup.$eval('#importConfirmBtn', (b) => b.textContent)).toMatch(/Replace all 2 rules/);
-
-        await popup.click('#importConfirmBtn');
-        await waitFor(async () => (await storedNames()).join() === 'Brand new', { label: 'the rule set replaced' });
-    });
-
-    test('PER-62: editing the JSON or the mode cancels a pending replace confirmation', async () => {
-        await openPopup([rule('o1')]);
-        await importJson(JSON.stringify([rule('n1', { name: 'Brand new' })]), { replace: true });
-        await popup.click('#importConfirmBtn');
-        await popup.waitForSelector('#importReplaceWarn:not([hidden])');
-
-        await popup.type('#importJson', ' ');
-        expect(await popup.$eval('#importReplaceWarn', (w) => w.hidden)).toBe(true);
-        // ...so the next click asks again rather than replacing.
-        await popup.click('#importConfirmBtn');
-        await sleep(400);
-        expect(await storedIds()).toEqual(['o1']);
-    });
-
-    test('PER-62: an export carries no runtime fields (hitCount, testStatus, dnrRuleId)', async () => {
+    test('PER-62: an export carries no runtime fields (hitCount, dnrRuleId)', async () => {
+        const { openManager, download } = require('./journeys-driver');
         await openPopup([
             rule('a', { hitCount: 41 }),
             { id: 'h', name: 'Headers', enabled: true, type: 'headers', match: { url: '*/echo*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A', value: '1' }], response: [] } }
         ]);
-        // Make the popup remember a check result too.
-        await popup.evaluate(() => { window.spliceTapPopup.rules[0].testStatus = 'passed'; });
-        await popup.evaluate(() => {
-            window.__exported = null;
-            const original = URL.createObjectURL;
-            URL.createObjectURL = (blob) => { blob.text().then((t) => { window.__exported = t; }); return original.call(URL, blob); };
-        });
-        await popup.click('#tabData');
-        await popup.click('#exportRulesBtn');
-        const exported = JSON.parse(await waitFor(() => popup.evaluate(() => window.__exported), { label: 'export blob' }));
+        const manager = await openManager(h, 'export');
+        const exported = JSON.parse((await download(h, manager, '#exportGo')).text);
+        await manager.close();
         expect(exported.rules.map((r) => r.id)).toEqual(['a', 'h']);
         for (const r of exported.rules) {
             expect(r).not.toHaveProperty('hitCount');
-            expect(r).not.toHaveProperty('testStatus');
             expect(r).not.toHaveProperty('dnrRuleId');
         }
         // The stored rule still has its counter.
@@ -831,33 +678,6 @@ describe('fix: popup', () => {
         expect(await auditA11y(popup)).toEqual([]);
     });
 
-    test.each(['light', 'dark'])('axe: Data tab with an import report and a replace warning (%s)', async (theme) => {
-        await openPopup([rule('e1', { name: 'Users', type: 'block', response: undefined, match: { url: '*/users*', method: 'GET' } })], { settings: { theme } });
-        await importJson(JSON.stringify([
-            { id: 'z', name: 'Users again', enabled: true, type: 'block', match: { url: '*/users*', method: 'GET' } },
-            { id: 'y', name: 'Fresh', enabled: true, type: 'block', match: { url: '*/fresh*', method: 'GET' } }
-        ]));
-        await popup.click('#importConfirmBtn');
-        await popup.waitForSelector('#importReport:not([hidden])');
-        // Arm a replace as well, so the warning text is in the audit.
-        await popup.click('#importToggleBtn');
-        await popup.click('#importMerge');
-        await popup.$eval('#importJson', (el) => { el.value = '[{"name":"Z","type":"block","match":{"url":"*/z*","method":"GET"}}]'; });
-        await popup.click('#importConfirmBtn');
-        await popup.waitForSelector('#importReplaceWarn:not([hidden])');
-        // B2 fix-up: this was flaky in the dark theme. The pointer was still over the Replace button it
-        // had just clicked, and the hover tint (and its 0.15s transition) put the danger text at 4.41:1
-        // in some runs and 4.9:1 in others. Move the pointer off everything and let every transition
-        // finish before reading colours.
-        await popup.mouse.move(0, 0);
-        await popup.evaluate(() => Promise.race([
-            Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))),
-            new Promise((resolve) => setTimeout(resolve, 2000))
-        ]));
-        await sleep(100);
-        expect(await auditA11y(popup)).toEqual([]);
-    });
-
     test.each(['light', 'dark'])('axe: the empty state with its buttons (%s)', async (theme) => {
         await openPopup([], { settings: { theme } });
         expect(await auditA11y(popup)).toEqual([]);
@@ -869,16 +689,6 @@ describe('fix: popup', () => {
         expect(await auditA11y(popup)).toEqual([]);
         await popup.click('#tabSettings');
         await sleep(150);
-        expect(await auditA11y(popup)).toEqual([]);
-    });
-
-    test('axe: the reload banner', async () => {
-        await openPopup([rule('a')]);
-        await stubTabs({ url: 'http://app.example.test/' });
-        await popup.click('#newRuleBtn');
-        await popup.waitForSelector('#reloadNotice');
-        await popup.mouse.move(0, 0);
-        await sleep(500);
         expect(await auditA11y(popup)).toEqual([]);
     });
 

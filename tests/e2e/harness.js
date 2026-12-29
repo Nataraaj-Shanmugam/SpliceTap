@@ -322,7 +322,7 @@ async function launch(options = {}) {
     const browser = await puppeteer.launch({
         // SPLICETAP_E2E_HEADFUL=1 (under xvfb-run in CI): Chrome 120's
         // headless mode does not route mouse input into the in-page editor's
-        // frame, though a real display does; the overlay-host tests click.
+        // frame, though a real display does; the editor tests click.
         headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
         ...(options.userDataDir ? { userDataDir: options.userDataDir } : null), // a profile a test opens twice
@@ -465,24 +465,28 @@ async function launch(options = {}) {
     }
 
     /**
-     * Ask a tab's content script to open the in-page editor, the way the
-     * popup does. Returns the overlay's shadow host element handle.
+     * Feature 21: the rule form in the side panel of this page's tab. The
+     * panel is opened as a page of its own (?tab=), as a browser without a side
+     * panel shows it: Puppeteer cannot reach into Chrome's own. The editor
+     * driver finds it through `page.panel`. `page.panelBefore` runs in it ahead of
+     * its scripts. payload: { rule?, prefillUrl?, referenceBody?, fromCapture? }.
      */
-    async function openOverlay(page, payload = { mode: 'new' }) {
+    async function openInPanel(page, payload = {}) {
         const pageUrl = page.url();
-        const response = await control.evaluate(async (url, p) => {
-            const tabs = await chrome.tabs.query({});
-            const tab = tabs.find((t) => t.url === url);
-            if (!tab) return { success: false, error: 'tab not found' };
-            // SWS-2: as the popup does — a session for the tab, then its token.
-            const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId: tab.id, payload: p });
-            if (!session || !session.token) return { success: false, error: 'no session', session };
-            return chrome.tabs.sendMessage(tab.id, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
-        }, pageUrl, payload);
-        if (!response || !response.success) {
-            throw new Error('openRuleOverlay failed: ' + JSON.stringify(response));
-        }
-        return page;
+        const tabId = await control.evaluate(async (url) => { const t = (await chrome.tabs.query({})).find((x) => x.url === url); return t && t.id; }, pageUrl);
+        if (!tabId) throw new Error('no tab shows ' + pageUrl);
+        if (page.panel && !page.panel.isClosed()) await page.panel.close();
+        const panel = await browser.newPage();
+        watchPage(panel, 'panel', record);
+        const viewport = page.viewport();
+        if (viewport) await panel.setViewport(viewport);
+        if (page.panelBefore) await panel.evaluateOnNewDocument(page.panelBefore);
+        await panel.goto(extUrl(`panel/panel.html?tab=${tabId}`), { waitUntil: 'load' });
+        await panel.waitForFunction(() => window.SpliceTapPanel && window.SpliceTapPanel.world.work, { timeout: 10000 });
+        await panel.evaluate((p) => window.SpliceTapPanel.openEditor(p), { rule: payload.rule || undefined, prefillUrl: payload.prefillUrl, referenceBody: payload.referenceBody, enableOnSave: payload.fromCapture === true });
+        page.panel = panel;
+        page.once('close', () => { if (!panel.isClosed()) panel.close().catch(() => {}); });
+        return panel;
     }
 
     const workerRunning = () => browser.targets()
@@ -505,7 +509,7 @@ async function launch(options = {}) {
         chromeMajor: chromeMajor(),
         browser, worker, control, extensionId, extUrl, baseUrl, requests, errors, allErrors, startupErrors, initialPages, record,
         waitForRulesInPage,
-        bg, extensionEval, reset, saveRule, openPage, openOverlay, close,
+        bg, extensionEval, reset, saveRule, openPage, openInPanel, close,
         workerRunning, waitForWorkerIdleExit
     };
 }

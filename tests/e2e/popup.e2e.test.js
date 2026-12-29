@@ -159,110 +159,16 @@ describe('popup', () => {
 
     // ---- data tab: export / import -----------------------------------------
 
-    async function captureExport() {
-        await popup.evaluate(() => {
-            window.__exported = null;
-            const original = URL.createObjectURL;
-            URL.createObjectURL = (blob) => {
-                blob.text().then((t) => { window.__exported = t; });
-                return original.call(URL, blob);
-            };
-        });
-        await popup.click('#tabData');
-        await popup.click('#exportRulesBtn');
-        return waitFor(() => popup.evaluate(() => window.__exported), { label: 'export blob' });
-    }
-
-    test('export produces the rules as JSON', async () => {
-        await openPopup([rule('a'), rule('b')]);
-        const exported = JSON.parse(await captureExport());
-        const rules = Array.isArray(exported) ? exported : exported.rules;
-        expect(rules.map((r) => r.id)).toEqual(['a', 'b']);
-    });
-
-    test('an exported file imports back to the same rules', async () => {
-        await openPopup([rule('a'), rule('b')]);
-        const exported = await captureExport();
-
-        await h.bg({ type: 'clearRules' });
-        // The "Exported" toast overlays the Import button. PER-68: a toast no
-        // longer takes the click (only its own buttons do), so Import is
-        // clickable straight away — it used to have to be clicked away first.
-        await popup.click('#importToggleBtn');
-        await popup.$eval('#importJson', (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, exported);
-        await popup.click('#importConfirmBtn');
-
-        // Merge-import re-issues ids so an import can never overwrite a rule
-        // already stored under the same id — compare by content instead.
-        const names = await waitFor(async () => {
-            const r = await storedRules();
-            return r.length === 2 ? r.map((x) => x.name) : null;
-        }, { label: 'import to land' });
-        expect(names.sort()).toEqual(['Rule a', 'Rule b']);
-    });
-
-    test('a toast never leaves the control beneath it unreachable', async () => {
-        // Regression: toasts overlay the bottom of the pane, swallowed clicks,
-        // and stayed open while hovered — so right after an export, the Import
-        // button could not be clicked at all.
+    test.each([['#importToggleBtn', 'import'], ['#exportRulesBtn', 'export']])('%s opens the manager at #%s and closes the popup', async (button, section) => {
         await openPopup([rule('a')]);
         await popup.click('#tabData');
-        await popup.click('#exportRulesBtn');
-        await popup.click('#importToggleBtn');
-        await popup.waitForSelector('.toast');
-
-        const hitsButton = () => popup.evaluate(() => {
-            const b = document.getElementById('importConfirmBtn');
-            const r = b.getBoundingClientRect();
-            return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b;
-        });
-
-        // Click exactly where the Import button is, as a user would.
-        const point = await popup.$eval('#importConfirmBtn', (b) => {
-            const r = b.getBoundingClientRect();
-            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-        });
-        const coveredBeforeClick = !(await hitsButton());
-        await popup.mouse.click(point.x, point.y);
-
-        if (coveredBeforeClick) {
-            // That click landed on the toast, which must get out of the way.
-            await waitFor(() => popup.evaluate(() => !document.querySelector('.toast')), { label: 'toast dismissed by click' });
-        }
-        expect(await hitsButton()).toBe(true);
-    });
-
-    test('invalid import JSON is reported, not silently ignored', async () => {
-        await openPopup([rule('a')]);
-        await popup.click('#tabData');
-        await popup.click('#importToggleBtn');
-        await popup.type('#importJson', '{ not json');
-        await popup.click('#importConfirmBtn');
-
-        await waitFor(async () => popup.evaluate(() =>
-            /not valid JSON/i.test(document.body.innerText)), { label: 'an error message' });
-        expect((await storedRules()).map((r) => r.id)).toEqual(['a']);
-    });
-
-    test('an import containing a rule the network layer would reject tells the user', async () => {
-        await openPopup();
-        await popup.click('#tabData');
-        await popup.click('#importToggleBtn');
-        const payload = JSON.stringify([rule('ok'), {
-            id: 'bad', name: 'Bad header op', enabled: true, type: 'headers',
-            match: { url: '*/echo*', method: '*' },
-            headersMod: { request: [{ op: 'set', name: 'X-Bad' }], response: [] }
-        }]);
-        await popup.$eval('#importJson', (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, payload);
-        await popup.click('#importConfirmBtn');
-
-        await waitFor(async () => popup.evaluate(() => /skipped|rejected|invalid|not imported|1 rule/i.test(document.body.innerText)), {
-            label: 'the rejection to be reported'
-        });
-        // Merge-import re-issues ids, so identify rules by name.
-        const names = (await storedRules()).map((r) => r.name);
-        expect(names).toContain('Rule ok');
-        expect(names).not.toContain('Bad header op');
+        const opened = h.browser.waitForTarget((t) => t.url() === h.extUrl(`options/options.html#${section}`), { timeout: 8000 });
+        const closed = new Promise((resolve) => popup.once('close', resolve));
+        await popup.click(button).catch(() => {});
+        const manager = await (await opened).page();
+        await closed;
+        await manager.waitForSelector(section === 'import' ? '#importFile' : '#exportGo');
+        await manager.close();
     });
 
     test('a rule Chrome refused is flagged on its own row, accessibly, in both themes', async () => {

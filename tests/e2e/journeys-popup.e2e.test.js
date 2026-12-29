@@ -5,7 +5,7 @@
  * changes what a page gets, the page is asked.
  */
 
-const { launch, pageFetch, waitFor, sleep } = require('./harness');
+const { launch, pageFetch, waitFor } = require('./harness');
 const ed = require('./editor-driver');
 const {
     openPopup, textOf, shown, toasts, untilToast, cardNames, actionOn, clickAndClose, editorOpen,
@@ -170,22 +170,12 @@ describe('journeys: the popup', () => {
         expect(await popup.$('#siteAccessNotice')).toBeNull();
     });
 
-    test('POP-17: on a tab with no content script New rule offers a reload, and after it New rule works', async () => {
+    test('POP-17: on a tab that has not loaded, New rule still opens the editor beside it, with the site filled in', async () => {
         late = await openUnreachable(h);
         popup = await openPopup(h, late.tab);
-        await popup.click('#newRuleBtn');
-        await popup.waitForSelector('#reloadNotice');
-        expect(await textOf(popup, '#reloadNotice span')).toBe('Reload this tab to start intercepting.');
-
-        await late.start();
-        await popup.click('#reloadTabBtn');
-        await untilToast(popup, /^Tab reloaded/);
-        expect(await popup.$('#reloadNotice')).toBeNull();
-        await waitFor(() => late.page.evaluate(() => document.title === 'Late' && document.readyState === 'complete').catch(() => false), { timeout: 10000, label: 'the page to load' });
-        await sleep(300); // the overlay script loads at document_idle
-
         await clickAndClose(popup, '#newRuleBtn');
         await editorOpen(late.page);
+        expect(await ed.value(late.page, 'tmUrl')).toBe(`*${late.host}*`);
     });
 
     // ---- the rule list -------------------------------------------------------
@@ -207,7 +197,7 @@ describe('journeys: the popup', () => {
         await until('/api/keys', true);
     });
 
-    test('RUL-06: New rule opens the editor over the page, with the site filled in, and closes the popup', async () => {
+    test('RUL-06: New rule opens the editor beside the page, with the site filled in, and closes the popup', async () => {
         page = await h.openPage();
         popup = await openPopup(h, page);
         await clickAndClose(popup, '#newRuleBtn');

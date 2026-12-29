@@ -16,7 +16,7 @@
  *     did. Validation now comes from src/rule-schema.js, the same module the
  *     background uses as its trust boundary.
  *
- * This module is that editor; content/overlay.js and options/options.js are
+ * This module is that editor; panel/panel.js and options/options.js are
  * now thin hosts that mount it. Both hosts get identical behaviour because
  * there is only one implementation to behave.
  *
@@ -30,7 +30,7 @@
 (function (global) {
     'use strict';
 
-    const HOST_ID = 'splicetap-rule-overlay-host';
+    const HOST_ID = 'splicetap-rule-editor-host';
     const HINT_SEEN_KEY = 'tmOverlayHintSeen'; // U-13: one-time first-run tip
 
     // PER-60: the most of a captured response the panel shows (the capture
@@ -1035,7 +1035,7 @@
         const methodOptions = METHODS.map(m => `<option value="${m}">${m === '*' ? 'Any (*)' : m}</option>`).join('');
 
         // Read from the shared definition (src/templates.js) rather than a
-        // second copy, so options and overlay can never drift apart on these.
+        // second copy, so its hosts can never drift apart on these.
         const templates = (global.SpliceTapTemplates && global.SpliceTapTemplates.listTemplates())
             || [];
         const templateOptions = ['<option value="">Blank rule</option>']
@@ -3185,7 +3185,7 @@
 
         // F4: the one read of the settings serves the theme and the
         // code-responses note. Both hosts get them the same way: the
-        // overlay never loads data itself, and the options page's own copy
+        // panel never loads data for it, and the options page's own copy
         // may be stale by the time a rule is opened.
         async function applySettings() {
             try {

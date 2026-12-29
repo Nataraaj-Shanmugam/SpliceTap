@@ -1,6 +1,6 @@
 /**
  * Batch 2, group G5 (editor), end to end, in both hosts of the one editor: the
- * in-page overlay (CLOSED shadow root, driven through CDP) and the options page
+ * side panel and the manager's page
  * (OPEN root). F7/F8/F9/PER-66 fields, F10/PER-59 "Try a URL", PER-60 captured
  * response panel, PER-63 drafts. The pure form-to-rule mapping and the DOM
  * behaviour are in tests/b2-editor.test.js.
@@ -9,7 +9,7 @@
 const { launch, waitFor, sleep, auditA11y } = require('./harness');
 const ed = require('./editor-driver');
 
-const HOSTS = ['overlay', 'options'];
+const HOSTS = ['panel', 'options'];
 
 // The schema, background and interceptor changes for F7/F8/F9/PER-66/F10/PER-63
 // are other groups' work and are not in this tree. A test that can only pass
@@ -77,10 +77,10 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
     /** @param {{stub?: {canned?: object, drafts?: boolean}}} [extra] stand in for the background's side of explainMatch / the draft messages */
     async function openEditor(rule, { stub, payload } = {}) {
         if (rule) await h.saveRule(rule);
-        if (hostKind === 'overlay') {
+        if (hostKind === 'panel') {
             page = await h.openPage();
             if (stub) await ed.stubEditorFrame(page, setupStub(stub));
-            await h.openOverlay(page, payload || (rule ? { mode: 'edit', rule } : { mode: 'new' }));
+            await h.openInPanel(page, payload || (rule ? { mode: 'edit', rule } : { mode: 'new' }));
         } else {
             page = await h.browser.newPage();
             await page.setViewport({ width: 1100, height: 900 });
@@ -328,7 +328,7 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
         await ed.fill(page, 'tmTryUrl', 'http://x/');
         await ed.click(page, 'tmTryCheck');
         await waitFor(async () => /would not handle/.test(await tryText()), { label: 'the result' });
-        await page.keyboard.press('Escape'); // a clean form closes at once
+        await ed.where(page).keyboard.press('Escape'); // a clean form closes at once
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
     });
 
@@ -363,9 +363,9 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
         page.on('dialog', onDialog);
         await page.reload({ waitUntil: 'load' });
         page.off('dialog', onDialog);
-        if (hostKind === 'overlay') {
+        if (hostKind === 'panel') {
             if (stub && !realBackground) await ed.stubEditorFrame(page, setupStub(stub));
-            await h.openOverlay(page, { mode: 'new' });
+            await h.openInPanel(page, { mode: 'new' });
         }
         await waitFor(() => ed.isOpen(page), { label: 'the editor to open again' });
         await sleep(200);
@@ -433,7 +433,7 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
         await waitFor(async () => (await storedDraft()) !== null, { timeout: 4000, label: 'the draft' });
         await reloadAndReopen({ stub: draftStub });
         await waitFor(async () => (await bannerText()) !== null, { label: 'the offer' });
-        await page.keyboard.press('Escape');
+        await ed.where(page).keyboard.press('Escape');
         await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
         await waitFor(async () => (await storedDraft()) === null, { label: 'the draft to be cleared' });
     });
@@ -488,7 +488,7 @@ describe.each(HOSTS)('B2 editor fields — %s host', (hostKind) => {
     });
 });
 
-describe('PER-60 captured response panel (overlay host, as the popup opens it)', () => {
+describe('PER-60 captured response panel (in the side panel, as the popup opens it)', () => {
     let h;
     let page;
 
@@ -499,7 +499,7 @@ describe('PER-60 captured response panel (overlay host, as the popup opens it)',
 
     async function openWithReference(referenceBody) {
         page = await h.openPage();
-        await h.openOverlay(page, { mode: 'new', ...(referenceBody === undefined ? {} : { referenceBody }) });
+        await h.openInPanel(page, { mode: 'new', ...(referenceBody === undefined ? {} : { referenceBody }) });
         await waitFor(() => ed.isOpen(page), { label: 'the editor to open' });
         await sleep(150);
     }
@@ -535,15 +535,15 @@ describe('PER-60 captured response panel (overlay host, as the popup opens it)',
     test('it can be collapsed and expanded with the keyboard, and typing into it changes nothing', async () => {
         await openWithReference('hello');
         await ed.inShadow(page, (root) => root.getElementById('tmRefToggle').focus());
-        await page.keyboard.press('Enter');
+        await ed.where(page).keyboard.press('Enter');
         expect((await panel()).expanded).toBe('false');
         expect((await panel()).boxVisible).toBe(false);
-        await page.keyboard.press('Space');
+        await ed.where(page).keyboard.press('Space');
         expect((await panel()).expanded).toBe('true');
         expect((await panel()).boxVisible).toBe(true);
 
         await ed.inShadow(page, (root) => root.getElementById('tmRefBody').focus());
-        await page.keyboard.type('zzz');
+        await ed.where(page).keyboard.type('zzz');
         expect((await panel()).value).toBe('hello');
     });
 

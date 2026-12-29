@@ -50,7 +50,7 @@
     /**
      * CQ-10: the rule-schema limits, in one place.
      *
-     * 30000 was written as a bare literal in content/overlay.js and
+     * 30000 was written as a bare literal in the old overlay editor and
      * service_worker/background.js, and named only in options/options.js —
      * three copies of one product decision, so raising the cap would have
      * meant finding all three. Same for the 100-599 status range.

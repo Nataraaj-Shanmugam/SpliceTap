@@ -4240,7 +4240,7 @@
         chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             // Only claim messages this relay actually handles. Returning true
             // unconditionally would hold the response channel open for other
-            // listeners' messages (e.g. the rule overlay's openRuleOverlay).
+            // listeners' messages.
             if (request && request.type === 'howMany') { // feature 25
                 if (tools) tabEvent({ kind: 'total', n: tools.count() }, 'total');
                 flushLogQueue();

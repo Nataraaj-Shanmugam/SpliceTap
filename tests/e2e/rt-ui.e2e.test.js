@@ -52,10 +52,10 @@ describe('rt: UI defects', () => {
         return popup;
     }
 
-    async function openOverlay(payload, { viewport } = {}) {
+    async function openPanel(payload, { viewport } = {}) {
         page = await h.openPage();
         if (viewport) await page.setViewport(viewport);
-        await h.openOverlay(page, payload);
+        await h.openInPanel(page, payload);
         await waitFor(() => ed.isOpen(page), { label: 'the editor' });
         await sleep(200);
         return page;
@@ -73,7 +73,7 @@ describe('rt: UI defects', () => {
         test('Save from a capture hand-off enables the rule, and the page then gets the mock', async () => {
             await h.saveRule(captured());
             // What the popup's capture hand-off sends (popup.js handOffToEditor).
-            await openOverlay({ mode: 'edit', rule: captured(), referenceBody: '{"real":true}', fromCapture: true });
+            await openPanel({ mode: 'edit', rule: captured(), referenceBody: '{"real":true}', fromCapture: true });
             expect(await ed.value(page, 'tmEnabled')).toBe(true);
             await ed.fill(page, 'tmBody', '{"mocked":"yes"}');
             await ed.click(page, 'tmSave');
@@ -87,19 +87,19 @@ describe('rt: UI defects', () => {
         test('a reference body alone does not switch a rule on: only the capture hand-off does', async () => {
             const off = captured();
             await h.saveRule(off);
-            await openOverlay({ mode: 'edit', rule: off, referenceBody: '{"real":true}' });
+            await openPanel({ mode: 'edit', rule: off, referenceBody: '{"real":true}' });
             expect(await ed.value(page, 'tmEnabled')).toBe(false);
         });
 
         test('editing an already-off rule with no capture keeps it off', async () => {
             const off = captured();
             await h.saveRule(off);
-            await openOverlay({ mode: 'edit', rule: off });
+            await openPanel({ mode: 'edit', rule: off });
             expect(await ed.value(page, 'tmEnabled')).toBe(false);
         });
 
         test('the enabled switch is in view at the top of the editor, in every mode', async () => {
-            await openOverlay({ mode: 'new' }, { viewport: { width: 900, height: 700 } });
+            await openPanel({ mode: 'new' }, { viewport: { width: 900, height: 700 } });
             for (const type of ['mock', 'block', 'headers']) {
                 await ed.fill(page, 'tmType', type);
                 const box = await ed.inShadow(page, (root) => {
@@ -113,33 +113,13 @@ describe('rt: UI defects', () => {
         });
 
         test('the saved toast says when the rule was saved switched off', async () => {
-            await openOverlay({ mode: 'new' });
+            await openPanel({ mode: 'new' });
             await ed.fill(page, 'tmName', 'Off rule');
             await ed.fill(page, 'tmUrl', '*/api/off*');
             await ed.fill(page, 'tmEnabled', false);
             await ed.click(page, 'tmSave');
             await waitFor(async () => (await stored()).length === 1, { label: 'the save' });
-            const text = await waitFor(() => page.evaluate(() => {
-                const host = document.getElementById('splicetap-toast-host');
-                return host ? 'present' : '';
-            }), { label: 'the toast host' });
-            expect(text).toBe('present');
-            // The toast sits in a closed shadow root: read it through CDP.
-            const toast = await waitFor(async () => {
-                const cdp = await page.createCDPSession();
-                try {
-                    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-                    const out = [];
-                    const walk = (n) => {
-                        if (n.nodeType === 3) out.push(n.nodeValue);
-                        for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) walk(c);
-                    };
-                    walk(root);
-                    return out.find((t) => /Rule saved/.test(t));
-                } finally {
-                    await cdp.detach().catch(() => {});
-                }
-            }, { label: 'toast text' });
+            const toast = await waitFor(async () => { const t = await ed.inEditorFrame(page, `Array.from(document.querySelectorAll('.toast'), (e) => e.textContent).join(' ')`); return /Saved/.test(t) ? t : null; }, { label: 'the word that it is saved' });
             expect(toast).toMatch(/switched off/);
         });
     });
@@ -205,7 +185,7 @@ describe('rt: UI defects', () => {
 
     // ---------------------------------------------------------------- RD-6 ---
     test('RD-6: a save error after Try a URL leaves the dialog header in view', async () => {
-        await openOverlay({ mode: 'new' }, { viewport: { width: 900, height: 600 } });
+        await openPanel({ mode: 'new' }, { viewport: { width: 900, height: 600 } });
         await ed.fill(page, 'tmName', 'Scroll');
         await ed.fill(page, 'tmUrl', '*/api/users*');
         await ed.click(page, 'tmTryCheck');
@@ -230,54 +210,21 @@ describe('rt: UI defects', () => {
     });
 
     // ---------------------------------------------------------------- RD-7 ---
-    test('RD-7: the page behind the editor does not scroll, and is restored exactly on close', async () => {
+    test('RD-7: the page beside the editor is as it was: it scrolls, and nothing of its style changed', async () => {
         page = await h.openPage();
-        await page.evaluate(() => {
-            const tall = document.createElement('div');
-            tall.style.cssText = 'height:4000px;width:10px';
-            document.body.appendChild(tall);
-            document.documentElement.style.setProperty('overflow-y', 'scroll');
-            window.scrollTo(0, 120);
-        });
-        const before = await page.evaluate(() => ({
-            y: window.scrollY,
-            overflowY: document.documentElement.style.overflowY,
-            overflow: document.documentElement.style.overflow,
-            paddingRight: document.documentElement.style.paddingRight,
-            // The page content's laid-out width. (documentElement.clientWidth
-            // is the viewport minus its scrollbar, so it grows to the full
-            // viewport whenever overflow is hidden, padding or not.)
-            width: document.body.getBoundingClientRect().width
-        }));
-        expect(before.y).toBe(120);
-        await h.openOverlay(page, { mode: 'new' });
+        await page.evaluate(() => { const tall = document.createElement('div'); tall.style.cssText = 'height:4000px;width:10px'; document.body.appendChild(tall); });
+        const look = () => page.evaluate(() => ({ style: document.documentElement.getAttribute('style'), width: document.body.getBoundingClientRect().width, nodes: document.querySelectorAll('*').length }));
+        const before = await look();
+        await h.openInPanel(page, { mode: 'new' });
         await waitFor(() => ed.isOpen(page), { label: 'the editor' });
-        await sleep(300);
-        const during = await page.evaluate(() => ({ width: document.body.getBoundingClientRect().width, overflow: window.getComputedStyle(document.documentElement).overflowY }));
-        expect(during.overflow).toBe('hidden');
-        // Wheel over the backdrop, then the keyboard, then touch-style scrollBy: the page stays put.
-        await page.mouse.move(20, 300);
-        await page.mouse.wheel({ deltaY: 600 });
-        await sleep(300);
-        await page.evaluate(() => window.scrollBy(0, 0));
-        expect(await page.evaluate(() => window.scrollY)).toBe(120);
-        // No layout jump: the content width is what it was with the scrollbar.
-        expect(Math.abs(during.width - before.width)).toBeLessThanOrEqual(1);
-        await ed.click(page, 'tmCancel');
-        await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' });
-        await sleep(500);
-        const after = await page.evaluate(() => ({
-            y: window.scrollY,
-            overflowY: document.documentElement.style.overflowY,
-            overflow: document.documentElement.style.overflow,
-            paddingRight: document.documentElement.style.paddingRight
-        }));
-        expect(after).toEqual({ y: 120, overflowY: before.overflowY, overflow: before.overflow, paddingRight: before.paddingRight });
+        expect(await look()).toEqual(before);
+        await page.evaluate(() => window.scrollTo(0, 500));
+        expect(await page.evaluate(() => window.scrollY)).toBe(500);
     });
 
     // ---------------------------------------------------------------- RD-8 ---
     test('RD-8: at 640x360 the whole dialog fits and Save and Cancel are in view', async () => {
-        await openOverlay({ mode: 'new' }, { viewport: { width: 640, height: 360 } });
+        await openPanel({ mode: 'new' }, { viewport: { width: 640, height: 360 } });
         const g = await ed.inShadow(page, (root) => {
             const r = (id) => root.getElementById(id).getBoundingClientRect();
             const backdrop = root.querySelector('.tm-backdrop');
@@ -304,7 +251,7 @@ describe('rt: UI defects', () => {
 
     // ---------------------------------------------------------------- RD-9 ---
     test('RD-9: header and query rules say they leave page loads alone unless Pages is ticked', async () => {
-        await openOverlay({ mode: 'new' });
+        await openPanel({ mode: 'new' });
         const visible = () => ed.inShadow(page, (root) => {
             const el = root.getElementById('tmPagesHint');
             return !!el && el.offsetParent !== null && el.textContent;

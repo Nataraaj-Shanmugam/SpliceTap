@@ -1,6 +1,6 @@
 /**
  * Batch 3, group G5 (editor), end to end, in both hosts of the one editor (the
- * in-page overlay: CLOSED shadow root driven through CDP; the options page:
+ * side panel; the manager's page:
  * OPEN root): PER-64 row editors, PER-61 whole-site Save guard, the Group
  * select, PER-65 Versions. Real trusted input throughout. The pure mapping and
  * the DOM behaviour are in tests/b3-editor.test.js.
@@ -9,7 +9,7 @@
 const { launch, waitFor, sleep, auditA11y } = require('./harness');
 const ed = require('./editor-driver');
 
-const HOSTS = ['overlay', 'options'];
+const HOSTS = ['panel', 'options'];
 
 // The background's group messages (getRules groups) are stubbed in the world the
 // editor runs in where a test needs a group; the history messages are NOT (BUG-2). A test that can only pass against the real
@@ -58,10 +58,10 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
 
     async function openEditor(rule, { stub } = {}) {
         if (rule) await h.saveRule(rule);
-        if (hostKind === 'overlay') {
+        if (hostKind === 'panel') {
             page = await h.openPage();
             if (stub) await ed.stubEditorFrame(page, setupStub(stub));
-            await h.openOverlay(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
+            await h.openInPanel(page, rule ? { mode: 'edit', rule } : { mode: 'new' });
         } else {
             page = await h.browser.newPage();
             await page.setViewport({ width: 1100, height: 900 });
@@ -93,7 +93,7 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
             return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
         }, selector);
         if (!point) throw new Error('nothing matches ' + selector);
-        await page.mouse.click(point.x, point.y);
+        await ed.where(page).mouse.click(point.x, point.y);
     }
 
     /** Type into one cell of a row, the way a person does: focus it, then the keyboard. */
@@ -106,8 +106,8 @@ describe.each(HOSTS)('B3 editor — %s host', (hostKind) => {
             return true;
         }, key, n, field);
         if (!ok) throw new Error(`no ${field} in ${key} row ${n}`);
-        await page.keyboard.press('Backspace');
-        await page.keyboard.type(text);
+        await ed.where(page).keyboard.press('Backspace');
+        await ed.where(page).keyboard.type(text);
     }
 
     const focusedLabel = () => ed.inShadow(page, (root) => (root.activeElement && root.activeElement.getAttribute('aria-label')) || null);

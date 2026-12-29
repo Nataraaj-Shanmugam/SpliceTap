@@ -280,8 +280,7 @@ describe('PER-6: what a content script may ask the background for', () => {
         expect((await send({ type: 'logCapture', entry: null }, page)).success).toBe(true);
     });
 
-    // SWS-5: the in-page editor is an extension page now (options/embed.html),
-    // so nothing a page's renderer can run may save, overwrite or explain a
+    // SWS-5: nothing of the editor is in a page (feature 21), so nothing a page's renderer can run may save, overwrite or explain a
     // rule, or touch a draft — top frame or not.
     test.each([0, 3])('saveRule, explainMatch and the draft messages are refused from a content script (frame %i)', async (frameId) => {
         const { mock, send } = await setup({ initial: { spliceTapRules: [mockRule('a')] } });
@@ -291,7 +290,7 @@ describe('PER-6: what a content script may ask the background for', () => {
         expect(await send({ type: 'saveRule', rule: mockRule('b') }, page)).toEqual(refused);
         expect(await send({ type: 'saveRule', rule: { ...mockRule('a'), name: 'OVERWRITTEN' } }, page)).toEqual(refused);
         expect(await send({ type: 'explainMatch', ruleId: 'a' }, page)).toEqual(refused);
-        for (const type of ['saveEditorDraft', 'getEditorDraft', 'clearEditorDraft', 'createEditorSession', 'claimEditorSession']) {
+        for (const type of ['saveEditorDraft', 'getEditorDraft', 'clearEditorDraft']) {
             expect(await send({ type, draft: {}, tabId: 1 }, page)).toEqual(refused);
         }
         expect(mock.raw.spliceTapRules.map((r) => [r.id, r.name])).toEqual([['a', mockRule('a').name]]);

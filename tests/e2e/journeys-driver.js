@@ -33,6 +33,9 @@ async function openPopup(h, on) {
     popup.on('pageerror', (e) => h.record({ where: 'popup', text: 'pageerror: ' + e.message }));
     popup.on('console', (m) => { if (m.type() === 'error') h.record({ where: 'popup', text: m.text() }); });
     await popup.setViewport(POPUP_SIZE);
+    // A test cannot look into Chrome's own side panel, so the browser says no
+    // and the same page opens in a tab. (With a real one: plan-popup.e2e.test.js.)
+    await popup.evaluateOnNewDocument(() => { chrome.sidePanel.open = async () => { throw new Error('No side panel in this test'); }; });
     if (tab) {
         await popup.evaluateOnNewDocument((active) => {
             const query = chrome.tabs.query.bind(chrome.tabs);
@@ -61,7 +64,7 @@ async function clickAndClose(popup, selector) {
     await closed;
 }
 
-const editorOpen = (page) => waitFor(() => ed.isOpen(page), { timeout: 10000, label: 'the editor to open' });
+const editorOpen = (page) => waitFor(async () => { await ed.findPanel(page); return ed.isOpen(page); }, { timeout: 10000, label: 'the editor to open' });
 async function editorClosed(page) {
     await waitFor(async () => !(await ed.isOpen(page)), { label: 'the editor to close' }).catch(async (error) => {
         throw new Error(`${error.message}; the editor says: ${await ed.errorText(page).catch(() => '?')}`);
@@ -98,24 +101,35 @@ async function press(page, target) {
 const storedRules = async (h) => (await h.bg({ type: 'getRules' })).rules;
 const storedGroups = async (h) => (await h.bg({ type: 'getRules' })).groups;
 
-/** Paste into the popup's import box, as a paste does: at once, with one input event. */
-async function pasteImport(popup, text) {
-    await popup.click('#tabData');
-    await popup.click('#importToggleBtn');
-    await popup.waitForSelector('#importPanel:not([hidden])');
-    await popup.$eval('#importJson', (el, v) => {
-        el.value = v;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-    }, text);
+/** The manager at one of its sections. */
+async function openManager(h, section) {
+    const manager = await h.browser.newPage();
+    manager.on('pageerror', (e) => h.record({ where: 'manager', text: 'pageerror: ' + e.message }));
+    await manager.setViewport({ width: 1200, height: 900 });
+    await manager.goto(h.extUrl(`options/options.html#${section}`), { waitUntil: 'load' });
+    await manager.waitForSelector('#main h2');
+    return manager;
 }
 
-/** Paste another tool's export and convert it; returns what the report says. */
-async function convertImport(popup, text) {
-    await pasteImport(popup, text);
-    await popup.waitForSelector('#importConvertBtn:not([hidden])');
-    await popup.click('#importConvertBtn');
-    await popup.waitForSelector('#importReport:not([hidden])');
-    return textOf(popup, '#importReport');
+/** Give the manager a file's text, as a paste does. Its answer is a review, or #importError. */
+async function readIn(manager, text) {
+    await manager.waitForSelector('#paste');
+    await manager.$eval('#paste', (el, v) => { el.value = v; }, text);
+    await manager.click('#readPaste');
+    await manager.waitForSelector('#review, #importError', { timeout: 10000 });
+}
+
+/**
+ * Bring a file in, with its folders and what is on in it (`keep`), or as it
+ * comes otherwise: off, in a new folder. Returns what the review said.
+ */
+async function bringIn(manager, text, { keep = true } = {}) {
+    await readIn(manager, text);
+    const review = await textOf(manager, '#main');
+    if (keep && await manager.$('#keepAsItWas')) await manager.click('#keepAsItWas');
+    await manager.click('#bringIn');
+    await manager.waitForSelector('#broughtIn', { timeout: 10000 });
+    return review;
 }
 
 /** Save the file a click downloads, and return its name and text. */
@@ -197,5 +211,5 @@ const mock = (id, over = {}) => ({
 
 module.exports = {
     tabAt, openPopup, textOf, shown, toasts, untilToast, cardNames, actionOn, clickAndClose, editorOpen, editorClosed, press,
-    storedRules, storedGroups, pasteImport, convertImport, download, openUnreachable, fireInWorker, copyWithWebRequest, mock
+    storedRules, storedGroups, openManager, readIn, bringIn, download, openUnreachable, fireInWorker, copyWithWebRequest, mock
 };

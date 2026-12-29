@@ -35,14 +35,6 @@ class SpliceTapPopup {
         // kept here (ruleId -> { valid, message }) rather than written onto the
         // rule objects, which are later saved back (Undo) and exported.
         this.checks = new Map();
-        // PER-62: what the last import skipped, shown inline until dismissed.
-        this.importReport = null;
-        // PER-62: replace-mode import needs a second, confirming click.
-        this.replaceArmed = false;
-        // B2-F6 / B3-IMPORTERS: set while the pasted text is an export from a
-        // tool a loaded importer can take: { id, label, count, importer,
-        // candidate } - which tool, how many rules, and what to hand convert().
-        this.importOffer = null;
         // B3-GROUPS: [{ id, name, enabled }] from getRules, and which group the
         // list is narrowed to ('' = all, 'none' = ungrouped, else a group id).
         this.groups = [];
@@ -66,6 +58,8 @@ class SpliceTapPopup {
 
             this.setupEventListeners();
             this.setupSearchEnhancements();
+            // Known before any press: the side panel opens only within one.
+            [this.here] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
 
             await this.loadData();
             // U-12: moved out of loadData()'s success branch so the real
@@ -363,19 +357,10 @@ class SpliceTapPopup {
         });
 
         // Data management (moved out of the options page)
-        this.addListener('exportRulesBtn', 'click', () => this.exportRules());
-        this.addListener('importToggleBtn', 'click', () => this.togglePanel('importPanel', 'importToggleBtn'));
-        this.addListener('importCancelBtn', 'click', () => this.togglePanel('importPanel', 'importToggleBtn', false));
-        this.addListener('importConfirmBtn', 'click', () => this.confirmImport());
-        // PER-62: the confirm button's wording follows the mode, and changing
-        // the mode or the JSON cancels a pending replace confirmation.
-        this.addListener('importMerge', 'change', () => this.updateImportMode());
-        this.addListener('importJson', 'input', () => {
-            this.disarmReplace();
-            this.scheduleImportCheck();
-        });
-        // B2-F6 / B3-IMPORTERS: the action that takes the place of the old "this is a Requestly export" message.
-        this.addListener('importConvertBtn', 'click', () => this.convertImport());
+        // One screen for everything that comes in, and one for everything that
+        // goes out (features 28 and 32): both are in the manager.
+        this.addListener('exportRulesBtn', 'click', () => this.openManager('export'));
+        this.addListener('importToggleBtn', 'click', () => this.openManager('import'));
         // B3-GROUPS
         this.setupGroupListeners();
         this.addListener('resetAllBtn', 'click', () => this.togglePanel('resetPanel', 'resetAllBtn'));
@@ -1060,7 +1045,11 @@ class SpliceTapPopup {
             // PER-61: the first-run screen offers the two real ways in.
             container.querySelectorAll('[data-empty-action]').forEach((btn) => {
                 btn.addEventListener('click', () => {
-                    if (btn.dataset.emptyAction === 'record') this.startRecording();
+                    const action = btn.dataset.emptyAction;
+                    if (action === 'record') this.startRecording();
+                    else if (action === 'calls') this.openInPanel({ do: 'show', what: 'calls' });
+                    else if (action === 'import') this.openManager('import');
+                    else if (action === 'practice') chrome.tabs.create({ url: 'https://nataraaj-shanmugam.github.io/SpliceTap/practice.html' });
                     else this.createNewRule();
                 });
             });
@@ -1461,7 +1450,7 @@ class SpliceTapPopup {
      * made overlapping rules unmanageable.
      *
      * Reorders against the authoritative list from the background rather than
-     * this popup's snapshot, which may predate a rule added from the overlay
+     * this popup's snapshot, which may predate a rule added from the side panel
      * while the popup was open, and persists via the bulk path so the whole
      * order is written atomically.
      */
@@ -1719,7 +1708,11 @@ class SpliceTapPopup {
                 <!-- PER-61: the first-run screen had no buttons; the only
                      way in was a footer control or an undocumented shortcut. -->
                 <div class="empty-actions">
-                    <button type="button" class="mini-btn is-primary empty-btn" data-empty-action="create">Create a rule</button>
+                    <!-- Feature 1: three starts, and the two from before. -->
+                    <button type="button" class="mini-btn is-primary empty-btn" data-empty-action="calls">See the calls on this page</button>
+                    <button type="button" class="mini-btn empty-btn" data-empty-action="import">Bring in a file</button>
+                    <button type="button" class="mini-btn empty-btn" data-empty-action="practice">Try the practice page</button>
+                    <button type="button" class="mini-btn empty-btn" data-empty-action="create">Create a rule</button>
                     <button type="button" class="mini-btn empty-btn" data-empty-action="record">Record a real response</button>
                 </div>
             </div>
@@ -1872,140 +1865,33 @@ class SpliceTapPopup {
      * Edit rule
      */
     async editRule(ruleId) {
-        const rule = this.rules.find(r => r.id === ruleId);
-        await this.openEditor(
-            { mode: 'edit', rule },
-            `options/options.html?editRule=${encodeURIComponent(ruleId)}`
-        );
+        await this.openInPanel({ do: 'edit', ruleId });
     }
 
     /**
-     * Open the in-page editor on the active tab and close the popup — or, when
-     * that is not possible, say why (PER-32) or fall back to the full editor.
+     * Feature 21: the editor is in the side panel. Chrome opens the panel only
+     * while the click still counts, so that is the first thing done; a browser
+     * without one gets the same page in a tab (the background does that).
      */
-    async openEditor(payload, optionsPath) {
-        const outcome = await this.openRuleOverlay(payload);
-        if (outcome.needsReload) {
-            // PER-32: an http(s) tab with no content script was open before
-            // SpliceTap was installed or updated. The editor cannot open there
-            // and, worse, rules would not apply until it reloads — so say so,
-            // instead of silently opening a different page and leaving the user
-            // to find out why their first rule does nothing.
-            this.renderReloadNotice(outcome.tabId);
-            return;
-        }
-        if (!outcome.opened) {
-            // Overlay can't be injected here (chrome://, Web Store, PDF viewer,
-            // etc.) — fall back to the full options editor in a tab.
-            await chrome.tabs.create({ url: chrome.runtime.getURL(optionsPath) });
-        }
-        window.close();
-    }
-
-    /**
-     * SWS-2: what the editor opens with goes to the background as a one-shot
-     * session for this tab; the tab's overlay is sent only the token, frames
-     * the editor page, and that page claims the session. Resolves the
-     * overlay's answer; rejects like tabs.sendMessage when the tab has no
-     * content script to receive it.
-     */
-    async sendEditorSession(tabId, payload) {
-        const session = await chrome.runtime.sendMessage({ type: 'createEditorSession', tabId, payload });
-        if (!session || !session.success || !session.token) return { success: false };
-        return chrome.tabs.sendMessage(tabId, { type: 'openRuleOverlay', token: session.token }, { frameId: 0 });
-    }
-
-    /**
-     * Ask the active tab's content script to show the in-page rule editor.
-     * Resolves { opened } — or { needsReload, tabId } when the tab is an
-     * ordinary web page that has no content script to ask (PER-32).
-     */
-    async openRuleOverlay(payload) {
-        let tab = null;
-        try {
-            [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (!tab || !tab.id || !/^https?:/i.test(tab.url || '')) {
-                return { opened: false };
-            }
-
-            let prefillUrl;
-            try {
-                prefillUrl = `*${new URL(tab.url).host}*`;
-            } catch (e) {
-                prefillUrl = undefined;
-            }
-
-            const response = await this.sendEditorSession(tab.id, { prefillUrl, ...payload });
-
-            return { opened: !!(response && response.success) };
-        } catch (error) {
-            // No content script on this page (or it hasn't loaded yet). On a
-            // page that could host one, a reload fixes it; on the Web Store and
-            // the like it never will, so those keep the options-page fallback.
-            const noReceiver = /Receiving end does not exist|Could not establish connection/i
-                .test(String(error && error.message));
-            if (noReceiver && tab && tab.id && this.canHostContentScript(tab.url)) {
-                return { opened: false, needsReload: true, tabId: tab.id };
-            }
-            return { opened: false };
-        }
-    }
-
-    /** http(s) pages Chrome lets extensions script — i.e. where a reload helps. */
-    canHostContentScript(url) {
-        try {
-            const u = new URL(url);
-            if (!/^https?:$/.test(u.protocol)) return false;
-            if (u.hostname === 'chromewebstore.google.com') return false;
-            if (u.hostname === 'chrome.google.com' && u.pathname.startsWith('/webstore')) return false;
-            return true;
-        } catch (error) {
+    async openInPanel(ask) {
+        const { sidePanel } = chrome;
+        // An async function runs at once up to its first await, and turns a
+        // refusal that is thrown into one that is answered.
+        const opened = sidePanel && sidePanel.open && this.here
+            ? (async () => sidePanel.open({ windowId: this.here.windowId }))().then(() => true, () => false)
+            : Promise.resolve(false);
+        const response = await this.sendMessage({ type: 'askPanel', tabId: this.here ? this.here.id : undefined, opened: await opened, ask });
+        if (!response || !response.success) {
+            this.showError((response && response.error) || 'The side panel could not be opened');
             return false;
         }
+        window.close();
+        return true;
     }
 
-    /**
-     * PER-32: "Reload this tab to start intercepting" with a Reload button.
-     * Sits under the header so it shows on every tab.
-     */
-    renderReloadNotice(tabId) {
-        const existing = document.getElementById('reloadNotice');
-        if (existing) existing.remove();
-
-        const header = document.querySelector('.header');
-        if (!header || !header.parentNode) return;
-
-        const notice = document.createElement('div');
-        notice.id = 'reloadNotice';
-        notice.className = 'site-access-notice reload-notice';
-        notice.setAttribute('role', 'note');
-
-        const text = document.createElement('span');
-        text.textContent = 'Reload this tab to start intercepting.';
-        notice.appendChild(text);
-
-        const reloadBtn = document.createElement('button');
-        reloadBtn.type = 'button';
-        reloadBtn.id = 'reloadTabBtn';
-        reloadBtn.className = 'site-access-grant-btn';
-        reloadBtn.textContent = 'Reload';
-        reloadBtn.addEventListener('click', async () => {
-            try {
-                await chrome.tabs.reload(tabId);
-                notice.remove();
-                this.showNotification('Tab reloaded — click New rule again');
-                const newRule = document.getElementById('newRuleBtn');
-                if (newRule) newRule.focus();
-            } catch (error) {
-                console.error('Failed to reload the tab:', error);
-                this.showError('Could not reload the tab');
-            }
-        });
-        notice.appendChild(reloadBtn);
-
-        header.parentNode.insertBefore(notice, header.nextSibling);
-        this.announce('Reload this tab to start intercepting.', 'info');
-        reloadBtn.focus();
+    openManager(section) {
+        chrome.tabs.create({ url: chrome.runtime.getURL(`options/options.html#${section}`) });
+        window.close();
     }
 
     /**
@@ -2312,7 +2198,8 @@ class SpliceTapPopup {
      * Create new rule
      */
     async createNewRule() {
-        await this.openEditor({ mode: 'new' }, 'options/options.html?action=new');
+        const url = (this.here && this.here.url) || '';
+        await this.openInPanel({ do: 'new', prefillUrl: /^https?:/i.test(url) ? `*${new URL(url).host}*` : undefined });
     }
 
     /**
@@ -2909,33 +2796,9 @@ class SpliceTapPopup {
         });
     }
 
-    /**
-     * PER-60: open the editor on the rule a capture just produced, on the active
-     * tab, with the captured body as a read-only reference. A tab with no content
-     * script (the "Receiving end does not exist" error, or a page that can't host
-     * one) gets the full editor in a new tab instead. The rule exists either way,
-     * so this never shows PER-32's reload notice: that would leave it unedited.
-     */
+    /** PER-60: the editor on the rule a capture just produced, with the captured body beside it. */
     async handOffToEditor(rule, referenceBody) {
-        let opened = false;
-        try {
-            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-            if (tab && typeof tab.id === 'number' && /^https?:/i.test(tab.url || '')) {
-                const response = await this.sendEditorSession(tab.id, { mode: 'edit', rule, referenceBody, fromCapture: true });
-                opened = !!(response && response.success);
-            }
-        } catch (error) {
-            opened = false; // no receiver: fall back below
-        }
-        if (!opened) {
-            try {
-                await chrome.tabs.create({ url: chrome.runtime.getURL(`options/options.html?editRule=${encodeURIComponent(rule.id)}&fromCapture=1`) });
-            } catch (error) {
-                console.warn('Could not open the editor for the new rule:', error);
-                return;
-            }
-        }
-        window.close();
+        await this.openInPanel({ do: 'edit', ruleId: rule.id, referenceBody, enableOnSave: true });
     }
 
     /** Path (no origin or query) of a captured URL, for button names. */
@@ -3064,95 +2927,6 @@ class SpliceTapPopup {
         }
     }
 
-    /**
-     * Refresh the Data/Stored-data rows. Storage size is read straight from
-     * chrome.storage rather than measured off `this.rules`, so it reflects
-     * settings, stats and backups too — not just the rule list.
-     */
-    async renderDataSection() {
-        const count = (this.rules || []).length;
-        const countEl = document.getElementById('exportCount');
-        if (countEl) countEl.textContent = String(count);
-        // B3-GROUPS: the export carries the groups too.
-        const groupsEl = document.getElementById('exportGroups');
-        if (groupsEl) {
-            const g = (this.groups || []).length;
-            groupsEl.textContent = g ? ` and ${this.helpers.plural(g, 'group')}` : '';
-        }
-
-        const infoEl = document.getElementById('storageInfo');
-        if (!infoEl) return;
-        try {
-            const bytes = await chrome.storage.local.getBytesInUse(null);
-            const kb = bytes / 1024;
-            const size = kb < 1 ? `${bytes} B` : (kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(1)} MB`);
-            infoEl.textContent = `${size} · ${count} rule${count === 1 ? '' : 's'}`;
-        } catch (error) {
-            infoEl.textContent = `${count} rule${count === 1 ? '' : 's'}`;
-        }
-    }
-
-    /**
-     * Download the current rules as JSON. A download does not need a file
-     * picker, so unlike import this works from the popup — and because the
-     * browser owns the transfer, it still completes if the popup closes.
-     */
-    exportRules() {
-        const rules = this.rules || [];
-        if (!rules.length) {
-            this.showError('No rules to export');
-            return;
-        }
-        // PER-62: hitCount and friends are this browser's own bookkeeping.
-        // Exporting them made a shared pack arrive with someone else's traffic
-        // counts ("40 hits" on a rule that has never run here).
-        // B3-GROUPS: { version: 2, rules, groups } once any group exists,
-        // otherwise the format this has always written.
-        const payload = this.helpers.exportPayload(
-            rules.map((rule) => this.stripRuntimeFields(rule)),
-            this.groups,
-            new Date().toISOString()
-        );
-        const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `splicetap-rules-${new Date().toISOString().slice(0, 10)}.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        // Revoking immediately can cancel the download in some builds; give
-        // the browser a moment to take ownership of the blob first.
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-        this.showNotification(`Exported ${rules.length} rule${rules.length === 1 ? '' : 's'}`);
-    }
-
-    /** Fields that describe this browser's use of a rule, not the rule. */
-    stripRuntimeFields(rule) {
-        const clean = { ...rule };
-        for (const key of ['hitCount', 'testStatus', 'testError', 'dnrRuleId']) delete clean[key];
-        return clean;
-    }
-
-    /**
-     * PER-62: a stable fingerprint of what a rule DOES — type, match and
-     * payload — ignoring identity and bookkeeping (id, name, enabled, dates,
-     * counters). Two rules with the same fingerprint are exact duplicates.
-     */
-    ruleSignature(rule) {
-        const IGNORED = new Set(['id', 'name', 'enabled', 'created', 'lastModified', 'contentModified', 'hitCount', 'testStatus', 'testError', 'dnrRuleId']);
-        const canon = (value) => {
-            if (Array.isArray(value)) return value.map(canon);
-            if (value && typeof value === 'object') {
-                return Object.keys(value).sort().reduce((out, key) => { out[key] = canon(value[key]); return out; }, {});
-            }
-            return value;
-        };
-        const body = {};
-        for (const key of Object.keys(rule)) if (!IGNORED.has(key)) body[key] = rule[key];
-        if (!body.type) body.type = 'mock'; // legacy v1 rules have no type
-        return JSON.stringify(canon(body));
-    }
-
     /** Show/hide an inline disclosure panel and sync its trigger's aria-expanded. */
     togglePanel(panelId, triggerId, show) {
         const panel = document.getElementById(panelId);
@@ -3161,506 +2935,11 @@ class SpliceTapPopup {
         const next = typeof show === 'boolean' ? show : panel.hidden;
         panel.hidden = !next;
         if (trigger) trigger.setAttribute('aria-expanded', String(next));
-        if (next && panelId === 'importPanel') {
-            this.updateImportMode();
-            const ta = document.getElementById('importJson');
-            if (ta) ta.focus();
-        }
         // A11Y-9: on close, send focus back to the control that opened the
         // panel. The Cancel button lives inside the panel being hidden, and
         // `.sub-panel[hidden]` sets display:none — so without this, focus falls
         // to <body> the instant it is clicked and the user loses their place.
         if (!next && trigger) trigger.focus();
-    }
-
-    /**
-     * PER-62: keep the confirm button's wording in step with the mode. With
-     * "Keep existing rules" off the import REPLACES everything, so the button
-     * says exactly what it will do, and a pending confirmation is cancelled.
-     */
-    updateImportMode() {
-        const merge = document.getElementById('importMerge');
-        const btn = document.getElementById('importConfirmBtn');
-        const convert = document.getElementById('importConvertBtn');
-        const warn = document.getElementById('importReplaceWarn');
-        const count = (this.rules || []).length;
-        const replacing = !!merge && !merge.checked && count > 0;
-        const offer = this.importOffer;
-
-        this.replaceArmed = 0;
-        // B2-F6 / B3-IMPORTERS: while the pasted text is another tool's export,
-        // "Convert N <Tool> rules" is the primary action and the plain Import
-        // (which could only refuse it) steps aside.
-        const style = (button, label) => {
-            button.textContent = label;
-            button.classList.toggle('is-danger', replacing);
-            button.classList.toggle('is-primary', !replacing);
-        };
-        if (btn) {
-            btn.hidden = !!offer;
-            style(btn, replacing ? `Replace all ${count} rule${count === 1 ? '' : 's'}` : 'Import');
-        }
-        if (convert) {
-            convert.hidden = !offer;
-            if (offer) {
-                style(convert, replacing
-                    ? `Replace all ${count} with ${offer.count} converted`
-                    : window.SpliceTapPopupHelpers.convertLabel(offer.count, offer.label));
-            }
-        }
-        const note = document.getElementById('importOffer');
-        if (note) {
-            note.hidden = !offer;
-            note.textContent = offer
-                ? `This looks like a ${offer.label} export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. SpliceTap converts what it can and lists anything it could not.`
-                : '';
-        }
-        if (warn) {
-            warn.hidden = true;
-            warn.textContent = '';
-        }
-    }
-
-    /**
-     * B2-F6: look at the pasted text a moment after the last keystroke and, if
-     * it is a Requestly export, offer to convert it. Nothing here can throw: a
-     * half-typed paste is simply not JSON yet.
-     */
-    scheduleImportCheck() {
-        clearTimeout(this._importCheckTimer);
-        this._importCheckTimer = setTimeout(() => this.refreshImportOffer({ announce: true }), 150);
-    }
-
-    /**
-     * Parse the import box. Returns one of
-     *   { empty: true }
-     *   { parsed, candidates: [parsed] }            JSON
-     *   { xml: true, candidates: [text, document] } markup (Charles exports are XML)
-     *   { error }                                   neither
-     * `candidates` are the forms an importer's detect() is tried with.
-     */
-    readImportJson() {
-        const ta = document.getElementById('importJson');
-        const raw = ((ta && ta.value) || '').trim();
-        if (!raw) return { empty: true };
-        try {
-            const parsed = JSON.parse(raw);
-            return { parsed, candidates: [parsed] };
-        } catch (error) {
-            if (!this.helpers.looksLikeXml(raw)) return { error };
-            // B3-IMPORTERS: Charles exports are XML. An importer gets the text and,
-            // if it parses, the document; a document that does not parse is not offered.
-            const candidates = [raw];
-            try {
-                const doc = new DOMParser().parseFromString(raw, 'text/xml');
-                if (!doc.getElementsByTagName('parsererror').length) candidates.push(doc);
-            } catch (parseError) {
-                // The text alone is still tried.
-            }
-            return { xml: true, raw, candidates };
-        }
-    }
-
-    /**
-     * Decide whether the box holds an export from a tool an importer is
-     * loaded for, and show or hide the "Convert N <Tool> rules" action to
-     * match. Returns the offer or null.
-     */
-    refreshImportOffer({ announce = false } = {}) {
-        const helpers = this.helpers;
-        const read = this.readImportJson();
-        let next = null;
-        if (read.candidates && !(read.parsed !== undefined && helpers.looksNative(read.parsed))) {
-            const hit = helpers.findImporter(helpers.availableImporters(), read.candidates);
-            if (hit) {
-                next = {
-                    id: hit.entry.id,
-                    label: hit.entry.label,
-                    importer: hit.entry.importer,
-                    candidate: hit.candidate,
-                    count: helpers.countImportable(hit.entry, hit.candidate)
-                };
-            }
-        }
-        const was = this.importOffer;
-        if (!next && !was) return null;
-        if (next && was && next.count === was.count && next.id === was.id) {
-            // Same tool, same size: keep the button, but convert what is in the box now.
-            this.importOffer = next;
-            return next;
-        }
-        this.importOffer = next;
-        // A replace confirmation was for the other action; start it over.
-        this.updateImportMode();
-        if (next && announce) {
-            this.announce(`This looks like a ${next.label} export with ${next.count} rule${next.count === 1 ? '' : 's'}. Use "${helpers.convertLabel(next.count, next.label)}" to import them.`, 'info');
-        }
-        return next;
-    }
-
-    /** Typing or toggling after the warning appeared cancels the confirmation. */
-    disarmReplace() {
-        if (this.replaceArmed) this.updateImportMode();
-    }
-
-    /** First click of a replace-mode import: say what is about to be lost. */
-    armReplace(count) {
-        // B2-F6: the Convert button is the primary action while it is showing.
-        const btn = document.getElementById(this.importOffer ? 'importConvertBtn' : 'importConfirmBtn');
-        const warn = document.getElementById('importReplaceWarn');
-        const noun = `${count} rule${count === 1 ? '' : 's'}`;
-        this.replaceArmed = count;
-        if (btn) {
-            btn.textContent = `Replace all ${noun} — confirm`;
-            btn.classList.add('is-danger');
-            btn.classList.remove('is-primary');
-        }
-        const message = `This deletes your ${noun} and cannot be undone. Click again to replace them, or tick "Keep existing rules".`;
-        if (warn) {
-            warn.textContent = message;
-            warn.hidden = false;
-        }
-        this.announce(message, 'error');
-    }
-
-    /**
-     * PER-62: say what the last import skipped and why, in the Data tab, until
-     * dismissed. It used to be a 3-second green toast with a count and no
-     * names; the background had already worked out each reason.
-     */
-    renderImportReport() {
-        const el = document.getElementById('importReport');
-        if (!el) return;
-        const report = this.importReport;
-        if (!report) {
-            el.hidden = true;
-            el.innerHTML = '';
-            return;
-        }
-
-        const skipped = report.skipped || [];
-        const warnings = report.warnings || [];
-        const converted = report.converted || [];
-        el.hidden = false;
-        el.className = `import-report${skipped.length ? ' is-error' : ''}`;
-        el.setAttribute('role', 'group');
-        el.setAttribute('aria-labelledby', 'importReportTitle');
-        const items = skipped.map((item) => `
-            <li><span class="ir-name">${this.escapeHtml(item.name || '(unnamed rule)')}</span><span class="ir-reason">${this.escapeHtml((item.errors || []).join('; ') || 'not valid')}</span></li>`).join('');
-        // B2-F6: a conversion report has three parts - converted, skipped with
-        // reasons, and warnings (the rule was kept, but behaves a little
-        // differently from Requestly's). A plain import only ever had the middle one.
-        const sectioned = !!report.conversion;
-        const warningItems = warnings.map((item) => `
-            <li><span class="ir-name">${this.escapeHtml(item.name || '(unnamed rule)')}</span><span class="ir-warn">${this.escapeHtml(item.message)}</span></li>`).join('');
-        const convertedItems = converted.map((name) => `<li>${this.escapeHtml(name || '(unnamed rule)')}</li>`).join('');
-        el.innerHTML = `
-            <h3 class="import-report-title" id="importReportTitle">${this.escapeHtml(report.summary)}</h3>
-            ${sectioned && convertedItems ? `<details class="import-report-converted"><summary>Converted (${converted.length})</summary><ul class="import-report-names">${convertedItems}</ul></details>` : ''}
-            ${items ? `${sectioned ? `<h4 class="import-report-heading">Skipped (${skipped.length})</h4>` : ''}<ul class="import-report-list">${items}</ul>` : ''}
-            ${warningItems ? `<h4 class="import-report-heading">Warnings (${warnings.length})</h4><ul class="import-report-list">${warningItems}</ul>` : ''}
-            <div class="sub-actions"><button type="button" class="mini-btn" id="importReportDismiss">Dismiss</button></div>`;
-        const dismiss = document.getElementById('importReportDismiss');
-        if (dismiss) {
-            dismiss.addEventListener('click', () => {
-                this.importReport = null;
-                this.renderImportReport();
-                const trigger = document.getElementById('importToggleBtn');
-                if (trigger) trigger.focus();
-            });
-        }
-    }
-
-    /**
-     * Parse pasted JSON and hand it to the background's bulk `setRules`,
-     * which validates each rule, skips the bad ones and allocates DNR ids —
-     * so this deliberately does not re-implement that validation.
-     *
-     * PER-5 / PER-62: "Keep existing rules" appends the import AFTER the rules
-     * already there (it used to put it first, so a teammate's broad mock
-     * silently out-ranked the user's own), skips exact duplicates instead of
-     * doubling every rule on a re-import, and reports every rule it did not
-     * import with its reason. Replace mode needs a second, confirming click.
-     */
-    async confirmImport() {
-        const ta = document.getElementById('importJson');
-        const read = this.readImportJson();
-        if (read.empty) {
-            this.showError('Paste some JSON first');
-            return;
-        }
-        if (read.error) {
-            this.showError('That is not valid JSON');
-            return;
-        }
-        const parsed = read.parsed;
-        // B3-IMPORTERS: markup is only ever for a converter; with none that
-        // recognises it, say so in terms of what was pasted, not "invalid JSON".
-        if (read.xml) {
-            const offered = this.refreshImportOffer({ announce: false });
-            if (offered) {
-                this.focusConvert(offered);
-                return;
-            }
-            this.showError(read.candidates.length < 2
-                ? 'That XML could not be read — is it complete?'
-                : 'That XML is not an export SpliceTap can convert (it reads Charles rewrite, map-remote and block-list exports).');
-            return;
-        }
-        const incoming = Array.isArray(parsed) ? parsed : parsed && parsed.rules;
-        // B3-GROUPS: a version 2 export carries its groups beside the rules.
-        const incomingGroups = (parsed && !Array.isArray(parsed) && Array.isArray(parsed.groups)) ? parsed.groups : [];
-
-        // A Requestly export (rules with `ruleType` and `pairs`, plus group
-        // objects) is well-formed — just not SpliceTap's schema. It used to be
-        // reported as "Imported 0 rules, skipped N invalid", which tells
-        // someone switching tools their file is broken.
-        // B2-F6: and then it was explained but not converted. With the
-        // converter loaded, the explanation is now the "Convert N Requestly
-        // rules" action; this click shows it (the paste already did, if the
-        // box saw the input event) and hands focus to it.
-        const offer = this.refreshImportOffer({ announce: false });
-        if (offer) {
-            this.focusConvert(offer);
-            return;
-        }
-        if (!Array.isArray(incoming) || !incoming.length) {
-            this.showError('No rules found in that JSON');
-            return;
-        }
-        const isRequestlyItem = (item) => item && typeof item === 'object'
-            && (Array.isArray(item.pairs) && typeof item.ruleType === 'string' || item.objectType === 'group');
-        if (incoming.some(isRequestlyItem)) {
-            // The converter did not load (src/importers/requestly.js), so all that can be done is say what the file is.
-            this.showError('This looks like a Requestly export, but the converter is not available here — nothing was imported.');
-            return;
-        }
-
-        await this.importRules(incoming, { ta, groups: incomingGroups });
-    }
-
-    /** Point the user at the Convert action and say what it will do. */
-    focusConvert(offer) {
-        this.announce(`This looks like a ${offer.label} export with ${offer.count} rule${offer.count === 1 ? '' : 's'}. Use "${this.helpers.convertLabel(offer.count, offer.label)}" to import them.`, 'info');
-        const convert = document.getElementById('importConvertBtn');
-        if (convert) convert.focus();
-    }
-
-    /**
-     * B2-F6 / B3-IMPORTERS: the "Convert N <Tool> rules" action. Runs the
-     * converter over what is in the box now, then imports the result through
-     * the same append-and-dedupe path as any other import; the conversion
-     * report (converted / skipped with reasons / warnings) lands in the
-     * persistent import-report area. Groups the converter returns (Requestly)
-     * are imported with the rules.
-     */
-    async convertImport() {
-        const ta = document.getElementById('importJson');
-        const helpers = this.helpers;
-        const was = this.importOffer;
-        const offer = this.refreshImportOffer({ announce: false });
-        if (!offer) {
-            // The text changed under the button, or the converter is gone.
-            this.showError(`That is no longer a${was && /^[AEIOU]/i.test(was.label) ? 'n' : ''} ${(was && was.label) || 'Requestly'} export`);
-            return;
-        }
-
-        let result;
-        try {
-            result = helpers.normalizeConversion(offer.importer.convert(offer.candidate));
-        } catch (error) {
-            // Handled: the user is told below, so this is a warning, not a crash.
-            console.warn(`${offer.label} conversion failed:`, error);
-            this.showError(`Could not convert the ${offer.label} rules: ${error && error.message ? error.message : 'unexpected error'}`);
-            return;
-        }
-
-        const conversion = {
-            tool: offer.label,
-            total: Math.max(offer.count,result.rules.length + result.skipped.length),
-            converted: result.rules.length,
-            skipped: result.skipped.map((item) => ({ name: item.name, errors: [item.reason], notConverted: true })),
-            warnings: result.warnings,
-            names: result.rules.map((rule) => rule.name)
-        };
-        await this.importRules(result.rules, { ta, conversion, groups: result.groups });
-    }
-
-    /**
-     * The shared back half of every import: fresh ids on merge, exact
-     * duplicates skipped, the background's own validation, and the report.
-     * `conversion` is set when the rules came out of a converter.
-     * B3-GROUPS: `groups` are the groups that came with the file (a version 2
-     * export, or Requestly's). Merge mode appends the ones that are new by id
-     * or name and sends the union; replace mode sends them as the whole set.
-     */
-    async importRules(incoming, { ta, conversion = null, groups = [] } = {}) {
-        const merge = document.getElementById('importMerge');
-        const keepExisting = merge ? merge.checked : true;
-
-        // Re-fetch before merging: `this.rules` is a snapshot that may predate
-        // rules added from the overlay or another surface while this popup was
-        // open, and "keep existing" promises not to lose those. Replace mode
-        // needs the live count too, for its confirmation.
-        let existing = [];
-        let existingGroups = this.groups || [];
-        try {
-            const fresh = await this.sendMessage({ type: 'getRules' });
-            existing = (fresh && fresh.success && Array.isArray(fresh.rules)) ? fresh.rules : (this.rules || []);
-            if (fresh && fresh.success && Array.isArray(fresh.groups)) existingGroups = fresh.groups;
-        } catch (error) {
-            existing = this.rules || [];
-        }
-
-        // B2-F6: a conversion that produced nothing replaces nothing, so it
-        // has no loss to confirm.
-        const nothingToWrite = !!conversion && incoming.length === 0;
-        if (!keepExisting && existing.length > 0 && !nothingToWrite && this.replaceArmed !== existing.length) {
-            this.armReplace(existing.length);
-            return;
-        }
-
-        // What the converter itself left out comes first in the report.
-        const skipped = conversion ? conversion.skipped.slice() : [];
-        const known = new Map(); // fingerprint -> name of the rule that holds it
-        if (keepExisting) {
-            for (const rule of existing) {
-                if (rule && typeof rule === 'object') known.set(this.ruleSignature(rule), rule.name);
-            }
-        }
-
-        // B3-GROUPS: which groups the import leaves behind, and where an
-        // incoming group is one the user already has (by id or name) its rules
-        // join that group instead of making a twin.
-        const plan = this.helpers.planGroupImport(existingGroups, groups, { merge: keepExisting });
-        for (const item of plan.skipped) skipped.push(item);
-        // BUG-4: a group whose on/off state differs from the same-named one
-        // here is imported as its own group; say so in the report.
-        const groupNotes = (plan.separated || []).map((s) => ({
-            name: s.name,
-            message: `The imported group "${s.name}" is switched ${s.enabled ? 'on' : 'off'} but your existing group of that name is switched ${s.enabled ? 'off' : 'on'}, so its rules were put in a separate group, "${s.into}", which keeps the imported state (they were not added to your existing group).`
-        }));
-
-        // Fresh ids on merge so imported rules can never collide with, and
-        // therefore overwrite, a rule already stored under the same id.
-        const prepared = [];
-        for (const original of incoming) {
-            if (!original || typeof original !== 'object' || Array.isArray(original)) {
-                skipped.push({ name: '', errors: ['Not a rule object'] });
-                continue;
-            }
-            const rule = this.helpers.carryRuleGroup(original, plan.remap, plan.groups);
-            const signature = this.ruleSignature(rule);
-            if (known.has(signature)) {
-                skipped.push({ name: rule.name, errors: [`Exact duplicate of "${known.get(signature)}"`], duplicate: true });
-                continue;
-            }
-            known.set(signature, rule.name);
-
-            const next = {
-                ...this.stripRuntimeFields(rule),
-                id: keepExisting || !rule.id ? this.generateId() : rule.id
-            };
-            // Same collision as duplicating a rule (PROD-1): exports carry
-            // dnrRuleId, and setRules only allocates one when it is missing.
-            // Re-importing alongside the originals would hand Chrome two DNR
-            // rules with the same id, which rejects the entire batch and takes
-            // every headers/queryparams rule down with it. The id is an
-            // internal allocation, never user data, so always re-issue it.
-            // (stripRuntimeFields drops it, and the counters of whoever
-            // exported the file.)
-            prepared.push(next);
-        }
-
-        if (!prepared.length) {
-            // Everything was a duplicate or malformed: nothing to write.
-            this.finishImport({ added: 0, skipped, replaced: 0, ta, dnrWarning: undefined, conversion });
-            return;
-        }
-
-        try {
-            const message = {
-                type: 'setRules',
-                rules: keepExisting ? [...existing, ...prepared] : prepared
-            };
-            // B3-GROUPS: replace mode replaces the groups too (an import with
-            // none clears them); merge mode sends the union, and only when the
-            // file brought groups, so a background without groups never sees the key.
-            if (!keepExisting) message.groups = plan.groups;
-            else if (groups.length) message.groups = plan.groups;
-            const response = await this.sendMessage(message);
-            if (!response || !response.success) {
-                this.showError(`Import failed${response && response.error ? `: ${response.error}` : ''}`);
-                return;
-            }
-            this.rules = response.rules || [];
-            if (Array.isArray(response.groups)) this.groups = response.groups;
-            else if (message.groups) this.groups = message.groups;
-
-            // PER-27: the background names each rule it refused and why.
-            const rejected = this.normalizeRejected(response.rejected);
-            const landed = new Set(this.rules.map((r) => r.id));
-            const added = Array.isArray(response.rules)
-                ? prepared.filter((r) => landed.has(r.id)).length
-                : prepared.length - rejected.length;
-            this.finishImport({
-                added,
-                skipped: skipped.concat(rejected),
-                replaced: keepExisting ? 0 : existing.length,
-                ta,
-                dnrWarning: response.dnrWarning,
-                conversion,
-                groupsAdded: plan.added,
-                groupNotes
-            });
-        } catch (error) {
-            console.error('Import failed:', error);
-            this.showError('Import failed');
-        }
-    }
-
-    /** Summarise an import: toast it, record the details, refresh the views. */
-    finishImport({ added, skipped, replaced, ta, dnrWarning, conversion = null, groupsAdded = 0, groupNotes = [] }) {
-        const duplicates = skipped.filter((item) => item.duplicate).length;
-        const notConverted = skipped.filter((item) => item.notConverted).length;
-        const invalid = skipped.length - duplicates - notConverted;
-        const summary = window.SpliceTapPopupHelpers.importSummary({
-            added, replaced, duplicates, notConverted, invalid, groupsAdded,
-            ...(conversion ? { total: conversion.total, converted: conversion.converted, tool: conversion.tool } : {})
-        });
-
-        // B2-F6: a conversion always leaves a report (what became what, and any
-        // warnings), even when nothing was skipped; a plain import only when it skipped something.
-        this.importReport = (skipped.length || conversion || groupNotes.length)
-            ? {
-                summary,
-                skipped,
-                ...(conversion ? { conversion: true, converted: conversion.names } : {}),
-                ...((conversion || groupNotes.length) ? { warnings: ((conversion && conversion.warnings) || []).concat(groupNotes) } : {})
-            }
-            : null;
-        this.renderImportReport();
-
-        // CQ-3: an imported headers/queryparams rule can be stored yet
-        // rejected by declarativeNetRequest, which previously left the user
-        // with an unqualified success message for a rule that never applies.
-        if (dnrWarning) {
-            this.showError(`${summary} — but the network-layer rules could not be applied: ${dnrWarning}`);
-        } else if (skipped.length) {
-            // Error styling whenever anything was left out (PER-62).
-            this.showError(summary);
-        } else {
-            this.showNotification(summary);
-        }
-
-        if (ta) ta.value = '';
-        this.refreshImportOffer({ announce: false }); // the box is empty now: no offer
-        this.togglePanel('importPanel', 'importToggleBtn', false);
-        this.updateImportMode();
-        this.applySearchFilter();
-        this.updateStatus();
-        this.updateTabCount();
-        this.renderDataSection();
     }
 
     /**
@@ -3689,8 +2968,6 @@ class SpliceTapPopup {
             // it. Re-render from the (now empty) state instead, say it once
             // through the live region, and park focus on the tab strip.
             this.checks.clear();
-            this.importReport = null;
-            this.renderImportReport();
             this.captures = [];
             const search = document.getElementById('searchInput');
             if (search) search.value = '';
@@ -3797,13 +3074,13 @@ class SpliceTapPopup {
             // first, and only fall through to closing the popup when there is
             // nothing left to dismiss.
             // B3-GROUPS: only a panel that is actually on screen counts (the
-            // group form lives in the Rules pane, the import panel in Data).
+            // group form lives in the Rules pane).
             const openPanel = Array.from(document.querySelectorAll('.sub-panel:not([hidden])'))
                 .find((el) => el.getClientRects().length > 0);
             if (openPanel) {
                 if (openPanel.id === 'groupForm') this.closeGroupForm();
                 else if (openPanel.id === 'groupDeletePanel') this.closeGroupDelete();
-                else this.togglePanel(openPanel.id, openPanel.id === 'importPanel' ? 'importToggleBtn' : 'resetAllBtn', false);
+                else this.togglePanel(openPanel.id, 'resetAllBtn', false);
                 return;
             }
             if (document.querySelector('.rule-panel')) {
