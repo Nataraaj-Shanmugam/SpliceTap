@@ -22,12 +22,8 @@ const ORDER = { url: 0, host: 1, path: 2, query: 3, method: 4, graphql: 5, pageD
 
 /** The rules in the setup that answer this call, by the same walk the page makes. */
 function answeredBy(rules, request) {
-    if (typeof Matcher.findMatchingPlan === 'function') {
-        const plan = Matcher.findMatchingPlan(rules.filter((r) => PAGE_TYPES.includes(r.type || 'mock')), request);
-        return plan ? [plan.answer, plan.where, plan.wait].filter(Boolean) : [];
-    }
-    const one = Matcher.findMatchingRule(rules, request);
-    return one ? [one] : [];
+    const plan = Matcher.findMatchingPlan(rules.filter((r) => PAGE_TYPES.includes(r.type || 'mock')), request);
+    return plan ? [plan].concat(plan.also ? [plan.also.where, plan.also.wait] : []).filter(Boolean) : [];
 }
 
 /**
@@ -49,7 +45,8 @@ export function explain(world, call) {
         const network = Dnr.isDnrRule(rule);
         const acting = inSetup.get(rule.id);
         // With its values filled in, as it would act.
-        const shown = acting || rule;
+        // A value nobody gave stands for anything: that it is missing is what counts.
+        const shown = acting || (problems.has(rule.id) ? JSON.parse(JSON.stringify(rule).replace(/{{\s*env\.[^{}]*}}/g, '*')) : rule);
         const { checks } = Matcher.explainRuleMatch(Object.assign({}, shown, { match: Object.assign({}, shown.match, { callFilter: undefined }) }), request);
         const failed = checks.filter((c) => !c.ok).sort((a, b) => (ORDER[a.condition] === undefined ? 20 : ORDER[a.condition]) - (ORDER[b.condition] === undefined ? 20 : ORDER[b.condition]));
         const met = checks.length - failed.length;
@@ -159,7 +156,7 @@ export const EXPLAIN_MESSAGES = {
     },
 
     /** One of the offered changes. */
-    async fixRule(request) {
+    async fixRule(request, sender) {
         const fix = request.fix || {};
         const rule = this._ruleById(request.ruleId);
         if (fix.kind === 'again') return this._workMessage({ type: 'startAgain', tabId: request.tabId });
@@ -168,9 +165,9 @@ export const EXPLAIN_MESSAGES = {
         if (fix.kind === 'here') return this._workMessage({ type: 'tabSwitch', tabId: request.tabId, ruleId: rule.id, enabled: true });
         if (fix.kind === 'on') {
             delete this.work.runs[rule.id];
-            return this.handleMessage({ type: 'toggleRule', ruleId: rule.id, enabled: true }, { url: chrome.runtime.getURL('') });
+            return this.handleMessage({ type: 'toggleRule', ruleId: rule.id, enabled: true }, sender);
         }
-        if (fix.kind === 'group') return this.handleMessage({ type: 'toggleGroup', groupId: fix.groupId, enabled: true }, { url: chrome.runtime.getURL('') });
+        if (fix.kind === 'group') return this.handleMessage({ type: 'toggleGroup', groupId: fix.groupId, enabled: true }, sender);
         if (fix.kind === 'method') {
             const match = Object.assign({}, rule.match);
             const had = Array.isArray(match.methods) && match.methods.length > 0 ? match.methods : [match.method];

@@ -33,11 +33,14 @@ jobs:
           out="$(npx puppeteer browsers install chrome@${{ matrix.chrome.version }})"
           echo "path=$(echo "$out" | awk 'END {print $2}')" >> "$GITHUB_OUTPUT"
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: The rule form, quickly
+        run: npx jest tests/plan-editor tests/b2-editor tests/b3-editor tests/feat-editor tests/plan-explain
       - name: Browser tests of the planned features
         env:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.path }}
           SPLICETAP_E2E_HEADFUL: ${{ matrix.chrome.headful && '1' || '' }}
           SPLICETAP_TABLE_OUT: table.json
+          SPLICETAP_SHOTS: shots
         run: ${{ matrix.chrome.headful && 'xvfb-run -a ' || '' }}npm run test:e2e -- plan-
       - name: The same table through the Playwright helper, and the exported files in their tools
         if: always()
@@ -47,6 +50,14 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1 @playwright/test@1 msw@2
           npx jest --config jest.runner.config.js
+      - name: Pictures of the new pages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ matrix.chrome.label }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 5
   cypress:
     name: The exported file in Cypress
     runs-on: ubuntu-latest

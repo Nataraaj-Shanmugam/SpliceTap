@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SpliceTap: this tab</title>
+    <link rel="stylesheet" href="../ui/kit.css">
+    <link rel="stylesheet" href="panel.css">
+</head>
+
+<!-- The side panel (feature 21): everything about the tab beside it. Opened
+     with ?tab=<id> it is the same page in a tab or a window of its own. -->
+<body class="theme-dark">
+    <header class="top">
+        <h1 class="sr">SpliceTap</h1>
+        <div class="bar">
+            <span id="site" class="site"></span>
+            <span id="more" class="push"></span>
+        </div>
+        <p id="real" role="status"></p>
+        <div id="blocked" class="card caution stack" hidden></div>
+        <div class="bar" id="situation"></div>
+    </header>
+    <main>
+        <div id="strips" class="stack"></div>
+        <section id="held" class="stack" aria-labelledby="heldTitle" hidden>
+            <h2 id="heldTitle">Paused calls</h2>
+            <div id="heldBar" class="bar"></div>
+            <ul id="heldList" class="plain stack"></ul>
+        </section>
+        <div id="tabs"></div>
+        <section id="calls"></section>
+        <section id="one" class="stack" hidden></section>
+        <section id="rules" class="stack" hidden></section>
+        <section id="watches" class="stack" hidden></section>
+        <section id="tools" class="stack" hidden></section>
+    </main>
+
+    <script src="../src/common.js"></script>
+    <script src="../src/matcher.js"></script>
+    <script src="../src/templates.js"></script>
+    <script src="../src/rule-schema.js"></script>
+    <script src="../src/faults.js"></script>
+    <script src="../src/patch.js"></script>
+    <script src="../src/placeholders.js"></script>
+    <script src="../src/json-text.js"></script>
+    <script src="../src/describe.js"></script>
+    <script src="../src/from-calls.js"></script>
+    <script src="../src/setup.js"></script>
+    <script src="../src/rule-editor-more.js"></script>
+    <script src="../src/rule-editor.js"></script>
+    <script src="../ui/kit.js"></script>
+    <script src="../ui/feed.js"></script>
+    <script src="../ui/actions.js"></script>
+    <script src="../ui/calls.js"></script>
+    <script src="tools.js"></script>
+    <script src="panel.js"></script>
+</body>
+</html>

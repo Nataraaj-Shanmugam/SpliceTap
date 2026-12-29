@@ -59,4 +59,38 @@ const settle = (page, url, test, init) => waitFor(async () => {
     return test(r) ? r : null;
 }, { label: `${url} to answer as set up` });
 
-module.exports = { mock, clean, ok, tabId, connect, settle };
+/**
+ * The side panel for a page, as a page of its own (?tab=): what a browser
+ * without a side panel shows, and the only way a test can press its buttons.
+ */
+async function openPanel(h, page, query = '') {
+    const id = await tabId(h, page);
+    const panel = await h.browser.newPage();
+    await panel.setViewport({ width: 380, height: 800 });
+    panel.on('pageerror', (error) => h.errors.push({ where: 'panel', text: String(error && error.stack || error) }));
+    await panel.goto(h.extUrl(`panel/panel.html?tab=${id}${query}`), { waitUntil: 'load' });
+    await panel.waitForFunction(() => window.SpliceTapPanel && window.SpliceTapPanel.world.tab, { timeout: 10000 });
+    panel.tab = id;
+    return panel;
+}
+/** Press the button (or link) with these words, inside `where` when given. */
+async function press(page, text, where = 'body') {
+    const handle = await waitFor(() => page.evaluateHandle((t, sel) => {
+        const visible = (el) => el.getClientRects().length > 0;
+        const all = Array.from(document.querySelectorAll(sel)).filter(visible).flatMap((root) => Array.from(root.querySelectorAll('button, [role="menuitem"], a, summary'))).filter((b) => visible(b) && !b.disabled);
+        const words = (b) => [b.textContent.trim(), b.getAttribute('aria-label') || ''];
+        return all.find((b) => words(b).includes(t)) || all.find((b) => words(b).some((w) => w.startsWith(t))) || null;
+    }, text, where).then((x) => (x.asElement() ? x : null)), { label: `a button "${text}" in ${where}` });
+    await handle.asElement().evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await handle.asElement().click();
+}
+const textOf = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.innerText : null; }, sel);
+const sees = (page, sel, test) => waitFor(async () => { const t = await textOf(page, sel); return t !== null && (test instanceof RegExp ? test.test(t) : t.includes(test)) ? t : null; }, { label: `${test} in ${sel}` });
+/** A picture for people to look at, kept by the "Plan features" job. */
+async function shot(page, name) {
+    if (!process.env.SPLICETAP_SHOTS) return;
+    require('fs').mkdirSync(process.env.SPLICETAP_SHOTS, { recursive: true });
+    await page.screenshot({ path: `${process.env.SPLICETAP_SHOTS}/${name}.png` });
+}
+
+module.exports = { openPanel, press, textOf, sees, shot, mock, clean, ok, tabId, connect, settle };

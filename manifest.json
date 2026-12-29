@@ -91,6 +91,9 @@
     "page": "options/options.html",
     "open_in_tab": true
   },
+  "side_panel": {
+    "default_path": "panel/panel.html"
+  },
   "devtools_page": "devtools/devtools.html",
   "commands": {
     "toggle-extension": {

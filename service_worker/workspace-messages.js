@@ -16,6 +16,7 @@ import { bytesOf, fromBase64, toBase64 } from '../src/body-store.js';
 import { libraryMethods, LIBRARY_MESSAGES } from './library.js';
 import { sweepMethods, SWEEP_MESSAGES } from './sweep.js';
 import { EXPLAIN_MESSAGES } from './explain.js';
+import { panelMethods, PANEL_MESSAGES } from './panels.js';
 import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
@@ -178,6 +179,7 @@ export const workspaceMethods = {
         if (listed(this.work.ready)) out.ready = true;
         if (listed(this.work.never)) out.never = true;
         if (tab.off === 'once') out.bare = true;
+        if (tab.lookers) out.observe = true;
         if (tab.record) out.record = { id: tab.record.id };
         const scenario = setup.scenario;
         const playing = tab.playback || (scenario && scenario.recordingId ? {
@@ -284,6 +286,7 @@ export const workspaceMethods = {
         const refused = await this._syncTabNetwork();
         this._bumpStateVersion();
         this.broadcastToTab(tabId);
+        this._tellPages();
         this._syncCodeResponses();
         this.updateTabBadge(tabId);
         await saved;
@@ -1052,8 +1055,8 @@ export const PAGE_MESSAGES = {
     }
 };
 
-Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, { _bodiesOf: (value) => bodiesOf(value) });
-Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES, EXPLAIN_MESSAGES);
+Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, panelMethods, { _bodiesOf: (value) => bodiesOf(value) });
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES, EXPLAIN_MESSAGES, PANEL_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

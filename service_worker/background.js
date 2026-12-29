@@ -177,6 +177,7 @@ class SpliceTapBackground {
         this.setupContextMenus();
         this.setupExtensionLifecycle();
         this.setupCommands();
+        this._startPanels();
         this.setupSuspendFlush();
         this.setupNetworkObserver();
 
@@ -1130,6 +1131,7 @@ class SpliceTapBackground {
         this._touch();
         const dnrWarning = await this._syncNetworkRules();
         this.broadcastState();
+        this._tellPages();
         return dnrWarning;
     }
 
@@ -1786,6 +1788,7 @@ class SpliceTapBackground {
             if (off !== this.work.tab(tabId).off) this._syncTabNetwork(); // back after a load without us
             this._saveTabsSoon();
         }
+        if (shown) this._frameHere(tabId, sender.frameId);
         return this._stateMessage(tabId, url);
     }
 
