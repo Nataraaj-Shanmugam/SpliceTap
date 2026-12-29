@@ -2786,7 +2786,7 @@ class SpliceTapPopup {
         if (!list) return;
 
         // Newest first — the request just triggered is the one being looked for.
-        list.innerHTML = captures.slice().reverse().map((c) => {
+        const rows = captures.slice().reverse().map((c) => {
             const isError = c.status >= 400;
             // PER-82: every capture's buttons were just "Mock" and "Patch", so
             // a screen reader user could not tell which request each one acts
@@ -2816,6 +2816,11 @@ class SpliceTapPopup {
                     </div>
                 </div>`;
         }).join('');
+
+        // The same rows stay: a button must not be drawn anew under a press.
+        if (rows === this.captureRows && list.childElementCount === captures.length) return;
+        this.captureRows = rows;
+        list.innerHTML = rows;
 
         // Listeners die with the buttons: renderCaptures replaces this list's
         // markup wholesale, so there is nothing to track for later removal.

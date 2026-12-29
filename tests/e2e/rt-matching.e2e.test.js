@@ -11,7 +11,7 @@
  * Unit coverage: tests/rt-matching.test.js.
  */
 
-const { launch, pageFetch, pageXHR, waitFor } = require('./harness');
+const { launch, pageFetch, pageXHR, waitFor, sleep } = require('./harness');
 const ed = require('./editor-driver');
 
 const mock = (id, url, body = { mocked: id }) => ({
@@ -217,8 +217,12 @@ describe('RB-2 / RB-1: URL patterns as the browser sends the URL', () => {
         const popup = await h.browser.newPage();
         try {
             await popup.goto(h.extUrl('popup/popup.html'), { waitUntil: 'load' });
+            // The popup is whole once its site line is in: pressing before that can miss a row that is still moving.
+            await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+            await popup.evaluate(() => window.SpliceTapPopupHere.first);
             await popup.click('#tabData');
             await popup.waitForSelector('[data-capture-action="mock"]');
+            await sleep(300);
             await popup.click('[data-capture-action="mock"]');
             const rule = await waitFor(async () => ((await h.bg({ type: 'getRules' })).rules || [])[0], { label: 'the rule from the capture' });
             expect(rule.response.bodyText).toBe(original);

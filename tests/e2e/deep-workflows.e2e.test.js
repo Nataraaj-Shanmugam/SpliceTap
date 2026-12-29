@@ -14,7 +14,7 @@ describe('deep: workflows', () => {
     beforeAll(async () => { h = await launch(); });
     afterAll(async () => { if (h) await h.close(); });
     afterEach(async () => {
-        for (const p of [popup, page]) if (p && !p.isClosed()) await p.close();
+        for (const p of [popup, page]) if (p && !p.isClosed()) await p.close().catch((e) => { if (!/No target/.test(e.message)) throw e; }); // it may be closing by itself
         popup = null;
         page = null;
     });
@@ -79,8 +79,12 @@ describe('deep: workflows', () => {
         }, { label: 'a capture' });
 
         await openPopup();
+        // The popup is whole once its site line is in: pressing before that can miss a row that is still moving.
+        await popup.waitForFunction(() => document.body.classList.contains('loaded'));
+        await popup.evaluate(() => window.SpliceTapPopupHere.first);
         await popup.click('#tabData');
         await popup.waitForSelector('[data-capture-action="mock"]');
+        await sleep(300);
         await popup.click('[data-capture-action="mock"]');
         const rule = await waitFor(async () => (await stored())[0], { label: 'rule created' });
 
