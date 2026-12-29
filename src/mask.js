@@ -36,7 +36,9 @@
         if (text === '') return null;
         if (own && own.some((o) => o.toLowerCase() === text.toLowerCase())) return 'Your own names';
         if (NOT_NAMES.test(text)) return null;
-        for (const [kind, pattern] of NAMES) if (pattern.test(text)) return kind;
+        // password2, otp_1: the second box of the same kind.
+        const plain = text.replace(/[-_ ]?\d+$/, '') || text;
+        for (const [kind, pattern] of NAMES) if (pattern.test(text) || pattern.test(plain)) return kind;
         return null;
     }
 

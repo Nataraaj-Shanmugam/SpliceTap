@@ -25,10 +25,11 @@ async function openExtensionPage(file, options = {}) {
     const listeners = [];
     const none = { addListener() {}, removeListener() {} };
     const opened = [];
+    const real = (message) => mock.dispatchMessage(JSON.parse(JSON.stringify(message)), { id: 'test-extension-id', url }).then((v) => JSON.parse(JSON.stringify(v)));
     const page = Object.assign(Object.create(mock.chrome), {
         runtime: Object.assign(Object.create(mock.chrome.runtime), {
             id: 'test-extension-id', getURL: (p) => `chrome-extension://test-extension-id/${p}`, getManifest: () => JSON.parse(read('manifest.json')),
-            sendMessage: (message) => mock.dispatchMessage(JSON.parse(JSON.stringify(message)), { id: 'test-extension-id', url }).then((v) => JSON.parse(JSON.stringify(v))),
+            sendMessage: (message) => (options.answers ? Promise.resolve(options.answers(message)).then((v) => (v === undefined ? real(message) : v)) : real(message)),
             onMessage: { addListener: (fn) => listeners.push(fn), removeListener() {} }
         }),
         tabs: Object.assign(Object.create(mock.chrome.tabs), { create: async (t) => { opened.push(t.url); return t; }, query: async () => options.tabs || [], sendMessage: options.answerTab || (async () => null), reload: async () => undefined, onActivated: none, onUpdated: none, onRemoved: none }),
@@ -68,6 +69,7 @@ async function openExtensionPage(file, options = {}) {
     for (const script of scripts) {
         // Scripts of a page: no `module`, and this page's chrome.
         new Function('chrome', 'module', 'require', `${read(script)}\n//# sourceURL=${script}`).call(w, page, undefined, undefined);
+        if (script.endsWith('kit.js')) w.SpliceTapStore = { store: bodies, toBase64: store.toBase64 };
         if (script.endsWith('options.js')) w.Manager.store = async () => ({ store: bodies, fromBase64: store.fromBase64, toBase64: store.toBase64, sha256: store.sha256 });
     }
     const wait = async (test, label) => { for (let i = 0; i < 300; i++) { const v = await test(); if (v) return v; await new Promise((r) => setTimeout(r, 10)); } throw new Error(`waited for ${label || test}: ${(w.document.querySelector('dialog[open]') || w.document.getElementById('main') || w.document.body).textContent.slice(0, 800)}`); };

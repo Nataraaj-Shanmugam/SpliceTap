@@ -65,12 +65,17 @@ export const panelMethods = {
     async _snap(tab) {
         const tag = (on) => chrome.tabs.sendMessage(tab.id, { type: 'hideTag', on }, { frameId: 0 }).catch(() => undefined);
         await tag(true);
+        // Password fields are covered in every picture (feature 28).
+        const probe = (what) => chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [what], func: (name) => window.__spliceTapProbe[name]([]) }).catch(() => undefined);
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content/check-probe.js'] }).catch(() => undefined);
+        await probe('cover');
         await new Promise((resolve) => setTimeout(resolve, 60));
         try {
             return await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 85 });
         } catch (e) {
             return null;
         } finally {
+            probe('uncover');
             tag(false);
         }
     },
@@ -125,7 +130,13 @@ export const PANEL_MESSAGES = {
         const tab = await chrome.tabs.get(request.tabId).catch(() => null);
         if (!tab) return { error: 'That tab is closed' };
         const picture = tab.active ? await this._snap(tab) : null;
-        await chrome.storage.session.set({ spliceTapReport: { tabId: tab.id, title: tab.title || '', url: tab.url || '', picture, at: Date.now() } });
+        await chrome.storage.session.set({ spliceTapReport: { tabId: tab.id, title: tab.title || '', url: tab.url || '', size: tab.width ? `${tab.width} by ${tab.height}` : '', picture, at: Date.now() } });
+        // A report of this tab that is open already takes the new picture.
+        const [open] = await chrome.tabs.query({ url: chrome.runtime.getURL(`options/report.html?tab=${tab.id}`) }).catch(() => []);
+        if (open) {
+            await chrome.tabs.update(open.id, { active: true });
+            return {};
+        }
         await chrome.tabs.create({ url: chrome.runtime.getURL(`options/report.html?tab=${tab.id}`), index: tab.index + 1, windowId: tab.windowId });
         return {};
     },

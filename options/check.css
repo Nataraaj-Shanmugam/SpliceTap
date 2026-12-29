@@ -1,0 +1,20 @@
+/* The page check and the bug report. Colours and parts are in ui/kit.css. */
+main { max-width: 1400px; margin: 0 auto; padding: 16px; }
+main p { max-width: 80ch; }
+.grid td { min-width: 170px; }
+.grid th[scope="row"] { max-width: 260px; }
+.case { display: block; width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); padding: 6px; text-align: left; cursor: pointer; }
+.case img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-radius: 4px; margin-bottom: 4px; background: var(--bg-chip); }
+.case .look { color: var(--danger); font-weight: 700; }
+.case .empty { display: block; aspect-ratio: 16 / 10; border-radius: 4px; background: var(--bg-chip); margin-bottom: 4px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.two img, .whole { width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.picture { position: relative; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; touch-action: none; }
+.picture img { display: block; width: 100%; user-select: none; }
+.picture svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.picture .blur { position: absolute; background: #d5dbe5; }
+.picture .mark:focus { outline: 3px solid #1e63f5; }
+.report-layout { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .report-layout { grid-template-columns: 1fr; } }

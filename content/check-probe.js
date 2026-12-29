@@ -104,7 +104,11 @@
     let covers = [];
     function cover(selectors) {
         uncover();
-        for (const el of document.querySelectorAll(['input[type="password"]'].concat(selectors || []).join(','))) {
+        const found = new Set();
+        for (const selector of ['input[type="password"]'].concat(selectors || [])) {
+            try { document.querySelectorAll(selector).forEach((el) => found.add(el)); } catch (e) { /* not a selector: the others still count */ }
+        }
+        for (const el of found) {
             if (!visible(el)) continue;
             const box = el.getBoundingClientRect();
             const div = document.createElement('div');
