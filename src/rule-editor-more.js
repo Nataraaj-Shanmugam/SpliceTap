@@ -49,6 +49,10 @@
         .tm-readback { font-size: 0.8125em; line-height: 1.45; padding: 8px 10px; border-radius: 6px; background: rgba(47, 125, 250, 0.1); overflow-wrap: anywhere; }
         .tm-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
         .tm-bar button, .tm-bar select { width: auto; }
+        /* So that a simple answer fits a small window without scrolling (feature 5). */
+        .tm-legend { text-align: right; margin-bottom: -16px; pointer-events: none; }
+        .tm-enabled-field { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-bottom: 8px; }
+        .tm-enabled-field .tm-hint { padding-left: 0; }
         .tm-answers { display: flex; flex-wrap: wrap; gap: 6px; }
         .tm-answers [role="tab"] { border: 1px solid rgba(148, 163, 184, 0.6); background: transparent; color: inherit; border-radius: 14px; padding: 4px 12px; font: inherit; font-size: 0.8125em; cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .tm-answers [role="tab"][aria-selected="true"] { background: #1e63f5; border-color: #1e63f5; color: #fff; }

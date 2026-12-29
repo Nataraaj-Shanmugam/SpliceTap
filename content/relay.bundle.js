@@ -2168,6 +2168,8 @@
         // The text too: Chrome's storage sorts the names inside an object.
         ...(typeof body === 'object' ? { bodyText: JSON.stringify(body) } : null)
     });
+    // No answer at all: the rest is what every rule's answer has to have.
+    const silent = (kind) => ({ mode: 'static', statusCode: 200, headers: {}, body: '', delay: 0, fault: { kind } });
     const patched = (ops) => ({ mode: 'patch', patch: {}, ops, delay: 0 });
 
     const FAULTS = [
@@ -2182,8 +2184,8 @@
         { id: '500', group: 'Refused', label: '500, server error', good: 'Says something went wrong and offers to try again.', make: () => refused(500, 'Internal Server Error', { message: 'Internal server error' }) },
         { id: '503', group: 'Refused', label: '503, not available', good: 'Says it is down for a while; the rest of the screen works.', make: () => refused(503, 'Service Unavailable', { message: 'Service unavailable' }) },
         // Lost
-        { id: 'offline', group: 'Lost', label: 'No connection', good: 'Says there is no connection and keeps your work.', make: () => ({ mode: 'static', fault: { kind: 'offline' } }) },
-        { id: 'never', group: 'Lost', label: 'Never answers', good: 'Gives up after a while and says so.', make: () => ({ mode: 'static', fault: { kind: 'never' } }) },
+        { id: 'offline', group: 'Lost', label: 'No connection', good: 'Says there is no connection and keeps your work.', make: () => silent('offline') },
+        { id: 'never', group: 'Lost', label: 'Never answers', good: 'Gives up after a while and says so.', make: () => silent('never') },
         { id: 'half', group: 'Lost', label: 'Drops after half the answer', good: 'Shows an error, not half a list.', make: () => ({ mode: 'patch', patch: {}, fault: { kind: 'half' } }) },
         // Slow
         { id: 'slow', group: 'Slow', label: 'Slow, 8 seconds', good: 'Shows that it is loading, within a second.', make: (options) => ({ mode: 'patch', patch: {}, delay: (options && options.ms) || 8000 }) },

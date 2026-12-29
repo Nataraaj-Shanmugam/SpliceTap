@@ -187,6 +187,7 @@ describe('beside the real thing', () => {
             const within = x === 'tmSave' ? { top: 0, bottom: window.innerHeight } : body;
             return box.height > 0 && box.top >= within.top - 1 && box.top + Math.min(box.height, 24) <= within.bottom + 1 && box.bottom <= window.innerHeight + 200;
         }, id);
+        await shot(m, 'form-new');
         for (const id of ['tmName', 'tmUrl', 'tmStatus', 'tmBody', 'tmSave']) expect([id, await inView(id)]).toEqual([id, true]);
         await ed.fill(m, 'tmName', 'Simple');
         await ed.fill(m, 'tmUrl', '*/simple');

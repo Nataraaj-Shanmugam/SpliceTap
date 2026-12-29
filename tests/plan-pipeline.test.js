@@ -233,6 +233,13 @@ describe.each(both)('features 10 and 11 over %s', (way) => {
     });
 });
 
+test('feature 13: every entry of the menu makes a rule that can be saved', () => {
+    const F = require('../src/faults');
+    const { validateRule } = require('../src/rule-schema');
+    const wrong = F.FAULTS.map((f) => [f.id, validateRule({ id: 'x', name: 'x', enabled: true, type: 'mock', match: { url: '*/a', method: '*' }, response: F.makeResponse(f.id) }).errors]).filter(([, errors]) => errors.length > 0);
+    expect(wrong).toEqual([]);
+});
+
 describe.each(both)('feature 13 over %s: ways a call goes wrong', (way) => {
     const F = require('../src/faults');
     const fault = (id, options) => mock(F.makeResponse(id, options));
