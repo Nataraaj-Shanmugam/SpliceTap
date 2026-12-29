@@ -197,7 +197,12 @@
 
         /** The tab's part of the state (see src/setup.js tabState). Returns the summary. */
         let oldShaky = null;
+        // Someone is looking at this page's calls: every one is told, with
+        // bodies up to this many bytes, and every rule is carried out by the
+        // newer pipeline, which can say what it did.
+        let observe = 0;
         function setTab(tab, settings) {
+            observe = tab && Number(tab.observe) > 0 ? Number(tab.observe) : 0;
             if (plan) {
                 const old = planApi.shakyFromSettings(settings);
                 // One seed for as long as the old setting stays as it is.
@@ -219,6 +224,12 @@
             // Held calls (feature 20) and code that rewrites requests (feature
             // 11) take a call over before anything else happens to it.
             if (plan && plan.hasHolds()) out.whole = true;
+            if (observe > 0) {
+                out.observe = observe;
+                out.hasRules = true;
+                out.usesPayload = true;
+                out.usesHeaders = true;
+            }
             if (plan && (plan.actsAlone() || plan.hasHolds())) {
                 out.hasRules = true;
                 out.usesPayload = true;
@@ -286,7 +297,7 @@
         function bodyNeeded(query) {
             const method = String(query.method || '').toUpperCase();
             // A recording and a held call go by the body too.
-            if (plan && (plan.actsAlone() || plan.hasHolds())) return true;
+            if (observe > 0 || (plan && (plan.actsAlone() || plan.hasHolds()))) return true;
             for (let i = 0; i < rules.length; i++) {
                 const rule = rules[i];
                 if (!rule || !rule.enabled) continue;
@@ -331,7 +342,7 @@
             if (!rule) return null;
             let out = forPage(withRegexVerdict(rule));
             const batch = !!(rule.match && usesGraphql(rule.match) && query.whole !== true && isBatch(query.bodyText));
-            if (batch || needsPipeline(rule)) {
+            if (batch || observe > 0 || needsPipeline(rule)) {
                 out = Object.assign({}, out, { adv: true, count: plan.count(rule.id) });
                 if (batch) out.batch = true;
                 if (out.also) out.also = { where: withRegexVerdict(out.also.where), wait: out.also.wait };

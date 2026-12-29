@@ -117,6 +117,11 @@ function createInterceptor(options = {}) {
         }
     };
 
+    if (options.marks) { // feature 35: what the site's storage holds
+        win.fetch = originalFetch;
+        for (const area of ['sessionStorage', 'localStorage']) win[area] = { getItem: () => options.marks[area] || null };
+    }
+
     // EVENTSOURCE: node has no EventSource; a test passes a stand-in for
     // the native one (see tests/b3-interceptor.test.js).
     if (options.EventSource) win.EventSource = options.EventSource;
@@ -255,6 +260,8 @@ function createInterceptor(options = {}) {
         queries,
         oracle,
         asked,
+        /** What the relay tells this side to do (features 2, 20 and 24). */
+        command(detail) { doc.dispatchEvent(new CustomEvent('__splicetap_do__:' + nonce, { detail })); },
         BOOTSTRAP_EVENT,
         fetch: (...args) => win.fetch(...args),
         // Construct through window so the patched constructor is the one used.

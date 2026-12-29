@@ -51,6 +51,10 @@ module.exports = [
                 confirm: 'readonly',
                 alert: 'readonly',
                 FileReader: 'readonly',
+                btoa: 'readonly',
+                atob: 'readonly',
+                navigator: 'readonly',
+                indexedDB: 'readonly',
                 crypto: 'readonly'
             }
         },
@@ -98,7 +102,8 @@ module.exports = [
         // in the repo is a classic script or UMD (checked at runtime via
         // `typeof module !== 'undefined'`), so parsing them as sourceType
         // 'module' would misreport their top-level `this`/strict-mode rules.
-        files: ['src/storage.js', 'service_worker/background.js', 'service_worker/code-responses.js'],
+        files: ['src/storage.js', 'src/body-store.js', 'service_worker/background.js', 'service_worker/code-responses.js',
+            'service_worker/workspace.js', 'service_worker/workspace-messages.js'],
         languageOptions: { sourceType: 'module' }
     },
     {

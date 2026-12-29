@@ -52,7 +52,7 @@ a part of the test's name.
 | INS-07 | Rules saved by an older version load, answer the page and show in the popup | yes | yes | reliability: `legacy-shaped rules load, intercept, and show in the popup` |
 | INS-08 | Data saved by a newer version is left alone, and the popup says why nothing applies | no | yes | journeys-settings: `INS-08: data from a newer version is not applied` |
 | INS-09 | Reloading the extension under an open tab stops its old mocks without page errors | yes | yes | fix-interceptor: `the orphaned tab stops mocking and raises no errors` |
-| INS-10 | The toolbar badge shows the enabled-rule count, OFF when switched off, REC while recording | yes | yes | features: `badge shows the enabled-rule count, OFF when switched off, REC while capturing` |
+| INS-10 | The toolbar badge says nothing while on, OFF when switched off, REC while recording (the number is per tab since 0.2.0) | yes | yes | features: `badge is empty while on, OFF when switched off, REC while capturing` |
 
 ### Popup: header, tabs and footer (17 journeys, 7 covered before, 17 now)
 

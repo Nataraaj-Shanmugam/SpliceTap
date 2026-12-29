@@ -56,8 +56,37 @@
     // whatever host a query claims.
     const oracleApi = window.SpliceTapRuleOracle;
     const oracle = oracleApi && window.SpliceTapMatcher
-        ? oracleApi.createRuleOracle(window.SpliceTapMatcher, { pageHost: oracleApi.frameHost(window) })
+        ? oracleApi.createRuleOracle(window.SpliceTapMatcher, {
+            pageHost: oracleApi.frameHost(window),
+            on: {
+                used: (ruleId) => { tabEvent({ kind: 'used', ruleId }); flushLogQueue(); },
+                counters: (ruleId, state) => tabEvent({ kind: 'counters', ruleId, key: state.key, state: state.state }, 'counters:' + ruleId),
+                paused: (ruleId) => tabEvent({ kind: 'paused', ruleId }),
+                coverage: (coverage) => tabEvent(Object.assign({ kind: 'coverage' }, coverage), 'coverage'),
+                shaken: (entry) => tabEvent({ kind: 'shaken', n: entry.n, fault: entry.fault })
+            }
+        })
         : null;
+
+    // Everything else a page's calls need of this side (relay-tools.js).
+    const ASK_EVENT = '__splicetap_ask__:' + nonce;
+    const REPLY_EVENT = '__splicetap_reply__:' + nonce;
+    const DO_EVENT = '__splicetap_do__:' + nonce;
+    const say = (type, detail) => document.dispatchEvent(new CustomEvent(type, { detail }));
+    const toolsApi = window.SpliceTapRelayTools;
+    const tools = toolsApi && window.SpliceTapMatcher ? toolsApi.createRelayTools({
+        window, document, runtime: chrome.runtime, matcher: window.SpliceTapMatcher, watches: window.SpliceTapWatches,
+        reply: (id, result) => say(REPLY_EVENT, { id, result }),
+        command: (detail) => say(DO_EVENT, detail),
+        changed: () => { if (appliedState) applyState(appliedState); },
+        event: (event) => tabEvent(event),
+        later: (fn, ms) => setTimeout(fn, ms),
+        send: (message) => {
+            if (checkOrphaned()) return Promise.reject(new Error('SpliceTap was updated or removed; reload the page'));
+            return Promise.resolve(chrome.runtime.sendMessage(message));
+        }
+    }) : null;
+    if (tools) document.addEventListener(ASK_EVENT, (event) => tools.onAsk(event && event.detail), true);
 
     // dispatchEvent is synchronous across worlds: the interceptor reads the
     // answer the moment its own dispatch of the query returns.
@@ -148,6 +177,7 @@
             clearTimeout(stateRequestTimeout);
             stateRequestTimeout = null;
         }
+        if (tools) tools.stop(); // held calls go on
         document.dispatchEvent(new CustomEvent(DEACTIVATE_EVENT));
         return true;
     }
@@ -241,12 +271,58 @@
         // The tab's own part: scenario switches, shaky network, recordings,
         // held calls (src/setup.js tabState).
         const tab = state.tab && typeof state.tab === 'object' ? state.tab : {};
-        if (oracle) oracle.setTab(tab, settings);
-        const summary = oracle ? oracle.setRules(rules, regexVerdicts) : { hasRules: false };
-        const detail = Object.assign({ active: state.active, settings }, summary);
-        appliedState = { active: state.active, rules, tab, settings, version: state.version, regexVerdicts };
+        if (tools) tools.setTab(tab);
+        keepMark(tab.never === true);
+        applyState({ active: state.active, rules, tab, settings, version: state.version, regexVerdicts });
+    }
+
+    /** Hand a state on: the background's, with what this frame adds (a panel looking, held calls). */
+    function applyState(state) {
+        appliedState = state;
+        if (oracle) oracle.setTab(tools ? Object.assign({}, state.tab, tools.local()) : state.tab, state.settings);
+        const summary = oracle ? oracle.setRules(state.rules, state.regexVerdicts) : { hasRules: false };
+        const detail = Object.assign({ active: state.active, settings: state.settings }, summary);
         forwardedAny = true;
         document.dispatchEvent(new CustomEvent(SYNC_STATE_EVENT, { detail }));
+    }
+
+    // Feature 35: the marks the page script reads before anything else (see
+    // content/injected.js). "once" is for one load of this tab: gone as that
+    // load ends. "never" stays with the site until it is taken off the list.
+    const MARK = '__splicetap_off__';
+    let bareLoad = false;
+    let bareNext = false;
+    try {
+        bareLoad = window.sessionStorage.getItem(MARK) === 'once';
+    } catch (e) { /* no storage in this page */ }
+    window.addEventListener('pagehide', () => {
+        if (!bareLoad || bareNext) return;
+        try { window.sessionStorage.removeItem(MARK); } catch (e) { /* as above */ }
+    });
+
+    function markTab(value) {
+        try {
+            if (value) window.sessionStorage.setItem(MARK, value);
+            else window.sessionStorage.removeItem(MARK);
+            bareNext = value === 'once';
+            return true;
+        } catch (e) {
+            return false; // the rules are off by state instead
+        }
+    }
+
+    let neverMark = null;
+    function keepMark(never) {
+        if (neverMark === never) return;
+        neverMark = never;
+        // Not in the way of the page's start.
+        setTimeout(() => {
+            try {
+                const has = window.localStorage.getItem(MARK) === 'never';
+                if (never && !has) window.localStorage.setItem(MARK, 'never');
+                else if (!never && has) window.localStorage.removeItem(MARK);
+            } catch (e) { /* as above */ }
+        }, never ? 0 : 1000);
     }
 
     // EARLY: whether the interceptor has had any state from this relay.
@@ -322,6 +398,30 @@
             // Only claim messages this relay actually handles. Returning true
             // unconditionally would hold the response channel open for other
             // listeners' messages (e.g. the rule overlay's openRuleOverlay).
+            if (request && request.type === 'howMany') { // feature 25
+                if (tools) tabEvent({ kind: 'total', n: tools.count() }, 'total');
+                flushLogQueue();
+                sendResponse({ success: true });
+                return false;
+            }
+            if (request && request.type === 'bareNext') { // feature 35
+                sendResponse({ success: markTab('once') });
+                return false;
+            }
+            if (request && request.type === 'markWait') { // feature 23
+                sendResponse({ success: markTab(request.on ? 'wait' : null) });
+                return false;
+            }
+            if (request && request.type === 'hideTag') {
+                if (tools) tools.hideTag(request.on === true);
+                sendResponse({ success: true });
+                return false;
+            }
+            if (request && request.type === 'collect') { // feature 27
+                if (!tools || window !== window.top) return false;
+                sendResponse({ success: true, page: tools.collect() });
+                return false;
+            }
             if (!request || request.type !== 'syncState') {
                 return false;
             }
@@ -367,8 +467,10 @@
                 return;
             }
 
+            if (tools) tools.changedCall();
             queueLogEntry(entry);
         });
+        if (tools && chrome.runtime.onConnect) chrome.runtime.onConnect.addListener(tools.onPort);
     }
 
     // PERF-4: this used to be one chrome.runtime.sendMessage per intercepted
@@ -388,11 +490,35 @@
     let logQueue = [];
     let logFlushTimer = null;
 
+    // What this frame has to say about the tab: a rule used up, counters to
+    // keep, coverage. `key`: only the latest of its kind is worth sending.
+    let tabEvents = [];
+    function tabEvent(event, key) {
+        if (key) {
+            const at = tabEvents.findIndex((e) => e.key === key);
+            if (at !== -1) tabEvents.splice(at, 1);
+        }
+        tabEvents.push({ key, event });
+        if (logFlushTimer === null) logFlushTimer = setTimeout(flushLogQueue, LOG_BATCH_WINDOW_MS);
+    }
+    function flushTabEvents() {
+        if (tabEvents.length === 0) return;
+        const events = tabEvents.map((e) => e.event);
+        tabEvents = [];
+        if (checkOrphaned()) return;
+        try {
+            chrome.runtime.sendMessage({ type: 'tabEvents', events }).catch(() => undefined);
+        } catch (error) {
+            checkOrphaned();
+        }
+    }
+
     function flushLogQueue() {
         if (logFlushTimer !== null) {
             clearTimeout(logFlushTimer);
             logFlushTimer = null;
         }
+        flushTabEvents();
         if (logQueue.length === 0) return;
 
         const entries = logQueue;

@@ -615,7 +615,8 @@ class SpliceTapBackground {
                     const interceptorOnly = request.scope === 'interceptor'
                         || this._isContentScript(sender);
                     if (interceptorOnly) {
-                        const { type, success, ...state } = await this._tabState(sender);
+                        const state = await this._tabState(sender);
+                        delete state.type;
                         this._startNewDay();
                         return {
                             success: true,

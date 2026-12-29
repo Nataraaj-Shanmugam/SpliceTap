@@ -72,6 +72,10 @@
                 note: noteText(notes)
             });
             h.logInterception(rule, call.url, call.method, status > 0 ? status : 0, outcome);
+            if (call.seen) {
+                h.seenRule(call.seen, rule, outcome.note, true);
+                if (outcome.redirectedTo) call.seen.to = outcome.redirectedTo;
+            }
             const also = rule.also;
             if (!also) return;
             const type = rule.type || 'mock';
@@ -81,11 +85,13 @@
                 put.note = real ? undefined : `No effect here: ${quoted(rule)} answered`;
                 if (!real) put.redirectedTo = undefined;
                 h.logInterception(also.where, call.url, call.method, status > 0 ? status : 0, put);
+                if (call.seen) h.seenRule(call.seen, also.where, null, false);
             }
             if (also.wait) {
                 const put = objectAssign(objectCreate(null), outcome);
                 put.note = `Together with ${quoted(rule)}`;
                 h.logInterception(also.wait, call.url, call.method, status > 0 ? status : 0, put);
+                if (call.seen) h.seenRule(call.seen, also.wait, null, false);
             }
         }
 
@@ -113,6 +119,7 @@
 
         /** The real request, where the plan sends it. `trace.to`: the new address, for the log. */
         async function goReal(call, where, changes, trace) {
+            if (call.seen) call.seen.left = true;
             if (!where) return call.send(changes);
             if (where.redirect && where.redirect.via === 'splicetap') {
                 const bytes = await call.bodyBytes(changes);
@@ -462,6 +469,7 @@
             }
             if (fault && fault.kind === 'never') {
                 h.logInterception(rule, call.url, call.method, null, { __proto__: null, note: notes.length > 0 ? noteText(notes) + '. Never answers' : 'Never answers' });
+                if (call.seen) h.seenRule(call.seen, rule, 'Never answers', true);
                 return silence(call, rule, notes);
             }
 
@@ -475,6 +483,7 @@
                     } else {
                         real = await goReal(call, where, changes, trace);
                     }
+                    if (call.seen) h.seenReal(call.seen, real);
                     made = await changedAnswer(r, real, call, rule, notes);
                     const breaks = fault && (fault.kind === 'half' || fault.kind === 'trickle');
                     if (made === null && breaks && !h.hasNoBody(real.status, call.method)) {
@@ -520,6 +529,7 @@
             let seen;
             if (sees) {
                 real = await goReal(call, where, changes, trace);
+                if (call.seen) h.seenReal(call.seen, real);
                 const text = h.hasNoBody(real.status, call.method) ? '' : await h.readCapped(real.clone().body, REAL_BODY_MAX);
                 if (text === null) {
                     notes[notes.length] = 'The real answer is larger than 10 MB, so the code was not run';
@@ -719,6 +729,7 @@
             let call = first;
             let changes = null;
             let edited = false;
+            if (call.seen) call.seen.held = true;
             if (taken.request) {
                 const reply = await h.ask('hold', heldView(call, { phase: 'request', holdId: taken.request.id }), call.signal);
                 const action = reply ? reply.action : 'go';
@@ -745,6 +756,7 @@
                     call = apply(call, changes);
                 }
             }
+            if (call.seen && changes) call.seen.sent = objectAssign(objectCreate(null), changes, typeof changes.body === 'string' ? EMPTY : { body: undefined });
             let response;
             try {
                 const rule = h.findRule({ __proto__: null, url: call.url, method: call.method, headers: call.headers(), bodyText: call.bodyText }, call.rawUrl, null, true);

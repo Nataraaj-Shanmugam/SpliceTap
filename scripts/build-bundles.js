@@ -34,7 +34,7 @@ const BUNDLES = [
     {
         out: 'content/relay.bundle.js',
         world: 'ISOLATED',
-        sources: ['src/matcher.js', 'src/faults.js', 'src/tab-plan.js', 'src/rule-oracle.js', 'content/content.js']
+        sources: ['src/matcher.js', 'src/faults.js', 'src/tab-plan.js', 'src/rule-oracle.js', 'src/watches.js', 'content/relay-tools.js', 'content/content.js']
     }
 ];
 

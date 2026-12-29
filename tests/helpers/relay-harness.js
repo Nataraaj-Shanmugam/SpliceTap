@@ -16,6 +16,11 @@ const path = require('path');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const RELAY_SRC = fs.readFileSync(path.join(REPO_ROOT, 'content', 'content.js'), 'utf8');
 
+function createStorage(initial) {
+    const map = new Map(Object.entries(initial || {}));
+    return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)); }, removeItem: (k) => { map.delete(k); } };
+}
+
 function createEventTarget() {
     const target = new EventTarget();
     const add = EventTarget.prototype.addEventListener.bind(target);
@@ -51,6 +56,11 @@ function createRelay(options = {}) {
     require(path.join(REPO_ROOT, 'src', 'faults.js'));
     require(path.join(REPO_ROOT, 'src', 'tab-plan.js'));
     win.SpliceTapRuleOracle = require(path.join(REPO_ROOT, 'src', 'rule-oracle.js'));
+    win.SpliceTapWatches = require(path.join(REPO_ROOT, 'src', 'watches.js'));
+    win.SpliceTapRelayTools = require(path.join(REPO_ROOT, 'content', 'relay-tools.js'));
+    win.top = win;
+    win.sessionStorage = createStorage(options.session);
+    win.localStorage = createStorage();
 
     const sent = [];
     const chrome = {
@@ -61,6 +71,10 @@ function createRelay(options = {}) {
             id: 'splicetap-test-extension',
             lastError: null,
             onMessage: {
+                _listeners: [],
+                addListener(fn) { this._listeners.push(fn); }
+            },
+            onConnect: {
                 _listeners: [],
                 addListener(fn) { this._listeners.push(fn); }
             },
@@ -127,6 +141,27 @@ function createRelay(options = {}) {
             doc.dispatchEvent(new CustomEvent('__splicetap_query__:' + nonce, { detail: query }));
             doc.removeEventListener('__splicetap_answer__:' + nonce, onAnswer, true);
             return answer;
+        },
+        /** Connect the way a panel does (chrome.tabs.connect). */
+        connect(name = 'splicetap-calls') {
+            const got = [];
+            const inbox = [];
+            const closed = [];
+            const port = {
+                name, sender: { id: chrome.runtime.id },
+                onMessage: { addListener: (fn) => inbox.push(fn) },
+                onDisconnect: { addListener: (fn) => closed.push(fn) },
+                postMessage: (m) => got.push(JSON.parse(JSON.stringify(m)))
+            };
+            chrome.runtime.onConnect._listeners.forEach((fn) => fn(port));
+            return {
+                got, send: (m) => inbox.forEach((fn) => fn(m)), close: () => closed.forEach((fn) => fn()),
+                last: (type) => got.filter((m) => m.type === type).pop()
+            };
+        },
+        /** Something the page's script says or asks. */
+        ask(kind, payload, id = 0) {
+            doc.dispatchEvent(new CustomEvent('__splicetap_ask__:' + nonce, { detail: { id, kind, payload } }));
         },
         /** Emit an interception-log entry the way injected.js does. */
         emitLog(entry) {
