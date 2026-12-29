@@ -252,6 +252,10 @@
         const METHOD_LIST = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
         const methods = el('div', { class: 'tm-checks' }, ...METHOD_LIST.map((m) => el('label', { class: 'tm-check' }, el('input', { type: 'checkbox', id: 'tmM_' + m, value: m, 'data-group': 'tmMethods' }), ' ' + m)));
         const nots = rows('tmNot', 'Exception', [{ key: 'url', label: 'address', placeholder: '*/orders/export*' }], 10);
+        // Exceptions a file made of parts of the address: kept, and said.
+        let fromFile = [];
+        const otherNots = el('p', { class: 'tm-hint', id: 'tmOtherNots' });
+        const sayNots = () => otherNots.replaceChildren(...(fromFile.length === 0 ? [] : [`And ${fromFile.length} from a file, by parts of the address: ${fromFile.map((n) => ['host', 'path'].map((k) => (n.parts && n.parts[k] ? n.parts[k].value : '')).join('') || 'by the query').join(', ').slice(0, 200)}. `, button('Take them out', () => { fromFile = []; sayNots(); changed(); })]));
         const headerRules = rows('tmHeaderRule', 'Header condition', [
             { key: 'name', label: 'header', placeholder: 'X-Env' }, { key: 'op', label: 'how', type: 'select', narrow: true, options: [['equals', 'is'], ['contains', 'contains'], ['present', 'is there'], ['absent', 'is not there']] },
             { key: 'value', label: 'value', keep: true, when: (r) => r.op === 'equals' || r.op === 'contains' }
@@ -275,7 +279,7 @@
             field('tmQuery', 'Query', query.box, 'A name that appears more than once matches if any of its values does.'),
             field('tmMethods', 'Several methods', methods, 'Used instead of Method above when any is ticked.'),
             tick('tmExactCase', 'Upper and lower case count'),
-            field('tmNot', 'But not these', nots.box, undefined),
+            field('tmNot', 'But not these', el('div', {}, nots.box, otherNots), undefined),
             field('tmHeaderRule', 'Only when a request header', headerRules.box, undefined, 'mock block delay requestBody')
         );
         for (const id of ['tmGraphql']) more.append(wholeRow(id));
@@ -367,8 +371,18 @@
             state.answers[state.current] = next;
             return next;
         }
+        /** The answer on screen kept, or false with the reason said: text that cannot be read would be lost. */
+        function leaveCurrent() {
+            const problems = [];
+            keepCurrent(problems);
+            if (problems.length === 0) return true;
+            const first = problems[0];
+            say(`Put this answer right first: ${(first && first.message) || first}`);
+            return false;
+        }
         function addAnswer() {
-            const copy = clone(keepCurrent());
+            if (!leaveCurrent()) return;
+            const copy = clone(state.answers[state.current]);
             if (state.answers.length >= ANSWERS_MAX) { say(`At most ${ANSWERS_MAX} answers in one rule.`); return; }
             copy.id = newId();
             copy.name = `Answer ${state.answers.length + 1}`;
@@ -382,7 +396,8 @@
         }
         function showAnswer(i, focus) {
             if (i === state.current) return;
-            keepCurrent();
+            if (!leaveCurrent()) return;
+            say('');
             state.current = i;
             drawAnswers();
             ed.fillAnswer(state.answers[i]);
@@ -725,7 +740,9 @@
             query.set(p.query);
             for (const method of METHOD_LIST) $('tmM_' + method).checked = Array.isArray(m.methods) && m.methods.includes(method);
             $('tmExactCase').checked = m.caseSensitive === true;
-            nots.set(m.not);
+            nots.set((m.not || []).filter((n) => n && n.url !== undefined && !n.parts));
+            fromFile = (m.not || []).filter((n) => n && (n.url === undefined || n.parts));
+            sayNots();
             headerRules.set(m.headerRules);
             const g = m.graphql || {};
             set('tmGraphqlType', g.type || '');
@@ -858,7 +875,7 @@
             const picked = METHOD_LIST.filter((x) => $('tmM_' + x).checked);
             if (picked.length > 0) { m.methods = picked; m.method = '*'; }
             if ($('tmExactCase').checked) m.caseSensitive = true;
-            const except = nots.get();
+            const except = nots.get().concat(fromFile);
             if (except.length > 0) m.not = except;
             if ($('tmHeaderRuleBox').classList.contains('tm-visible')) {
                 const h = headerRules.get();

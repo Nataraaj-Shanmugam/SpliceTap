@@ -96,6 +96,40 @@ test('rules: answers and headers are masked, what a rule matches on is kept and 
     expect(warnings[0].value).not.toContain('priya');
 });
 
+test('nothing private is left in any part of a file', () => {
+    const [mail, jwt] = ['asha.r@realmail.in', 'eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.abcDEF123'];
+    const rule = (extra) => ({ id: 'r', name: `For ${mail}`, notes: `Ask ${mail}`, type: 'mock', match: { url: '*' }, ...extra });
+    const world = {
+        pack: { id: 'p', name: 'P', notes: mail }, groups: [{ id: 'g', name: mail }],
+        rules: [
+            rule({ type: 'redirect', redirect: { destination: `https://x.in/?token=${jwt}`, replace: [{ find: 'a', with: mail }] } }),
+            rule({ type: 'queryparams', queryParams: { add: [{ key: 'otp', value: '445566' }] } }),
+            rule({ response: { mode: 'code', code: `const password = "hunter22"; send("${mail}")`, replace: [{ find: 'x', with: mail }], variants: [{ id: 'a', name: mail }] } }),
+            rule({ type: 'requestBody', requestBody: { mode: 'code', code: `headers['Authorization'] = 'Basic abcdefgh12'` } }),
+            rule({ type: 'socket', socket: { do: 'change', with: mail } })
+        ],
+        scenarios: [{ id: 's', name: mail, notes: mail, start: `https://x.in/?email=${mail}` }],
+        watches: [{ id: 'w', name: mail, match: { url: '*' }, checks: [{ kind: 'body', path: 'user.password', op: 'equals', value: 'hunter22' }] }],
+        environments: { names: ['QA'], values: [{ name: 'token', values: { QA: 'tok-12345678' } }, { name: 'who', values: { QA: mail } }, { name: 'key', secret: true, values: { QA: '' } }], sites: [] },
+        recordings: [{ id: 'c', name: mail, url: `https://x.in/?email=${mail}`, calls: [] }]
+    };
+    const made = JSON.stringify(M.maskWorld(world).world);
+    expect(made).not.toMatch(/asha\.r|eyJhbGci|445566|hunter22|abcdefgh12|tok-12345678/);
+    expect(JSON.parse(made).rules[2].response.code).toMatch(/^const password = "\w+\d+"; send\("person\d+@example\.com"\)$/);
+});
+test('every part a rule matches on is kept and named', () => {
+    const mail = 'asha.r@realmail.in';
+    const rule = {
+        id: 'r', name: 'R', type: 'mock', match: {
+            url: '*', parts: { path: { op: 'equals', value: `/u/${mail}` }, query: [{ name: 'otp', op: 'equals', value: '1234' }] }, not: [{ url: `*${mail}` }],
+            headerRules: [{ name: 'Authorization', op: 'equals', value: 'plain-key' }], payload: { path: 'user.pin', operator: 'equals', value: '4321' }, graphql: { variables: [{ path: 'input.email', operator: 'equals', value: 'x' }] }
+        }
+    };
+    const { world, warnings } = M.maskWorld({ rules: [rule] });
+    expect(world.rules[0].match).toEqual(rule.match);
+    expect(warnings.length).toBe(6);
+});
+
 test('what the screen shows of a value is not enough to use it', () => {
     expect(M.shorten('4111111111111111')).toBe('41********11');
     expect(M.shorten('737')).toBe('****');

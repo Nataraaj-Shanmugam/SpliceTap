@@ -65,7 +65,7 @@ const RULES = {
     'exactly which calls': base({
         match: {
             url: '*', method: '*', methods: ['GET', 'POST'], caseSensitive: true, parts: { host: { op: 'equals', value: 'api.shop.in' }, path: { op: 'starts', value: '/orders' }, query: [{ name: 'page', op: 'equals', value: '2' }, { name: 'debug', op: 'absent' }] },
-            not: [{ url: '*/orders/export*' }], headerRules: [{ name: 'X-Env', op: 'equals', value: 'dev' }], graphql: { operationName: 'GetCart', type: 'query', variables: [{ path: 'id', operator: 'equals', value: '7' }] }, pageDomains: ['shop.in']
+            not: [{ url: '*/orders/export*' }, { parts: { host: { op: 'equals', value: 'old.shop.in' } } }], headerRules: [{ name: 'X-Env', op: 'equals', value: 'dev' }], graphql: { operationName: 'GetCart', type: 'query', variables: [{ path: 'id', operator: 'equals', value: '7' }] }, pageDomains: ['shop.in']
         }
     }),
     'how it works with others': base({ type: 'delay', delayMs: 300, then: 'continue', always: true, notes: 'For the demo', until: { kind: 'time', minutes: 45 }, response: undefined }),
@@ -137,6 +137,19 @@ describe('making one', () => {
         expect([m.gone('tmBody'), m.gone('tmStatus')]).toEqual([true, true]);
         m.set('tmFault', '');
         expect([m.gone('tmBody'), m.gone('tmStatus')]).toEqual([false, false]);
+    });
+    test('an answer whose JSON cannot be read is not left, so what was typed is not lost', async () => {
+        m.set('tmUrl', '*/orders*');
+        m.$('tmAnswerAdd').click();
+        m.set('tmMode', 'patch');
+        m.set('tmPatch', '{"a":');
+        m.root().querySelectorAll('.tm-answers [role="tab"]')[0].click();
+        expect(m.$('tmPatch').value).toBe('{"a":');
+        expect(m.$('tmAnswersSay').textContent).toMatch(/^Put this answer right first: .*JSON/);
+        m.set('tmPatch', '{"a":1}');
+        m.root().querySelectorAll('.tm-answers [role="tab"]')[0].click();
+        expect(m.$('tmMode').value).toBe('static');
+        expect((await m.save()).response.variants[1].patch).toEqual({ a: 1 });
     });
     test('a second answer copies the first; deleting the one in use says which is used now', async () => {
         m.set('tmUrl', '*/orders*');
