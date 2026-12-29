@@ -183,11 +183,11 @@ describe('the side panel', () => {
         await waitFor(async () => (await inPage('/api/orders').catch(() => ({}))).status === 200, { label: 'the bare page' });
         await press(panel, 'It works. Never act on', 'dialog');
         await waitFor(async () => (await h.bg({ type: 'getWork' })).work.never.length === 1, { label: 'the Never list' });
-        await waitFor(() => page.evaluate(() => localStorage.getItem('__splicetap_off__') === 'never'), { label: 'the site to be marked' });
+        await waitFor(() => page.evaluate(() => window.localStorage.getItem('__splicetap_off__') === 'never'), { label: 'the site to be marked' });
         await page.reload({ waitUntil: 'load' });
         expect((await inPage('/api/orders')).status).toBe(200);
         await ok(h, { type: 'setNever', site: '127.0.0.1', on: false });
-        await waitFor(() => page.evaluate(() => localStorage.getItem('__splicetap_off__') === null), { label: 'the mark to go' });
+        await waitFor(() => page.evaluate(() => window.localStorage.getItem('__splicetap_off__') === null), { label: 'the mark to go' });
         await page.reload({ waitUntil: 'load' });
         await settle(page, '/api/orders', (r) => r.status === 503);
     });
