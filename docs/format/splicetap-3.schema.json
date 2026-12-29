@@ -1,0 +1,1362 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nataraaj-shanmugam.github.io/SpliceTap/format/splicetap-3.schema.json",
+  "title": "SpliceTap file, version 3",
+  "description": "Described in words in splicetap-3.md. Fields a newer SpliceTap adds are allowed; it says what they need in \"needs\".",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "rules"
+  ],
+  "properties": {
+    "format": {
+      "const": "splicetap"
+    },
+    "version": {
+      "const": 3
+    },
+    "writtenBy": {
+      "$ref": "#/$defs/version"
+    },
+    "needs": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/version"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "pack": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "packId": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/scenario"
+      }
+    },
+    "environments": {
+      "type": "object",
+      "required": [
+        "names",
+        "values"
+      ],
+      "properties": {
+        "names": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "values": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][\\w-]*$"
+              },
+              "secret": {
+                "type": "boolean"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 5000
+                }
+              }
+            }
+          }
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "site",
+              "environment"
+            ],
+            "properties": {
+              "site": {
+                "type": "string",
+                "minLength": 1
+              },
+              "environment": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "recordings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "calls"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at": {
+            "type": "string"
+          },
+          "page": {
+            "type": "string"
+          },
+          "ignore": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "live": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "calls": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "required": [
+                "method",
+                "url",
+                "status"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "requestBody": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 999
+                },
+                "statusText": {
+                  "type": "string"
+                },
+                "headers": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "body": {
+                  "type": "string"
+                },
+                "fileId": {
+                  "$ref": "#/$defs/sha"
+                },
+                "stream": {
+                  "type": "object"
+                },
+                "ms": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "base64"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/sha"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "base64": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+          }
+        }
+      }
+    },
+    "watches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "match",
+          "checks"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "match": {
+            "$ref": "#/$defs/match"
+          },
+          "beacons": {
+            "type": "boolean"
+          },
+          "acrossReloads": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "count",
+                    "body",
+                    "answer",
+                    "status",
+                    "time"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "text": {
+      "type": "object",
+      "required": [
+        "op",
+        "value"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "equals",
+            "contains",
+            "starts",
+            "wildcard",
+            "regex"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "parts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/text"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "query": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "enum": [
+                  "equals",
+                  "present",
+                  "absent"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "methods": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "GET",
+          "POST",
+          "PUT",
+          "DELETE",
+          "PATCH",
+          "HEAD",
+          "OPTIONS"
+        ]
+      }
+    },
+    "replace": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": [
+          "find",
+          "with"
+        ],
+        "properties": {
+          "find": {
+            "type": "string",
+            "minLength": 1
+          },
+          "with": {
+            "type": "string"
+          },
+          "regex": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "op": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "set",
+            "remove",
+            "rename",
+            "first",
+            "repeat",
+            "shuffle",
+            "emptyLists",
+            "null",
+            "type",
+            "negate"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": true,
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "seed": {
+          "type": "string"
+        }
+      }
+    },
+    "match": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "method": {
+          "type": "string",
+          "pattern": "^(\\*|[A-Za-z]+)$"
+        },
+        "methods": {
+          "$ref": "#/$defs/methods"
+        },
+        "parts": {
+          "$ref": "#/$defs/parts"
+        },
+        "caseSensitive": {
+          "type": "boolean"
+        },
+        "not": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "parts": {
+                "$ref": "#/$defs/parts"
+              },
+              "methods": {
+                "$ref": "#/$defs/methods"
+              }
+            }
+          }
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "headerRules": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "op"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "enum": [
+                  "equals",
+                  "contains",
+                  "present",
+                  "absent"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "graphql": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "operationName": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "query",
+                "mutation",
+                "subscription"
+              ]
+            },
+            "hash": {
+              "type": "string",
+              "minLength": 1
+            },
+            "variables": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "operator",
+                  "value"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "operator": {
+                    "enum": [
+                      "equals",
+                      "contains"
+                    ]
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "payload": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "callFilter": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "mode",
+            "n"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "first",
+                "after",
+                "every"
+              ]
+            },
+            "n": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "pageDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "resourceTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "static",
+            "patch",
+            "code"
+          ]
+        },
+        "statusCode": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 599
+        },
+        "statusText": {
+          "type": "string"
+        },
+        "patchStatus": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 200,
+          "maximum": 599
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": true,
+        "bodyText": {
+          "type": "string"
+        },
+        "delay": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120000
+        },
+        "patch": true,
+        "ops": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/op"
+          }
+        },
+        "replace": {
+          "$ref": "#/$defs/replace"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "codeSees": {
+          "const": "answer"
+        },
+        "fault": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "offline",
+                "never",
+                "half",
+                "trickle"
+              ]
+            },
+            "ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            }
+          }
+        },
+        "sent": {
+          "enum": [
+            "never",
+            "lost"
+          ]
+        },
+        "file": {
+          "type": "object",
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/sha"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 26214400
+            },
+            "date": {
+              "type": "string"
+            },
+            "download": {
+              "type": "string"
+            }
+          }
+        },
+        "stream": {
+          "type": "object",
+          "required": [
+            "kind",
+            "items"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "sse",
+                "text"
+              ]
+            },
+            "repeat": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "end": {
+              "enum": [
+                "close",
+                "break",
+                "open"
+              ]
+            },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 2000,
+              "items": {
+                "type": "object",
+                "required": [
+                  "data"
+                ],
+                "properties": {
+                  "data": {
+                    "type": "string"
+                  },
+                  "wait": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 120000
+                  },
+                  "event": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "retry": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "graphql": {
+          "type": "object",
+          "properties": {
+            "data": true,
+            "errors": {
+              "type": "array"
+            }
+          }
+        },
+        "seed": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/answer"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "variants": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/answer"
+              }
+            ],
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "active": {
+          "type": "string",
+          "minLength": 1
+        },
+        "steps": {
+          "type": "object",
+          "required": [
+            "list"
+          ],
+          "properties": {
+            "end": {
+              "enum": [
+                "stay",
+                "again",
+                "real",
+                "next"
+              ]
+            },
+            "keep": {
+              "type": "boolean"
+            },
+            "list": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "required": [
+                  "variant"
+                ],
+                "properties": {
+                  "variant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "until": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "calls",
+                          "time",
+                          "after"
+                        ]
+                      },
+                      "n": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "ms": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "method": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "type",
+        "match"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^(mock|block|delay|redirect|headers|queryparams|requestBody|socket)(@3)?$"
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "packId": {
+          "type": "string"
+        },
+        "always": {
+          "type": "boolean"
+        },
+        "then": {
+          "const": "continue"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "appliesTo": {
+          "enum": [
+            "page",
+            "all"
+          ]
+        },
+        "until": {
+          "anyOf": [
+            {
+              "enum": [
+                "next",
+                "reload",
+                "tab",
+                "day"
+              ]
+            },
+            {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "next",
+                    "reload",
+                    "tab",
+                    "day"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "kind",
+                "minutes"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "time"
+                },
+                "minutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10080
+                }
+              }
+            }
+          ],
+          "description": "next, reload, tab, day, or a time with minutes"
+        },
+        "match": {
+          "$ref": "#/$defs/match"
+        },
+        "response": {
+          "$ref": "#/$defs/response"
+        },
+        "delayMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120000
+        },
+        "redirect": {
+          "type": "object",
+          "properties": {
+            "destination": {
+              "type": "string",
+              "minLength": 1
+            },
+            "replace": {
+              "$ref": "#/$defs/replace"
+            },
+            "via": {
+              "const": "splicetap"
+            },
+            "stripPath": {
+              "type": "string"
+            },
+            "addPath": {
+              "type": "string"
+            }
+          }
+        },
+        "headersMod": {
+          "type": "object"
+        },
+        "queryParams": {
+          "type": "object"
+        },
+        "requestBody": {
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "static",
+                "patch",
+                "code"
+              ]
+            },
+            "body": true,
+            "patch": true,
+            "code": {
+              "type": "string",
+              "maxLength": 20000
+            }
+          }
+        },
+        "socket": {
+          "type": "object",
+          "required": [
+            "do"
+          ],
+          "properties": {
+            "do": {
+              "enum": [
+                "refuse",
+                "script",
+                "change"
+              ]
+            },
+            "items": {
+              "type": "array",
+              "maxItems": 2000
+            },
+            "from": {
+              "enum": [
+                "page",
+                "server"
+              ]
+            },
+            "drop": {
+              "type": "string"
+            },
+            "find": {
+              "type": "string"
+            },
+            "with": {
+              "type": "string"
+            },
+            "delay": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            },
+            "repeat": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^mock"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "response"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^delay"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "delayMs"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^redirect"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "redirect"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^headers"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "headersMod"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^queryparams"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "queryParams"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^requestBody"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "requestBody"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "pattern": "^socket"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "socket"
+            ]
+          }
+        }
+      ]
+    },
+    "scenario": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "rules"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "answers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "environment": {
+          "type": "string"
+        },
+        "shaky": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "percent"
+          ],
+          "properties": {
+            "where": {
+              "enum": [
+                "tab",
+                "site",
+                "pattern",
+                "all"
+              ]
+            },
+            "percent": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "mix": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "mocks": {
+              "type": "boolean"
+            },
+            "seed": {
+              "type": "string"
+            },
+            "skipSignIn": {
+              "type": "boolean"
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "site": {
+              "type": "string"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          }
+        },
+        "notes": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "watches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "recordingId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unrecorded": {
+          "enum": [
+            "real",
+            "fail"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,257 @@
+{
+  "format": "splicetap",
+  "version": 3,
+  "writtenBy": "0.2.0",
+  "needs": {
+    "app": "0.2.0",
+    "features": [
+      "exact-match",
+      "together",
+      "how-long",
+      "answers",
+      "steps",
+      "files",
+      "scenarios",
+      "environments",
+      "recordings",
+      "watches"
+    ]
+  },
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Payments",
+      "enabled": true
+    }
+  ],
+  "rules": [
+    {
+      "id": "r1",
+      "name": "Plain",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/api/me",
+        "method": "GET"
+      },
+      "response": {
+        "mode": "static",
+        "statusCode": 200,
+        "statusText": "OK",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "b": 1,
+          "a": 2
+        },
+        "bodyText": "{\"b\":1,\"a\":2}",
+        "delay": 0
+      }
+    },
+    {
+      "id": "r2",
+      "name": "Pay",
+      "enabled": false,
+      "type": "mock@3",
+      "groupId": "g1",
+      "until": {
+        "kind": "time",
+        "minutes": 30
+      },
+      "match": {
+        "url": "*",
+        "method": "*",
+        "parts": {
+          "host": {
+            "op": "equals",
+            "value": "{{env.host}}"
+          },
+          "path": {
+            "op": "starts",
+            "value": "/pay"
+          }
+        },
+        "not": [
+          {
+            "url": "*test*"
+          }
+        ]
+      },
+      "response": {
+        "mode": "static",
+        "statusCode": 402,
+        "headers": {},
+        "body": "no",
+        "variants": [
+          {
+            "id": "a",
+            "name": "Works",
+            "mode": "static",
+            "statusCode": 200,
+            "body": "ok"
+          },
+          {
+            "id": "b",
+            "name": "Declined",
+            "mode": "static",
+            "statusCode": 402,
+            "body": "no"
+          }
+        ],
+        "active": "b",
+        "steps": {
+          "list": [
+            {
+              "variant": "b",
+              "until": {
+                "kind": "calls",
+                "n": 2
+              }
+            },
+            {
+              "variant": "a"
+            }
+          ],
+          "end": "stay"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "name": "Slow app",
+      "enabled": true,
+      "type": "delay@3",
+      "then": "continue",
+      "match": {
+        "url": "*",
+        "method": "*"
+      },
+      "delayMs": 2000
+    },
+    {
+      "id": "r4",
+      "name": "Bill",
+      "enabled": true,
+      "type": "mock@3",
+      "match": {
+        "url": "*/bill",
+        "method": "GET"
+      },
+      "response": {
+        "mode": "static",
+        "statusCode": 200,
+        "headers": {},
+        "file": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "bill.pdf",
+          "type": "application/pdf",
+          "size": 5
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "name": "Blocked",
+      "enabled": true,
+      "type": "block",
+      "match": {
+        "url": "*/ads/*",
+        "method": "*"
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "s1",
+      "name": "Expired card",
+      "rules": [
+        "r2"
+      ],
+      "answers": {
+        "r2": "b"
+      },
+      "environment": "QA",
+      "shaky": {
+        "where": "tab",
+        "percent": 10,
+        "mix": [
+          "slow"
+        ],
+        "seed": "x",
+        "mocks": false
+      },
+      "notes": "Why",
+      "start": "https://qa.shop.in",
+      "watches": [
+        "w1"
+      ]
+    }
+  ],
+  "environments": {
+    "names": [
+      "QA"
+    ],
+    "values": [
+      {
+        "name": "host",
+        "values": {
+          "QA": "qa.shop.in"
+        }
+      },
+      {
+        "name": "token",
+        "secret": true
+      }
+    ],
+    "sites": [
+      {
+        "site": "qa.shop.in",
+        "environment": "QA"
+      }
+    ]
+  },
+  "recordings": [
+    {
+      "id": "rec",
+      "name": "Visit",
+      "at": "2027-01-01T00:00:00.000Z",
+      "page": "https://qa.shop.in/",
+      "calls": [
+        {
+          "method": "GET",
+          "url": "https://qa.shop.in/api",
+          "status": 200,
+          "headers": {},
+          "body": "{}"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "bill.pdf",
+      "type": "application/pdf",
+      "size": 5,
+      "base64": "JVBERi0="
+    }
+  ],
+  "watches": [
+    {
+      "id": "w1",
+      "name": "One payment",
+      "match": {
+        "url": "*/pay",
+        "method": "POST"
+      },
+      "checks": [
+        {
+          "kind": "count",
+          "op": "exactly",
+          "n": 1
+        }
+      ]
+    }
+  ]
+}

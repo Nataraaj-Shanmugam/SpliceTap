@@ -1,6 +1,6 @@
 {
   "name": "splicetap-browser-extension",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mock, block, delay, redirect and rewrite API requests directly in your browser. Seven rule types, GraphQL matching, no proxy needed.",
   "main": "manifest.json",
   "scripts": {
@@ -11,6 +11,7 @@
     "lint": "eslint .",
     "validate": "node scripts/validate-manifest.js",
     "bundle": "node scripts/build-bundles.js",
+    "check:file": "node scripts/check-file.js",
     "test:e2e": "jest --config jest.e2e.config.js",
     "test:real": "jest --config jest.real.config.js"
   },

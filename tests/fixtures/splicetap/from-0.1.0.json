@@ -1,0 +1,234 @@
+{
+  "version": 2,
+  "exportedAt": "2026-12-10T10:00:00.000Z",
+  "groups": [
+    {
+      "id": "grp_1",
+      "name": "Cart",
+      "enabled": true
+    },
+    {
+      "id": "grp_2",
+      "name": "Off",
+      "enabled": false
+    }
+  ],
+  "rules": [
+    {
+      "id": "rule_1",
+      "name": "Mock user",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/api/user*",
+        "method": "GET"
+      },
+      "response": {
+        "statusCode": 200,
+        "statusText": "OK",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "name": "Asha"
+        },
+        "delay": 0,
+        "mode": "static"
+      }
+    },
+    {
+      "id": "rule_2",
+      "name": "No type means mock",
+      "enabled": true,
+      "match": {
+        "url": "/api/items",
+        "method": "*"
+      },
+      "response": {
+        "statusCode": 404,
+        "headers": {},
+        "body": "gone",
+        "delay": 300
+      }
+    },
+    {
+      "id": "rule_3",
+      "name": "Block ads",
+      "enabled": false,
+      "type": "block",
+      "match": {
+        "url": "*/ads/*",
+        "method": "*"
+      }
+    },
+    {
+      "id": "rule_4",
+      "name": "Slow",
+      "enabled": true,
+      "type": "delay",
+      "match": {
+        "url": "*/slow*",
+        "method": "*"
+      },
+      "delayMs": 1500
+    },
+    {
+      "id": "rule_5",
+      "name": "To local",
+      "enabled": true,
+      "type": "redirect",
+      "match": {
+        "url": "/https:\\/\\/api\\.shop\\.in\\/(.*)/",
+        "method": "*"
+      },
+      "redirect": {
+        "destination": "http://localhost:3000/$1"
+      }
+    },
+    {
+      "id": "rule_6",
+      "name": "Header",
+      "enabled": true,
+      "type": "headers",
+      "match": {
+        "url": "*api*",
+        "method": "*"
+      },
+      "headersMod": {
+        "request": [
+          {
+            "op": "set",
+            "name": "X-Test",
+            "value": "1"
+          }
+        ],
+        "response": []
+      }
+    },
+    {
+      "id": "rule_7",
+      "name": "Params",
+      "enabled": true,
+      "type": "queryparams",
+      "match": {
+        "url": "*api*",
+        "method": "*"
+      },
+      "queryParams": {
+        "add": [
+          {
+            "key": "debug",
+            "value": "1"
+          }
+        ],
+        "remove": [
+          "utm"
+        ]
+      },
+      "groupId": "grp_1"
+    },
+    {
+      "id": "rule_8",
+      "name": "Body",
+      "enabled": true,
+      "type": "requestBody",
+      "match": {
+        "url": "*/orders",
+        "method": "POST",
+        "payload": {
+          "path": "total",
+          "operator": "equals",
+          "value": "5"
+        }
+      },
+      "requestBody": {
+        "mode": "patch",
+        "patch": {
+          "total": 6
+        }
+      }
+    },
+    {
+      "id": "rule_9",
+      "name": "Third call",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/poll",
+        "method": "GET",
+        "callFilter": {
+          "mode": "every",
+          "n": 3
+        },
+        "pageDomains": [
+          "shop.in"
+        ]
+      },
+      "response": {
+        "mode": "patch",
+        "patch": {
+          "done": true
+        },
+        "patchStatus": 201,
+        "delay": 0
+      }
+    },
+    {
+      "id": "rule_10",
+      "name": "Code",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/code",
+        "method": "*"
+      },
+      "response": {
+        "mode": "code",
+        "statusCode": 200,
+        "headers": {},
+        "code": "return { ok: true };",
+        "delay": 0
+      }
+    },
+    {
+      "id": "rule_11",
+      "name": "GraphQL",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/graphql",
+        "method": "POST",
+        "graphql": {
+          "operationName": "GetCart"
+        },
+        "headers": {
+          "X-A": "1"
+        }
+      },
+      "response": {
+        "mode": "static",
+        "statusCode": 200,
+        "headers": {},
+        "body": {
+          "data": {}
+        },
+        "bodyText": "{\"data\": {}}",
+        "delay": 0
+      }
+    },
+    {
+      "id": "rule_12",
+      "name": "All to",
+      "enabled": true,
+      "type": "redirect",
+      "appliesTo": "all",
+      "match": {
+        "url": "*cdn.shop.in/app.js*",
+        "method": "*"
+      },
+      "redirect": {
+        "destination": "http://localhost:3000/app.js"
+      }
+    }
+  ]
+}

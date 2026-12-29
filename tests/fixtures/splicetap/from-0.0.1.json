@@ -1,0 +1,96 @@
+{
+  "exportedAt": "2026-08-01T10:00:00.000Z",
+  "rules": [
+    {
+      "id": "rule_1",
+      "name": "Mock user",
+      "enabled": true,
+      "type": "mock",
+      "match": {
+        "url": "*/api/user*",
+        "method": "GET"
+      },
+      "response": {
+        "statusCode": 200,
+        "statusText": "OK",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "name": "Asha"
+        },
+        "delay": 0,
+        "mode": "static"
+      }
+    },
+    {
+      "id": "rule_2",
+      "name": "No type means mock",
+      "enabled": true,
+      "match": {
+        "url": "/api/items",
+        "method": "*"
+      },
+      "response": {
+        "statusCode": 404,
+        "headers": {},
+        "body": "gone",
+        "delay": 300
+      }
+    },
+    {
+      "id": "rule_3",
+      "name": "Block ads",
+      "enabled": false,
+      "type": "block",
+      "match": {
+        "url": "*/ads/*",
+        "method": "*"
+      }
+    },
+    {
+      "id": "rule_4",
+      "name": "Slow",
+      "enabled": true,
+      "type": "delay",
+      "match": {
+        "url": "*/slow*",
+        "method": "*"
+      },
+      "delayMs": 1500
+    },
+    {
+      "id": "rule_5",
+      "name": "To local",
+      "enabled": true,
+      "type": "redirect",
+      "match": {
+        "url": "/https:\\/\\/api\\.shop\\.in\\/(.*)/",
+        "method": "*"
+      },
+      "redirect": {
+        "destination": "http://localhost:3000/$1"
+      }
+    },
+    {
+      "id": "rule_6",
+      "name": "Header",
+      "enabled": true,
+      "type": "headers",
+      "match": {
+        "url": "*api*",
+        "method": "*"
+      },
+      "headersMod": {
+        "request": [
+          {
+            "op": "set",
+            "name": "X-Test",
+            "value": "1"
+          }
+        ],
+        "response": []
+      }
+    }
+  ]
+}

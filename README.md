@@ -8,7 +8,7 @@
 
 No proxy. No backend changes. No build step.
 
-[![Version](https://img.shields.io/badge/version-0.1.0-1e63f5?style=flat-square)](#installation)
+[![Version](https://img.shields.io/badge/version-0.2.0-1e63f5?style=flat-square)](#installation)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-0bbcd4?style=flat-square)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Tests](https://img.shields.io/badge/tests-2261%20unit%20%C2%B7%20796%20headless-22c55e?style=flat-square)](#contributing)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
