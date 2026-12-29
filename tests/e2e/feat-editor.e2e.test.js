@@ -334,6 +334,8 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
             await ed.fill(page, 'tmReqMode', 'patch');
             await ed.fill(page, 'tmReqPatch', '{"debug": true}');
             await saveAndWait((r) => r.length === 1, 'the rule to save');
+            // Before Chrome 135 only a page opened after Chrome has the code gets it, as the note says.
+            expect((await h.bg({ type: 'getCodeResponsesStatus' })).registered).toBe(1);
 
             const target = await h.openPage();
             opened.push(target); // closed in afterEach even if an assertion throws

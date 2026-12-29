@@ -143,12 +143,9 @@ export async function syncCodeResponses({ rules, active, settings, isEffective, 
         } catch (e) {
             tabs = [];
         }
-        await Promise.all((tabs || []).map((tab) => api.execute({
-            target: { tabId: tab.id, allFrames: true },
-            world: 'USER_SCRIPT',
-            injectImmediately: true,
-            js
-        }).catch(() => {})));
+        const give = (tab) => api.execute({ target: { tabId: tab.id, allFrames: true }, world: 'USER_SCRIPT', injectImmediately: true, js });
+        // A tab in the middle of a load can refuse it: once more, a moment later. Given twice is the same as once.
+        await Promise.all((tabs || []).map((tab) => give(tab).catch(() => new Promise((resolve) => setTimeout(resolve, 300)).then(() => give(tab)).catch(() => {}))));
     }
     return { available: true, registered: wanted.length, signature };
 }

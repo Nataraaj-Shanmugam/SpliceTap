@@ -310,7 +310,10 @@ describe('feat-interceptor: request-body rules and code responses in a real brow
             // userScripts.execute, which reaches a page already open, is
             // Chrome 135+; before it the page is reloaded, as the note says.
             if (h.chromeMajor !== null && h.chromeMajor < 135) await page.reload({ waitUntil: 'load' });
-            await waitFor(async () => (await pageFetch(page, '/api/code')).marker === 'true', { label: 'code on after the setting' });
+            let note = null;
+            await waitFor(async () => { const r = await pageFetch(page, '/api/code'); note = r.marker; return r.marker === 'true'; }, { label: 'code on after the setting' }).catch(async (error) => {
+                throw new Error(`${error.message}; marker ${note}; log ${JSON.stringify(await h.bg({ type: 'getInterceptionLog' })).slice(0, 1500)}`);
+            });
         });
 
         test('a page whose CSP forbids eval: served, with no violation, and the code never in the page (SWS-4)', async () => {

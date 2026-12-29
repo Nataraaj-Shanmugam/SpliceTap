@@ -110,7 +110,7 @@ async function failed(page, error) {
     if (++failures <= 6) await shot(page, `failed-${failures}`).catch(() => {});
     throw error;
 }
-/** A picture for people to look at, kept by the "Plan features" job. */
+/** A picture for people to look at, kept in the folder SPLICETAP_SHOTS names. */
 async function shot(page, name) {
     if (!process.env.SPLICETAP_SHOTS) return;
     require('fs').mkdirSync(process.env.SPLICETAP_SHOTS, { recursive: true });
