@@ -2471,7 +2471,7 @@
                 playbackId = null;
             }
             const recording = tab.check ? tab.check.recording : tab.playback;
-            const id = recording ? String(recording.id) + (tab.check ? ':' + tab.check.load : '') : null;
+            const id = recording ? String(recording.id) + (tab.check ? ':' + tab.check.n : '') : null;
             if (id !== playbackId) {
                 playbackId = id;
                 playback = recording ? createPlayback(recording) : null;
@@ -2610,7 +2610,8 @@
 
         /** The rule that decides `request`, or null. `counted`: the call is really being made. */
         function decide(request, counted) {
-            if (tab.check) return checked(request, counted);
+            // Load 1 is the page as it is, recorded; from load 2 only the recording answers.
+            if (tab.check && tab.check.load !== 1) return checked(request, counted);
             const asked = Object.assign({}, request);
             asked.accept = (rule) => (isSteps(rule) ? takeStep(rule, counted) : true);
             let plan = matcher.findMatchingPlan(live(), asked);
@@ -2644,11 +2645,12 @@
             count: (id) => Math.max(0, (uses.get(id) || 0) - 1),
             /** Feature 15: the recorded script of a live connection, when a recording plays. */
             socketScript(url) {
-                const list = (tab.check ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
-                if (!tab.check && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
+                const strict = tab.check && tab.check.load !== 1;
+                const list = (strict ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
+                if (!strict && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
                 const plain = (u) => String(u).split('?')[0];
                 const found = list.find((s) => s.url === url) || list.find((s) => plain(s.url) === plain(url));
-                if (tab.check && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
+                if (strict && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
                 return found ? pseudo('recording', 'Recording', { type: 'socket', played: 0, socket: { do: 'script', items: found.items, raw: true } }) : null;
             },
             hold(phase, request) {
@@ -3443,7 +3445,7 @@
             if (watching && watching.add(record)) tellWatches();
             tell({ type: 'call', call: brief(record) });
             if (record.done && tab.record && record.kind !== 'beacon') ship(record);
-            if (record.done && deps.onDone) deps.onDone(record);
+            checkCall(record, detail);
         }
 
         // --- Panels ------------------------------------------------------------------
@@ -3620,6 +3622,35 @@
             return Promise.all(open.map((r) => ship(r.pieces && r.status === undefined ? Object.assign({}, r, { status: 200, headers2: { 'content-type': 'text/event-stream' } }) : r)));
         }
 
+        // --- The page check (feature 23) ----------------------------------------------------
+
+        let checkQueue = [];
+        let checkTimer = null;
+        /** Told to the background as it happens: it decides when the page has settled. */
+        function checkEvent(event) {
+            checkQueue.push(Object.assign({ at: Date.now(), top }, event));
+            tellCheck();
+        }
+        function tellCheck() {
+            // Until the first state says which load this is, they wait.
+            if (!tab.check || checkTimer !== null || checkQueue.length === 0) return;
+            checkTimer = later(() => {
+                checkTimer = null;
+                const events = checkQueue;
+                checkQueue = [];
+                deps.send({ type: 'checkEvents', id: tab.check.id, n: tab.check.n, events }).catch(() => undefined);
+            }, 40);
+        }
+        function checkCall(record, detail) {
+            if (!tab.check || detail.item || detail.pieces) return;
+            if (detail.done === true) {
+                checkEvent({ kind: 'done', call: record.id, key: record.key, status: record.status || 0, failed: record.failed, by: record.rule ? record.rule.by || 'rule' : null, refused: !!(record.rule && record.rule.by === 'refused') });
+            } else {
+                record.key = deps.callKey ? deps.callKey(record.method, record.url, record.body, tab.check.ignore) : `${record.method} ${record.url}`;
+                checkEvent({ kind: 'call', call: record.id, key: record.key, what: record.kind, method: record.method, url: record.url });
+            }
+        }
+
         // --- Asked by the page's script ------------------------------------------------------
 
         async function body(id) {
@@ -3688,6 +3719,7 @@
             });
             if (errors.length > 100) errors.shift();
             tell({ type: 'error', error: errors[errors.length - 1] });
+            if (tab.check) checkEvent({ kind: 'error', message: errors[errors.length - 1].message });
         }
         deps.window.addEventListener('error', onError);
         deps.window.addEventListener('unhandledrejection', onError);
@@ -3733,8 +3765,10 @@
                 if (Array.isArray(tab.watches) && watching && JSON.stringify(tab.watches) !== JSON.stringify(watching.list())) setWatches(tab.watches);
                 trim();
                 drawTag();
+                tellCheck();
             },
             recordRest: shipOpen,
+            checkEvent,
             changedCall() {
                 changedHere++;
                 drawTag();
@@ -3849,6 +3883,7 @@
         changed: () => { if (appliedState) applyState(appliedState); },
         event: (event) => tabEvent(event),
         later: (fn, ms) => setTimeout(fn, ms),
+        callKey: window.SpliceTapTabPlan && window.SpliceTapTabPlan.callKey,
         send: (message) => {
             if (checkOrphaned()) return Promise.reject(new Error('SpliceTap was updated or removed; reload the page'));
             return Promise.resolve(chrome.runtime.sendMessage(message));
@@ -4071,6 +4106,33 @@
         bareLoad = window.sessionStorage.getItem(MARK) === 'once';
         markedNever = !bareLoad && window.localStorage.getItem(MARK) === 'never';
     } catch (e) { /* no storage in this page */ }
+    // Feature 23: a window being checked is marked "wait". What the site has
+    // stored is read before any script of the page has run.
+    let checking = false;
+    try { checking = window.sessionStorage.getItem(MARK) === 'wait'; } catch (e) { /* no storage */ }
+    if (checking && tools) {
+        const top = window === window.top;
+        if (top) tools.checkEvent({ kind: 'start', hash: storedHash(), url: window.location.href, hidden: document.visibilityState === 'hidden' });
+        window.addEventListener('load', () => tools.checkEvent({ kind: 'load' }));
+        if (top) document.addEventListener('visibilitychange', () => tools.checkEvent({ kind: document.visibilityState }));
+    }
+    /** One number for all the site keeps in localStorage and sessionStorage, our mark aside. */
+    function storedHash() {
+        let hash = 0x811c9dc5;
+        try {
+            for (const area of [window.localStorage, window.sessionStorage]) {
+                const keys = [];
+                for (let i = 0; i < area.length; i++) if (area.key(i) !== MARK) keys.push(area.key(i));
+                for (const key of keys.sort()) {
+                    const text = `${key.length}:${key}=${area.getItem(key)};`;
+                    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+                }
+                hash = Math.imul(hash ^ 0xff, 0x01000193) >>> 0;
+            }
+        } catch (e) { return null; }
+        return hash;
+    }
+
     window.addEventListener('pagehide', () => {
         if (!bareLoad || bareNext) return;
         try { window.sessionStorage.removeItem(MARK); } catch (e) { /* as above */ }

@@ -14,6 +14,7 @@ import './dnr.js';
 import { Workspace, environmentErrors, siteOf, LIMITS } from './workspace.js';
 import { bytesOf, fromBase64, toBase64 } from '../src/body-store.js';
 import { libraryMethods, LIBRARY_MESSAGES } from './library.js';
+import { sweepMethods, SWEEP_MESSAGES } from './sweep.js';
 import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
@@ -33,7 +34,7 @@ const ENDS_ALARM = 'splicetap-ends';
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTab = (id) => Number.isInteger(id) && id >= 0;
 
-export const TAB_MESSAGES = new Set(['tabEvents', 'bodyPiece', 'linkFetch', 'recordCall']);
+export const TAB_MESSAGES = new Set(['tabEvents', 'bodyPiece', 'linkFetch', 'recordCall', 'checkEvents']);
 
 /** The key a piece of code, or an address calls are sent to, waits for approval under (feature 32). */
 export const codeWait = (code) => 'code:' + code;
@@ -82,6 +83,7 @@ export const workspaceMethods = {
         this._tabUrls = new Map();
         this._recordings = new Map(); // id -> prepared playback (feature 4)
         this._initLibrary();
+        this._initSweep();
         this._sessionRuleSources = new Map(); // other parts' session rules (feature 23): name -> [{ rule, dnr }]
         if (chrome.alarms && chrome.alarms.onAlarm) {
             chrome.alarms.onAlarm.addListener((alarm) => {
@@ -110,6 +112,7 @@ export const workspaceMethods = {
     async _loadWorkspace() {
         await this.work.load();
         this._workRev++;
+        await this._checkRun().catch(() => null); // feature 23: a run goes on where it was
         const session = this.work.newSession ? this.work.end({ kind: 'session' }) : { off: [], changed: false };
         const timed = this.work.end({ kind: 'time' });
         const off = session.off.concat(timed.off);
@@ -182,8 +185,12 @@ export const workspaceMethods = {
         const recording = playing && this._recordings.get(playing.id);
         if (recording) out.playback = Object.assign({ live: [], ignore: [], unrecorded: 'real' }, playing, { calls: recording.calls, sockets: recording.sockets, ignore: recording.ignore });
         if (this.settings && this.settings.pageTag === true && (scenario || setup.rules.length > 0 || out.shaky || out.playback)) out.tag = { name: scenario ? scenario.name : '' };
-        const more = this._extraTabPart ? this._extraTabPart(tabId, url, setup) : null;
-        if (more) Object.assign(out, more);
+        // Feature 23: a page being checked has the check's setup and no other.
+        const check = this._checkPart(tabId);
+        if (check) {
+            for (const field of ['shaky', 'playback', 'tag', 'bare']) delete out[field];
+            Object.assign(out, check);
+        }
         return Object.keys(out).length > 0 ? out : undefined;
     },
 
@@ -455,6 +462,7 @@ export const workspaceMethods = {
         if (!isTab(tabId)) return { success: false };
         const url = sender.tab.url || this._tabUrls.get(tabId) || sender.url || '';
         if (request.type === 'tabEvents') return this._tabEvents(tabId, sender, request.events);
+        if (request.type === 'checkEvents') return this._checkEvents(tabId, sender, request);
         if (request.type === 'recordCall') return this._recordCall(tabId, request);
         if (request.type === 'bodyPiece') return this._bodyPiece(tabId, url, request);
         return this._linkFetch(tabId, url, sender, request);
@@ -1036,8 +1044,8 @@ export const PAGE_MESSAGES = {
     }
 };
 
-Object.assign(workspaceMethods, recorderMethods, libraryMethods, { _bodiesOf: (value) => bodiesOf(value) });
-Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES);
+Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, { _bodiesOf: (value) => bodiesOf(value) });
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

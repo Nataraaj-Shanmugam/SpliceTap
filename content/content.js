@@ -81,6 +81,7 @@
         changed: () => { if (appliedState) applyState(appliedState); },
         event: (event) => tabEvent(event),
         later: (fn, ms) => setTimeout(fn, ms),
+        callKey: window.SpliceTapTabPlan && window.SpliceTapTabPlan.callKey,
         send: (message) => {
             if (checkOrphaned()) return Promise.reject(new Error('SpliceTap was updated or removed; reload the page'));
             return Promise.resolve(chrome.runtime.sendMessage(message));
@@ -303,6 +304,33 @@
         bareLoad = window.sessionStorage.getItem(MARK) === 'once';
         markedNever = !bareLoad && window.localStorage.getItem(MARK) === 'never';
     } catch (e) { /* no storage in this page */ }
+    // Feature 23: a window being checked is marked "wait". What the site has
+    // stored is read before any script of the page has run.
+    let checking = false;
+    try { checking = window.sessionStorage.getItem(MARK) === 'wait'; } catch (e) { /* no storage */ }
+    if (checking && tools) {
+        const top = window === window.top;
+        if (top) tools.checkEvent({ kind: 'start', hash: storedHash(), url: window.location.href, hidden: document.visibilityState === 'hidden' });
+        window.addEventListener('load', () => tools.checkEvent({ kind: 'load' }));
+        if (top) document.addEventListener('visibilitychange', () => tools.checkEvent({ kind: document.visibilityState }));
+    }
+    /** One number for all the site keeps in localStorage and sessionStorage, our mark aside. */
+    function storedHash() {
+        let hash = 0x811c9dc5;
+        try {
+            for (const area of [window.localStorage, window.sessionStorage]) {
+                const keys = [];
+                for (let i = 0; i < area.length; i++) if (area.key(i) !== MARK) keys.push(area.key(i));
+                for (const key of keys.sort()) {
+                    const text = `${key.length}:${key}=${area.getItem(key)};`;
+                    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+                }
+                hash = Math.imul(hash ^ 0xff, 0x01000193) >>> 0;
+            }
+        } catch (e) { return null; }
+        return hash;
+    }
+
     window.addEventListener('pagehide', () => {
         if (!bareLoad || bareNext) return;
         try { window.sessionStorage.removeItem(MARK); } catch (e) { /* as above */ }

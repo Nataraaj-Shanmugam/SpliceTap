@@ -1753,7 +1753,9 @@ class SpliceTapBackground {
     _stateMessage(tabId, url) {
         const setup = this._tabSetup(tabId, url);
         const tab = this._tabPart(tabId, url, setup);
-        const rules = this._interceptorRules(setup, tab);
+        let rules = this._interceptorRules(setup, tab);
+        // Feature 23: the first load without changes just for now, the others without any rule.
+        if (tab && tab.check) rules = tab.check.load === 1 ? rules.filter((rule) => rule.now !== true) : [];
         return {
             type: 'syncState',
             rules,

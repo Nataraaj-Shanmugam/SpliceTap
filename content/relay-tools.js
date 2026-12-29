@@ -186,7 +186,7 @@
             if (watching && watching.add(record)) tellWatches();
             tell({ type: 'call', call: brief(record) });
             if (record.done && tab.record && record.kind !== 'beacon') ship(record);
-            if (record.done && deps.onDone) deps.onDone(record);
+            checkCall(record, detail);
         }
 
         // --- Panels ------------------------------------------------------------------
@@ -363,6 +363,35 @@
             return Promise.all(open.map((r) => ship(r.pieces && r.status === undefined ? Object.assign({}, r, { status: 200, headers2: { 'content-type': 'text/event-stream' } }) : r)));
         }
 
+        // --- The page check (feature 23) ----------------------------------------------------
+
+        let checkQueue = [];
+        let checkTimer = null;
+        /** Told to the background as it happens: it decides when the page has settled. */
+        function checkEvent(event) {
+            checkQueue.push(Object.assign({ at: Date.now(), top }, event));
+            tellCheck();
+        }
+        function tellCheck() {
+            // Until the first state says which load this is, they wait.
+            if (!tab.check || checkTimer !== null || checkQueue.length === 0) return;
+            checkTimer = later(() => {
+                checkTimer = null;
+                const events = checkQueue;
+                checkQueue = [];
+                deps.send({ type: 'checkEvents', id: tab.check.id, n: tab.check.n, events }).catch(() => undefined);
+            }, 40);
+        }
+        function checkCall(record, detail) {
+            if (!tab.check || detail.item || detail.pieces) return;
+            if (detail.done === true) {
+                checkEvent({ kind: 'done', call: record.id, key: record.key, status: record.status || 0, failed: record.failed, by: record.rule ? record.rule.by || 'rule' : null, refused: !!(record.rule && record.rule.by === 'refused') });
+            } else {
+                record.key = deps.callKey ? deps.callKey(record.method, record.url, record.body, tab.check.ignore) : `${record.method} ${record.url}`;
+                checkEvent({ kind: 'call', call: record.id, key: record.key, what: record.kind, method: record.method, url: record.url });
+            }
+        }
+
         // --- Asked by the page's script ------------------------------------------------------
 
         async function body(id) {
@@ -431,6 +460,7 @@
             });
             if (errors.length > 100) errors.shift();
             tell({ type: 'error', error: errors[errors.length - 1] });
+            if (tab.check) checkEvent({ kind: 'error', message: errors[errors.length - 1].message });
         }
         deps.window.addEventListener('error', onError);
         deps.window.addEventListener('unhandledrejection', onError);
@@ -476,8 +506,10 @@
                 if (Array.isArray(tab.watches) && watching && JSON.stringify(tab.watches) !== JSON.stringify(watching.list())) setWatches(tab.watches);
                 trim();
                 drawTag();
+                tellCheck();
             },
             recordRest: shipOpen,
+            checkEvent,
             changedCall() {
                 changedHere++;
                 drawTag();

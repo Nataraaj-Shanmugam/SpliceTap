@@ -215,7 +215,7 @@
                 playbackId = null;
             }
             const recording = tab.check ? tab.check.recording : tab.playback;
-            const id = recording ? String(recording.id) + (tab.check ? ':' + tab.check.load : '') : null;
+            const id = recording ? String(recording.id) + (tab.check ? ':' + tab.check.n : '') : null;
             if (id !== playbackId) {
                 playbackId = id;
                 playback = recording ? createPlayback(recording) : null;
@@ -354,7 +354,8 @@
 
         /** The rule that decides `request`, or null. `counted`: the call is really being made. */
         function decide(request, counted) {
-            if (tab.check) return checked(request, counted);
+            // Load 1 is the page as it is, recorded; from load 2 only the recording answers.
+            if (tab.check && tab.check.load !== 1) return checked(request, counted);
             const asked = Object.assign({}, request);
             asked.accept = (rule) => (isSteps(rule) ? takeStep(rule, counted) : true);
             let plan = matcher.findMatchingPlan(live(), asked);
@@ -388,11 +389,12 @@
             count: (id) => Math.max(0, (uses.get(id) || 0) - 1),
             /** Feature 15: the recorded script of a live connection, when a recording plays. */
             socketScript(url) {
-                const list = (tab.check ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
-                if (!tab.check && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
+                const strict = tab.check && tab.check.load !== 1;
+                const list = (strict ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
+                if (!strict && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
                 const plain = (u) => String(u).split('?')[0];
                 const found = list.find((s) => s.url === url) || list.find((s) => plain(s.url) === plain(url));
-                if (tab.check && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
+                if (strict && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
                 return found ? pseudo('recording', 'Recording', { type: 'socket', played: 0, socket: { do: 'script', items: found.items, raw: true } }) : null;
             },
             hold(phase, request) {
