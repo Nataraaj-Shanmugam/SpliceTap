@@ -141,6 +141,38 @@ describe('the side panel', () => {
         await sees(panel, '#coverage', '1 of 1 answers used');
     });
 
+    test('feature 26: mocks against the real server: off by default, reads only, one field taken, one ignored', async () => {
+        await h.saveRule(mock('User mock', '*/api/readme-user', { body: { id: 1, name: 'mine', extra: true }, bodyText: '{"id":1,"name":"mine","extra":true}' }));
+        await h.saveRule(mock('Same mock', '*/api/same', { body: { real: false, id: 9, name: 'x', keep: true, path: 'p' }, bodyText: '{"real":false,"id":9,"name":"x","keep":true,"path":"p"}' }));
+        await h.saveRule(mock('Pay mock', { url: '*/api/pay', method: 'POST' }, { body: { ok: true }, bodyText: '{"ok":true}' }));
+        const all = () => page.evaluate(async () => { await fetch('/api/pay', { method: 'POST', body: '{}' }); await fetch('/api/same'); return (await fetch('/api/readme-user')).text(); });
+        await settle(page, '/api/same', (r) => r.body.id === 9);
+        await settle(page, '/api/readme-user', (r) => r.body.name === 'mine');
+        h.requests.length = 0;
+        await all();
+        await sleep(500);
+        expect(h.requests.filter((r) => r.path.startsWith('/api/'))).toEqual([]); // off by default
+        await panel.evaluate(() => window.SpliceTapPanel.show('tools'));
+        await press(panel, 'Also ask the real server', '#tools');
+        expect(JSON.parse(await all()).name).toBe('mine'); // the page still gets the mock
+        await sees(panel, '#against', /1 mock of 3 differs from the real server, 1 not asked/);
+        await all();
+        await sleep(300);
+        expect(h.requests.filter((r) => r.path.startsWith('/api/')).map((r) => `${r.method} ${r.path}`).sort()).toEqual(['GET /api/readme-user', 'GET /api/same']); // once each, and never the POST
+        await press(panel, 'Show', '#against');
+        await sees(panel, 'dialog', 'extra: Gone');
+        await sees(panel, 'dialog', 'count: New field');
+        await shot(panel, 'panel-against');
+        await panel.evaluate(() => document.querySelector('dialog [aria-label^="Take: count:"]').click());
+        const saved = await waitFor(async () => { const r = (await h.bg({ type: 'getRules' })).rules.find((x) => x.name === 'User mock'); return 'count' in r.response.body ? r : null; }, { label: 'the field to be in the mock' });
+        expect(saved.response.body).toMatchObject({ id: 1, name: 'mine', extra: true, count: 3 });
+        await panel.evaluate(() => document.querySelector('dialog [aria-label="Always ignore extra"]').click());
+        await waitFor(async () => Object.keys((await h.bg({ type: 'getWork' })).work.ignored).length === 1, { label: 'the ignored field to be kept' });
+        await press(panel, 'Close', 'dialog');
+        await press(panel, 'Stop', '#against');
+        await waitFor(async () => (await textOf(panel, '#against')) === null || !/differs/.test(await textOf(panel, '#against')), { label: 'the strip to go' });
+    });
+
     test('feature 35: one load without SpliceTap, then never on this site, then back', async () => {
         await h.saveRule(mock('all', '*/api/*', { statusCode: 503 }));
         await settle(page, '/api/orders', (r) => r.status === 503);

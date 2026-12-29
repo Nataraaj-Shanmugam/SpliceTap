@@ -24,7 +24,7 @@
         const held = new Map();      // relay name -> list
         const results = new Map();   // relay name -> watch results
         const asks = new Map();
-        const feed = { tabId: null, calls, errors: [], url: '', early: false, connected: false, holds: [], again: 0 };
+        const feed = { tabId: null, calls, errors: [], url: '', early: false, connected: false, holds: [], loads: 0 };
         let seq = 0;
         let look = null;
         let beat = null;
@@ -52,6 +52,7 @@
                         // A new page: what the old one did is over.
                         for (const [name, n] of names) if (n.port !== port) forget(name);
                         calls.clear();
+                        feed.loads++;
                         feed.errors = [];
                         feed.url = message.url;
                         feed.early = message.early;

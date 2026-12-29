@@ -114,6 +114,71 @@
         return out;
     }
 
+    // --- Taking the new field into a mock ------------------------------------------------
+
+    const BIG = /(?:^|[[:,\s])-?\d{16,}/; // a number JavaScript would round
+    /** 'a.b[*].c["x y"]' -> ['a', 'b', '*', 'c', 'x y'], or null when it is not one of ours. */
+    function pathKeys(path) {
+        if (path === '(the whole answer)') return [];
+        const keys = [];
+        const piece = /\[(\*)\]|\["((?:(?!"\]).)*)"\]|\.?([A-Za-z_$][\w$-]*)/gy;
+        while (piece.lastIndex < path.length) {
+            const at = piece.lastIndex;
+            const m = piece.exec(path);
+            if (!m || m.index !== at) return null;
+            keys.push(m[1] ? { every: true } : m[2] !== undefined ? m[2] : m[3]);
+        }
+        return keys;
+    }
+    /** Every value at `keys`, in order; what is missing is left out. */
+    function valuesAt(value, keys) {
+        if (keys.length === 0) return [value];
+        const [key, ...rest] = keys;
+        if (key.every) return Array.isArray(value) ? value.flatMap((v) => valuesAt(v, rest)) : [];
+        return value !== null && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, key) ? valuesAt(value[key], rest) : [];
+    }
+    /**
+     * The mock's JSON with one difference taken from the real answer, as text;
+     * null when it cannot be done safely (then the rule is opened instead).
+     * "Sometimes null" and "sometimes missing" are put in the last item only.
+     */
+    function take(mineText, realText, difference) {
+        const [mine, real] = [parse(mineText), parse(realText)];
+        const keys = pathKeys(difference.path);
+        if (!mine || !real || !keys || BIG.test(mineText) || BIG.test(realText)) return null;
+        if (keys.length === 0) return difference.kind === 'type' || difference.kind === 'null' ? JSON.stringify(real.value, null, 2) : null;
+        const last = keys[keys.length - 1];
+        // Where the change goes: [the object or list, its counterpart in the real answer].
+        const holders = [];
+        (function walk(at, there, left) {
+            if (left.length === 1) { holders.push([at, there]); return; }
+            const [key, ...rest] = left;
+            if (key.every) { if (Array.isArray(at)) at.forEach((v, i) => walk(v, Array.isArray(there) ? there[i] : undefined, rest)); } else if (at !== null && typeof at === 'object' && Object.prototype.hasOwnProperty.call(at, key)) walk(at[key], there === null || typeof there !== 'object' ? undefined : there[key], rest);
+        })(mine.value, real.value, keys);
+        const kindOf = new Set(String(difference.to || '').split(' or '));
+        const examples = valuesAt(real.value, keys).filter((v) => difference.kind !== 'type' || kindOf.has(typeOf(v)));
+        const example = examples.find((v) => v !== null && v !== undefined);
+        const some = difference.kind === 'null' || difference.kind === 'maybe';
+        const inList = keys.slice(0, -1).some((k) => k.every);
+        let done = 0;
+        const places = some && inList ? holders.slice(-1) : holders;
+        for (const [at, there] of places) {
+            if (at === null || typeof at !== 'object') continue;
+            for (const key of last.every ? (Array.isArray(at) ? Array.from(at.keys()).slice(some ? -1 : 0) : []) : [last]) {
+                if (difference.kind === 'gone' || difference.kind === 'maybe') { if (last.every) continue; delete at[key]; } else if (difference.kind === 'null') at[key] = null;
+                else if (difference.kind === 'added' || difference.kind === 'type') {
+                    const own = there !== null && typeof there === 'object' && Object.prototype.hasOwnProperty.call(there, key) ? there[key] : undefined;
+                    const value = own !== undefined && (difference.kind === 'added' || kindOf.has(typeOf(own))) ? own : example;
+                    if (value === undefined) continue;
+                    if (difference.kind === 'type' && typeOf(at[key]) === typeOf(value)) continue;
+                    Object.defineProperty(at, key, { value: JSON.parse(JSON.stringify(value)), writable: true, enumerable: true, configurable: true });
+                } else return null;
+                done++;
+            }
+        }
+        return done > 0 ? JSON.stringify(mine.value, null, 2) : null;
+    }
+
     // --- Two recordings ----------------------------------------------------------------
 
     const ID = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{12,})$/i;
@@ -180,7 +245,7 @@
         return { rows, same: a.size - rows.filter((r) => r.kind !== 'new').length };
     }
 
-    const api = { shapeOf, compareShapes, compareAnswers, compareRecordings, compareValues, generalPath, callName, join };
+    const api = { shapeOf, compareShapes, compareAnswers, compareRecordings, compareValues, take, generalPath, callName, join };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapShape = api;
 })(typeof window !== 'undefined' ? window : globalThis);

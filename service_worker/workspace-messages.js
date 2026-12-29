@@ -698,10 +698,10 @@ const needTab = (request) => (isTab(request.tabId) ? null : { error: 'Which tab?
 /** type -> handler(request) with `this` the background. Returns fields for the answer, or { error }. */
 export const PAGE_MESSAGES = {
     getWork() {
-        const { scenarios, environments, browser, runs, never, live, ready, packs, watches, waiting, templates, touched, used } = this.work;
+        const { scenarios, environments, browser, runs, never, live, ready, packs, watches, waiting, templates, touched, used, ignored } = this.work;
         const acts = this.isActive && (this.rules || []).some((r) => this._isEffective(r));
         return {
-            work: { scenarios, environments, browser, runs, never, live, ready, packs, watches, templates, used, waiting: Object.keys(waiting) },
+            work: { scenarios, environments, browser, runs, never, live, ready, packs, watches, templates, used, ignored, waiting: Object.keys(waiting) },
             askKeep: acts && touched > 0 && Date.now() - touched > KEEP_ASK_MS
         };
     },
@@ -967,6 +967,18 @@ export const PAGE_MESSAGES = {
         if (request.on === true) this.work.never.push(host);
         await this.work.save(['never']);
         return { never: this.work.never, dnrWarning: await this._workChanged() };
+    },
+    /** Feature 26, "Always ignore": a path that differs and is no news. */
+    async ignoreDifference(request) {
+        const key = String(request.key || '').slice(0, 2000);
+        const path = String(request.path || '').slice(0, 500);
+        if (!key || !path) return { error: 'Nothing to ignore' };
+        const had = Object.prototype.hasOwnProperty.call(this.work.ignored, key) ? this.work.ignored[key] : [];
+        const next = had.filter((p) => p !== path).concat(request.on === false ? [] : path).slice(-200);
+        const all = Object.entries(this.work.ignored).filter(([k]) => k !== key).slice(-499);
+        this.work.ignored = Object.fromEntries(next.length > 0 ? all.concat([[key, next]]) : all);
+        await this.work.save(['ignored']);
+        return { ignored: next };
     },
     async keepGoing(request) {
         const bad = needTab(request);

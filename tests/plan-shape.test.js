@@ -67,3 +67,84 @@ describe('two recordings', () => {
         expect(S.generalPath('https://a.in/v2/checkout/payment-methods')).toBe('/v2/checkout/payment-methods');
     });
 });
+
+describe('one difference taken into the mock (feature 26)', () => {
+    const mine = { id: 1, name: 'A', price: 1, address: { city: 'Pune' }, orders: [{ id: 1, total: 5 }, { id: 2, total: 6 }], 'odd key': 1 };
+    const after = (change) => {
+        const real = JSON.parse(JSON.stringify(mine));
+        change(real);
+        real.id = 77; // a value of the real answer must not come along
+        const [a, b] = [JSON.stringify(mine), JSON.stringify(real)];
+        const found = S.compareAnswers(answer(mine), answer(real)).differences;
+        const texts = found.reduce((text, d) => S.take(text, b, d), a);
+        expect(texts).not.toBeNull();
+        expect(S.compareAnswers({ status: 200, type: 'application/json', text: texts }, answer(real)).differences).toEqual([]);
+        return JSON.parse(texts);
+    };
+    test.each([
+        ['renamed', (r) => { r.fullName = r.name; delete r.name; }, (m) => { expect(m.fullName).toBe('A'); expect(m.id).toBe(1); expect('name' in m).toBe(false); }],
+        ['new in a list, by its place', (r) => { r.orders[0].cur = 'INR'; r.orders[1].cur = 'USD'; }, (m) => expect(m.orders).toEqual([{ id: 1, total: 5, cur: 'INR' }, { id: 2, total: 6, cur: 'USD' }])],
+        ['another type in a list', (r) => { r.orders.forEach((o) => { o.total = String(o.total); }); }, (m) => expect(m.orders.map((o) => o.total)).toEqual(['5', '6'])],
+        ['null in one item', (r) => { r.orders[1].total = null; }, (m) => expect(m.orders.map((o) => o.total)).toEqual([5, null])],
+        ['missing in one item', (r) => { delete r.orders[0].total; }, (m) => expect(m.orders).toEqual([{ id: 1, total: 5 }, { id: 2 }])],
+        ['null', (r) => { r.address = null; }, (m) => expect(m.address).toBeNull()],
+        ['a name with a space', (r) => { r['odd key'] = 'x'; }, (m) => expect(m['odd key']).toBe('x')],
+        ['deep', (r) => { r.address.pin = '411001'; }, (m) => expect(m.address).toEqual({ city: 'Pune', pin: '411001' })]
+    ])('%s', (name, change, check) => check(after(change)));
+    test('a list of plain values, and the whole answer', () => {
+        const d = S.compareAnswers(answer([1, 2]), answer(['a', 'b'])).differences;
+        expect(JSON.parse(S.take('[1,2]', '["a","b"]', d[0]))).toEqual(['a', 'b']);
+        const whole = S.compareAnswers(answer([1]), answer({ items: [1] })).differences;
+        expect(JSON.parse(S.take('[1]', '{"items":[1]}', whole[0]))).toEqual({ items: [1] });
+    });
+    test('what cannot be done safely is left to a person', () => {
+        const d = { path: 'b', kind: 'added', from: '', to: 'number' };
+        expect(S.take('{"a": {{uuid}}}', '{"b":1}', d)).toBeNull();
+        expect(S.take('{"a":12345678901234567890}', '{"b":1}', d)).toBeNull();
+        expect(S.take('{"a":1}', '{"c":1}', d)).toBeNull();
+        expect(S.take('{"a":1}', '{"b":1}', { path: 'x["', kind: 'gone' })).toBeNull();
+        expect(JSON.parse(S.take('{"a":1}', '{"__proto__":{"x":1},"b":1}', { path: '__proto__', kind: 'added', to: 'object' })).x).toBeUndefined();
+    });
+});
+
+describe('which calls are asked of the real server, and what a rule becomes', () => {
+    let A;
+    let D;
+    beforeAll(() => {
+        const had = { Kit: globalThis.Kit, SpliceTapShape: globalThis.SpliceTapShape, SpliceTapMatcher: globalThis.SpliceTapMatcher };
+        Object.assign(globalThis, { Kit: { h: () => null }, SpliceTapShape: S, SpliceTapMatcher: matcher });
+        require('../ui/differences');
+        require('../panel/against');
+        A = globalThis.SpliceTapAgainst;
+        D = globalThis.SpliceTapDifferences;
+        Object.assign(globalThis, had);
+    });
+    test('reads only', () => {
+        const matcherThere = globalThis.SpliceTapMatcher;
+        globalThis.SpliceTapMatcher = matcher;
+        const call = (method, body, url) => A.reads({ method, body, url: url || 'https://a.in/graphql' });
+        expect([call('GET'), call('HEAD'), call('POST', '{"query":"query A { a }"}'), call('POST', '{"query":"{ a }"}')]).toEqual([true, true, true, true]);
+        expect([call('POST', '{"id":1}'), call('POST'), call('PUT', '{"query":"{ a }"}'), call('DELETE'), call('POST', '{"query":"mutation B { b }"}'),
+            call('POST', '[{"query":"{ a }"},{"query":"mutation B { b }"}]'), call('POST', '{"extensions":{"persistedQuery":{"sha256Hash":"x"}}}'), call('GET', null, 'https://a.in/graphql?query=mutation%20B%20%7Bb%7D')]).toEqual(Array(8).fill(false));
+        globalThis.SpliceTapMatcher = matcherThere;
+    });
+    test('status, content type and a field, in the answer the page got', () => {
+        const rule = { id: 'r', type: 'mock', response: { mode: 'static', statusCode: 200, headers: { 'content-type': 'text/plain' }, body: { a: 1 }, bodyText: '{"a":1}', variants: [{ id: 'v', name: 'Empty', statusCode: 200, body: '{"a":[]}' }] } };
+        const real = { status: 201, type: 'application/json', text: '{"a":1,"b":2}' };
+        expect(A.taken(rule, undefined, real, { kind: 'status', path: '(status)' }).response.statusCode).toBe(201);
+        expect(A.taken(rule, undefined, real, { kind: 'content', path: '(content type)' }).response.headers).toEqual({ 'Content-Type': 'application/json' });
+        const b = { kind: 'added', path: 'b', from: '', to: 'number' };
+        const next = A.taken(rule, undefined, real, b).response;
+        expect([next.body, JSON.parse(next.bodyText)]).toEqual([{ a: 1, b: 2 }, { a: 1, b: 2 }]);
+        expect(JSON.parse(A.taken(rule, 'Empty', real, b).response.variants[0].body)).toEqual({ a: [], b: 2 });
+        expect(rule.response.body).toEqual({ a: 1 });
+        expect(A.taken({ response: { mode: 'static', file: { id: 'f' } } }, undefined, real, b)).toBeNull();
+        expect(A.taken({ response: { mode: 'dynamic', code: 'x' } }, undefined, real, b)).toBeNull();
+    });
+    test('what is always ignored is left out of two recordings', () => {
+        const rows = [{ name: 'GET /a', kind: 'changed', before: 1, after: 1, differences: [{ path: 'x' }] }, { name: 'GET /b', kind: 'changed', before: 1, after: 2, differences: [{ path: 'x' }, { path: 'y' }] }, { name: 'GET /c', kind: 'gone', differences: [] }];
+        expect(D.leaveOut(rows, { 'GET /a': ['x'], 'GET /b': ['x'] }).map((r) => [r.name, r.differences.length])).toEqual([['GET /b', 1], ['GET /c', 0]]);
+        expect(D.leaveOut([{ name: 'a', kind: 'changed', before: 1, after: 2, differences: [{ path: 'x' }] }], { a: ['x'] })[0].kind).toBe('count');
+        expect(D.say({ path: 'b', kind: 'added', from: '', to: 'number' })).toBe('b: New field (nothing, now number)');
+    });
+});

@@ -26,7 +26,7 @@
     // --- The tab ---------------------------------------------------------------------------
 
     const feed = window.SpliceTapFeed.createFeed({
-        calls: () => { list.draw(); refreshSoon(400); },
+        calls: () => { list.draw(); against.look(); refreshSoon(400); },
         status: () => { list.draw(); drawTop(); refreshSoon(50); },
         held: () => window.SpliceTapTools.drawHeld(),
         watches: () => window.SpliceTapTools.drawWatches(),
@@ -47,6 +47,7 @@
             watch: (detail) => window.SpliceTapTools.watch(detail.call)
         }
     });
+    const against = window.SpliceTapAgainst.create({ world, feed, changed: () => { drawStrips(); window.SpliceTapTools.draw(); }, refresh: () => refresh(), openEditor: (detail) => openEditor(detail) });
     const list = window.SpliceTapCalls.createList({ feed, actions, onOpen: (c) => openCall(c) });
 
     async function openEditor(detail) {
@@ -187,6 +188,8 @@
         }
         if (t.record) out.push(strip('recording', `Recording: ${plural(t.record.calls || 0, 'call')}${t.record.full ? '. It is full; later calls are left out' : ''}`, button('Stop and save', () => window.SpliceTapTools.stopRecording(), { class: 'btn primary' })));
         if (t.coverage) out.push(strip('coverage', `${t.coverage.used} of ${t.coverage.total} answers used`, t.coverage.missed.length > 0 && button(`${plural(t.coverage.missed.length, 'call')} not recorded`, () => window.SpliceTapTools.missed(t.coverage, t.playback))));
+        const asked = against.strip();
+        if (asked) out.push(strip('against', asked, button('Show', () => against.show()), button('Stop', () => against.stop())));
         for (const id of t.paused) {
             const r = world.rules.concat(t.now).find((x) => x.id === id);
             out.push(strip('paused-' + id, `"${r ? r.name : 'A rule'}" went round in a circle and is paused.`, button('Keep going', act({ type: 'keepGoing' }))));
@@ -221,6 +224,7 @@
                     menu('⋯', () => [
                         { text: 'Edit', run: () => openEditor({ ruleId: r.id }) },
                         { text: 'Calls that nearly matched', run: () => nearly(r) },
+                        a && r.type === 'mock' && r.response && r.response.mode !== 'patch' && { text: 'Also ask the real server', run: () => against.start({ rule: r.id }) },
                         ...[['next', 'Next use only'], ['reload', 'Until the page reloads'], ['tab', 'Until the tab closes'], [{ kind: 'time', minutes: 30 }, 'For 30 minutes'], ['day', 'Until the end of today'], [null, 'Until I turn it off']].map(([until, text]) => ({ group: 'How long', text, run: () => limit(r, until) }))
                     ], { name: `More for ${r.name}`, class: 'btn quiet' }));
             })));
@@ -293,7 +297,7 @@
     chrome.tabs.onUpdated.addListener((id, change) => { if (id === feed.tabId && (change.status || change.url)) refreshSoon(change.status === 'complete' ? 300 : 100); });
     chrome.runtime.onMessage.addListener((message) => { if (message && message.type === 'workChanged') refreshSoon(80); });
 
-    window.SpliceTapPanel = { world, feed, actions, list, refresh, openEditor, openManager, show: (id) => shownTabs.show(id) };
+    window.SpliceTapPanel = { world, feed, actions, against, list, refresh, openEditor, openManager, show: (id) => shownTabs.show(id) };
     window.SpliceTapTools.start(window.SpliceTapPanel);
     (async () => {
         world.windowId = (await chrome.windows.getCurrent()).id;

@@ -43,17 +43,18 @@
         }
         return { name: got.recording.name, calls: list };
     }
-    const KIND = { added: 'New field', gone: 'Gone', type: 'Another type', null: 'Can be null now', status: 'Status', content: 'Content type', value: 'Value' };
     async function compare() {
         const out = document.getElementById('compared');
         put(out, h('p', {}, 'Comparing…'));
         const [a, b] = [await whole(document.getElementById('before').value), await whole(document.getElementById('after').value)];
         if (!a || !b) return;
         const result = window.SpliceTapShape.compareRecordings(a, b, { matcher: window.SpliceTapMatcher });
+        window.SpliceTapDifferences.leaveOut(result.rows, (await window.Kit.send({ type: 'getWork' })).work.ignored);
         const words = { gone: 'No longer called', new: 'New call', changed: 'Changed', slower: 'Slower', count: 'Made more or fewer times' };
         put(out, h('p', {}, result.rows.length === 0 ? 'No difference in shape, status or number of calls.' : `${plural(result.rows.length, 'call')} with a difference, ${result.same} the same.`),
             h('ul', { class: 'plain stack' }, result.rows.map((r) => h('li', { class: 'card' }, h('div', { class: 'bar' }, h('strong', { class: 'mono' }, r.name), h('span', { class: 'chip' }, words[r.kind]), r.before !== r.after && h('span', { class: 'hint' }, `${r.before} times before, ${r.after} after`)),
-                h('ul', {}, r.differences.map((d) => h('li', {}, h('span', { class: 'mono' }, d.path), `: ${KIND[d.kind] || d.kind}${d.from !== undefined || d.to !== undefined ? ` (${d.from === undefined ? 'nothing' : d.from}, now ${d.to === undefined ? 'nothing' : d.to})` : ''}`)), r.slower && h('li', {}, `${Math.round(r.slower.from)} ms before, ${Math.round(r.slower.to)} ms after. One slow call proves nothing: record again to be sure.`))))));
+                window.SpliceTapDifferences.list(r.differences, (d) => [btn('Always ignore', async () => { if (await ask({ type: 'ignoreDifference', key: r.name, path: d.path })) compare(); }, { class: 'btn quiet', 'aria-label': `Always ignore ${d.path} of ${r.name}` })],
+                    r.slower && h('li', {}, `${Math.round(r.slower.from)} ms before, ${Math.round(r.slower.to)} ms after. One slow call proves nothing: record again to be sure.`))))));
     }
     async function calls(r) {
         const got = await ask({ type: 'getRecording', id: r.id });

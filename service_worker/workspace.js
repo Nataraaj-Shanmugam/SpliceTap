@@ -38,7 +38,8 @@ const KEYS = {
     waiting: 'spliceTapWaiting',
     templates: 'spliceTapMyTemplates',
     touched: 'spliceTapTouched',
-    used: 'spliceTapUsed'
+    used: 'spliceTapUsed',
+    ignored: 'spliceTapIgnored'
 };
 const TABS_KEY = 'spliceTapTabs';
 
@@ -56,7 +57,8 @@ const empty = () => ({
     waiting: {}, // key of code or an address that came in and is not approved yet (feature 32)
     templates: [],
     touched: 0,
-    used: {}     // rule id -> the last day it did something, in days since 1970 (feature 22)
+    used: {},     // rule id -> the last day it did something, in days since 1970 (feature 22)
+    ignored: {}  // rule id, or a call of a recording -> paths whose difference is no news (feature 26)
 });
 
 export const siteOf = (url) => {

@@ -335,8 +335,8 @@
     function drawTools() {
         const box = $('tools');
         const t = P.world.tab;
-        if (box.hidden || (box.contains(document.activeElement) && box.children.length > 0 && box.dataset.for === JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky]))) return;
-        box.dataset.for = JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky]);
+        if (box.hidden || (box.contains(document.activeElement) && box.children.length > 0 && box.dataset.for === JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, P.against.state()]))) return;
+        box.dataset.for = JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, P.against.state()]);
         const host = hostOf(P.feed.url || (t && t.url) || '');
         const tool = (title, text, ...buttons) => h('section', { class: 'card stack' }, h('h2', {}, title), h('p', { class: 'hint' }, text), h('div', { class: 'bar' }, buttons));
         const site = (listName, on, name, after) => h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': `${name} on ${host}`, disabled: !host, onclick: async () => { if (await ask({ type: 'setSite', list: listName, site: host, on: !on })) { if (after) toast(after, { undoText: 'Reload', undo: () => chrome.tabs.reload(P.feed.tabId) }); P.refresh(); } } }, on ? 'On' : 'Off');
@@ -345,6 +345,7 @@
             tool('Check this page', 'Loads the page again and again with each of its calls failed, slow and empty, and takes a picture of each.', btn('Check this page', check, { id: 'checkPage' })),
             tool('Report a bug', 'A picture, the calls, the errors and what SpliceTap changed, in one file.', btn('Report a bug', report, { id: 'reportBug' })),
             tool('Pause calls', 'Hold calls as they are made, change them, and let them go. For one call only, use its menu in the list.', btn('Pause requests', () => pause({ phase: 'request', name: 'every request' })), btn('Pause answers', () => pause({ phase: 'answer', name: 'every answer' }))),
+            P.against.tool(),
             tool('Shaky network', 'Some calls fail or slow down by chance, to see how the page copes.', btn(t && t.shaky ? 'Change or stop' : 'Set up', shaky, { id: 'shakySet' })),
             tool('Live connections', `See and change WebSocket messages on ${host || 'this site'}. While this is off, the site's WebSocket is Chrome's own.`, site('live', !!(t && t.live), 'Live connections', 'Reload the page for this to take effect.')),
             tool('Keep the last 50 calls ready', `For a bug report made after something broke on ${host || 'this site'}. Kept in the tab's memory only, and gone on the next load.`, site('ready', !!(t && t.ready), 'Keep the last 50 calls ready')),
