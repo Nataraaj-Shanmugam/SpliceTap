@@ -182,6 +182,26 @@ describe('the background', () => {
         expect(check.problem).toBe('The page could not be read');
     });
 
+    test('rules that cannot be read: the last backup is offered, never an empty list, and what was there is kept', async () => {
+        const { m, send, stored } = await setup([mock('a'), mock('b')]);
+        await send({ type: 'backupNow' });
+        m.raw.spliceTapRules = { 0: 'torn' };
+        const again = loadEsmModule(BACKGROUND, { chrome: m.chrome, console: quiet }).default;
+        again.bodies = bg.bodies;
+        await again.ready;
+        stop();
+        restore = installChrome(m.chrome);
+        bg = again;
+        const ask = (message, from = { id: 'test-extension-id', url: 'chrome-extension://test-extension-id/m.html' }) => again.handleMessage(message, from);
+        expect(await ask({ type: 'getRules' })).toMatchObject({ rules: [], storageError: expect.any(String), storageBackup: { rules: 2 } });
+        expect((await ask({ type: 'saveRule', rule: mock('c') })).success).toBe(false);
+        expect((await ask({ type: 'restoreLastBackup' }, { id: 'test-extension-id', url: SHOP, tab: { id: 1, url: SHOP }, frameId: 0 })).success).not.toBe(true);
+        expect(await ask({ type: 'restoreLastBackup' })).toMatchObject({ success: true, restored: 2 });
+        expect(stored().map((r) => r.id)).toEqual(['a', 'b']);
+        expect(m.raw.spliceTapUnreadable.rules).toEqual({ 0: 'torn' });
+        expect((await ask({ type: 'getRules' })).storageError).toBe(undefined);
+    });
+
     describe('coming in', () => {
         const env = (values, sites = []) => ({ names: Object.keys(values), values: [{ name: 'host', values }], sites });
         test('a value from a file sends a rule that was here to a new address: it waits', async () => {

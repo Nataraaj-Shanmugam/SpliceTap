@@ -57,6 +57,10 @@
             return false;
         }
         Object.assign(state, { rules: rules.rules || [], groups: rules.groups || [], settings: rules.settings || {}, active: rules.active !== false, refused: rules.dnrErrors || {}, storageError: rules.storageError });
+        const old = document.getElementById('unreadable');
+        if (old) old.remove();
+        const cannot = window.Kit.unreadable(rules, refresh);
+        if (cannot) $('main').before(cannot);
         if (work && work.success) state.work = work.work;
         theme(state.settings.theme);
         const now = shown && sections.get(shown);

@@ -519,3 +519,15 @@ describe('synchronous XHR: what can be said at once is', () => {
         expect(sync([steps]).status).toBe(503);
     });
 });
+
+describe.each(both)('feature 35 over %s: a circle of redirects in the page', (way) => {
+    test('ends by itself, at once, and says what it was', async () => {
+        const to = (id, path, location) => mock({ statusCode: 302, headers: { Location: location } }, { id, match: at({ url: path }) });
+        const p = page([to('a', '*/circle-a*', '/circle-b'), to('b', '*/circle-b*', '/circle-a')]);
+        const got = await p.ways[way](new URL('/circle-a', URL1).href);
+        expect(got.failed).toBe('TypeError');
+        expect(got.ms).toBeLessThan(1000);
+        expect(p.sent.length).toBe(0);
+        expect(p.log.some((e) => /redirect/i.test(e.note || ''))).toBe(true);
+    });
+});

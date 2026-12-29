@@ -462,7 +462,7 @@
         const masker = createMasker(options);
         const pairs = (list) => (list || []).map((x) => ({ name: x.name, value: masker.headers({ [x.name]: x.value })[x.name] }));
         const entries = har.log.entries.map((e) => Object.assign({}, e, {
-            request: Object.assign({}, e.request, { url: masker.url(e.request.url), headers: pairs(e.request.headers), queryString: pairs(e.request.queryString) }),
+            request: Object.assign({}, e.request, { url: masker.url(e.request.url), headers: pairs(e.request.headers), queryString: pairs(e.request.queryString) }, e.request.postData && typeof e.request.postData.text === 'string' ? { postData: Object.assign({}, e.request.postData, { text: masker.body(e.request.postData.text) }, Array.isArray(e.request.postData.params) ? { params: pairs(e.request.postData.params) } : null) } : null),
             response: Object.assign({}, e.response, {
                 headers: pairs(e.response.headers), redirectURL: e.response.redirectURL ? masker.url(e.response.redirectURL) : e.response.redirectURL,
                 content: Object.assign({}, e.response.content, typeof e.response.content.text === 'string' ? { text: masker.body(e.response.content.text) } : null)

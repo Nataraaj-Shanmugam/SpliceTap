@@ -586,6 +586,7 @@ class SpliceTapBackground {
                 // understood), only reads are answered; a change would be
                 // made against state this worker does not have.
                 const type = request && request.type;
+                if (this._loadError && !this._schemaNewer && type === 'restoreLastBackup' && !this._isContentScript(sender)) return await this._rescue();
                 if (this._loadError && !(typeof type === 'string' && /^get/.test(type))) {
                     return { success: false, error: this._loadError };
                 }
@@ -634,7 +635,7 @@ class SpliceTapBackground {
                         success: true,
                         version: this.stateVersion,
                         // REL-6 / REL-9: why the list is empty, when it is.
-                        ...(this._loadError ? { storageError: this._loadError } : {}),
+                        ...(this._loadError ? { storageError: this._loadError, storageBackup: this._schemaNewer ? null : await this._lastBackup() } : {}),
                         rules: this.rules,
                         // B3-GROUPS: for the rule lists and the editors.
                         groups: this.groups,

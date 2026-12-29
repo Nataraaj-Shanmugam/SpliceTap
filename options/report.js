@@ -34,11 +34,24 @@
             if (kept > TOTAL) { delete out.text; out.note = 'Left out: the report would be larger than 25 MB.'; }
             all.push(out);
         }
-        state.calls = all;
         state.errors = feed.errors.slice();
         state.watches = feed.results();
         state.early = feed.early;
         state.tab = ((await send({ type: 'getTab', tabId })) || {}).tab || null;
+        // Nothing was kept here before: what SpliceTap itself changed is known all the same.
+        if (!feed.early && state.tab && state.tab.changed > 0) {
+            const { entries } = (await send({ type: 'getInterceptionLog', tabId })) || {};
+            (entries || []).slice(-state.tab.changed).forEach((e, i) => {
+                if (all.some((c) => c.changed && c.method === e.method && c.url === e.url && Math.abs(c.at - e.ts) < 2000)) return;
+                const status = e.finalStatus !== undefined ? e.finalStatus : e.status;
+                all.push({
+                    id: `log.${i}`, kind: 'fetch', done: true, changed: true, by: e.ruleName, method: e.method, url: e.url, at: e.ts, ms: e.elapsedMs,
+                    status: Number.isInteger(status) ? status : 0, failed: status === 'failed' ? 'failed' : undefined, note: 'Its headers and answer were not kept.'
+                });
+            });
+            all.sort((a, b) => a.at - b.at);
+        }
+        state.calls = all;
         const rules = (await send({ type: 'getRules' })) || {};
         const work = ((await send({ type: 'getWork' })) || {}).work || {};
         state.world = { rules: rules.rules || [], work, settings: rules.settings || {} };

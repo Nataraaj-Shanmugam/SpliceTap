@@ -102,7 +102,7 @@ describe('one tab at a time', () => {
         const other = await open();
         await settle(page, '/api/bare', (r) => r.marker === 'true');
         const installed = () => page.evaluate(() => ({
-            fetch: !('SpliceTap' in window) && fetch.name, xhrOwn: Object.getOwnPropertyNames(new XMLHttpRequest()).length, es: window.EventSource.prototype.constructor === window.EventSource,
+            fetch: !('SpliceTap' in window) && fetch.name, xhrOwn: Object.getOwnPropertyNames(new XMLHttpRequest()).length, native: [window.fetch, window.XMLHttpRequest, window.EventSource, XMLHttpRequest.prototype.open].map((f) => /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(f)) && f.name),
             toString: Object.getOwnPropertyDescriptor(Function.prototype, 'toString').value === Function.prototype.toString && Function.prototype.toString.call(Function.prototype.toString)
         }));
         const loaded = page.waitForNavigation({ waitUntil: 'load' });
@@ -111,7 +111,7 @@ describe('one tab at a time', () => {
         await loaded;
         expect((await pageFetch(page, '/api/bare')).marker).toBe(null);
         expect((await pageFetch(page, '/echo')).body.headers['x-env']).toBe(undefined);
-        expect((await installed()).xhrOwn).toBe(0);
+        expect(await installed()).toMatchObject({ xhrOwn: 0, toString: true, native: ['fetch', 'XMLHttpRequest', 'EventSource', 'open'] });
         expect((await pageFetch(other, '/api/bare')).body).toBe('mocked');
         expect((await pageFetch(other, '/echo')).body.headers['x-env']).toBe('qa');
         await page.reload({ waitUntil: 'load' });

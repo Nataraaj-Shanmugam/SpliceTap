@@ -97,12 +97,18 @@ describe('reports', () => {
     });
 
     test('without it: what is missing is named, and "do it again" fills the same report', async () => {
+        await h.saveRule(mock('Broken orders', '*/api/orders*', { statusCode: 503 }));
         page = await h.openPage();
-        await pageFetch(page, '/api/orders');
+        await waitFor(async () => (await pageFetch(page, '/api/orders')).status === 503, { label: 'the rule to act' });
+        await pageFetch(page, '/api/real');
         await page.bringToFront();
         await ok(h, { type: 'startReport', tabId: await tabId(h, page) });
         screen = await opened('options/report.html');
         await sees(screen, '#missing', 'they were not being kept');
+        // What SpliceTap changed is known without that; what was real is not.
+        await sees(screen, '#calls', 'not real: Broken orders');
+        expect(await textOf(screen, '#calls')).not.toContain('/api/real');
+        await sees(screen, '#real', 'not real');
         await screen.type('#repActual', 'Nothing shows');
         await press(screen, 'Do it again with recording on');
         await press(screen, 'Reload the page', 'dialog');

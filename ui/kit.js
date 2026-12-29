@@ -333,5 +333,14 @@
     const hostOf = (url) => { try { return new URL(url).host; } catch (e) { return ''; } };
     const pathOf = (url) => { try { const u = new URL(url); return u.pathname + u.search; } catch (e) { return String(url); } };
 
-    global.Kit = { h, $, put, uid, send, ask, theme, toast, dialog, confirm, prompt, menu, still, tabs, windowed, save, copy, size, time, day, plural, hostOf, pathOf };
+    /** The stored rules cannot be read: said, with the last backup in place of an empty list (feature 35). Null when all is well. */
+    function unreadable(state, done) {
+        if (!state || !state.storageError) return null;
+        const last = state.storageBackup;
+        return h('section', { class: 'card bad stack', role: 'alert', id: 'unreadable' }, h('strong', {}, 'Your rules cannot be read'), h('p', {}, state.storageError),
+            last ? h('p', {}, `There is a backup from ${day(last.at)}, with ${plural(last.rules, 'rule')}. What is stored now is kept aside.`) : h('p', {}, 'There is no backup to go back to. Nothing was deleted.'),
+            last && h('div', {}, h('button', { type: 'button', class: 'btn primary', onclick: async () => { if (await ask({ type: 'restoreLastBackup' })) { toast('The backup is in use.'); done(); } } }, 'Use the backup')));
+    }
+
+    global.Kit = { unreadable, h, $, put, uid, send, ask, theme, toast, dialog, confirm, prompt, menu, still, tabs, windowed, save, copy, size, time, day, plural, hostOf, pathOf };
 })(window);

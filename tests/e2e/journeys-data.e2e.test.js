@@ -150,11 +150,13 @@ describe('journeys: the Data tab', () => {
         const file = await exportFile(h, manager);
         expect(file.name).toBe('splicetap.splice.json');
 
+        await popup.bringToFront(); // a page behind another one takes no clicks
         await popup.click('#resetAllBtn');
         await popup.click('#resetConfirmBtn');
         await waitFor(async () => (await storedRules(h)).length === 0, { label: 'everything deleted' });
         expect(await storedGroups(h)).toEqual([]);
 
+        await manager.bringToFront();
         await manager.evaluate(() => { window.location.hash = '#import'; });
         await bringIn(manager, file.text);
         await waitFor(async () => (await storedRules(h)).length === 3, { label: 'the import' });
@@ -352,7 +354,7 @@ describe('journeys: the Data tab', () => {
             { id: 'bad', name: 'Bad header op', enabled: true, type: 'headers', match: { url: '*/echo*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-Bad' }], response: [] } }
         ]), { keep: false });
         expect(review).toMatch(/Already here/);
-        expect(review).toMatch(/Bad header op: .{5,}/);
+        expect(review).toMatch(/Bad header op.{5,}/);
         const rules = await storedRules(h);
         expect(rules.map((r) => r.name).sort()).toEqual(['Fresh', 'Rule users']);
         expect(rules.find((r) => r.name === 'Fresh').enabled).toBe(false);

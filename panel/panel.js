@@ -86,7 +86,7 @@
         if (refreshing) { again = true; return refreshing; }
         refreshing = (async () => {
             const [state, work, tab] = await Promise.all([send({ type: 'getRules' }), send({ type: 'getWork' }), feed.tabId === null ? null : send({ type: 'getTab', tabId: feed.tabId })]);
-            if (state && state.success !== false) Object.assign(world, { rules: state.rules || [], groups: state.groups || [], settings: state.settings || {} });
+            if (state && state.success !== false) Object.assign(world, { unread: state.storageError ? state : null, rules: state.rules || [], groups: state.groups || [], settings: state.settings || {} });
             if (work && work.success) world.work = work.work;
             world.tab = tab && tab.success ? tab.tab : null;
             theme(world.settings.theme);
@@ -107,7 +107,10 @@
         $('real').textContent = feed.tabId === null ? 'Go to a page to see its calls.' : window.SpliceTapDescribe.real(t);
         const blocked = $('blocked');
         blocked.hidden = true;
-        if (t && t.active && t.left) {
+        if (world.unread) {
+            blocked.hidden = false;
+            put(blocked, window.Kit.unreadable(world.unread, refresh));
+        } else if (t && t.active && t.left) {
             blocked.hidden = false;
             put(blocked, h('p', {}, `SpliceTap never acts on ${host}: it is on your Never list.`), h('div', {}, h('button', { type: 'button', class: 'btn', onclick: () => ask({ type: 'setNever', site: host, on: false }).then(() => chrome.tabs.reload(feed.tabId)) }, 'Take it off and reload')));
         } else if (t && !t.active) {

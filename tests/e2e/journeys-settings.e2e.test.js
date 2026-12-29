@@ -276,7 +276,7 @@ describe('journeys: before Chrome allows user scripts', () => {
         await popup.click('#tabSettings');
         await flip(popup, 'allowCodeResponses');
         await popup.waitForSelector('#codeUserScripts:not([hidden])');
-        const opened = h.browser.waitForTarget((t) => t.url() === `chrome://extensions/?id=${h.extensionId}`, { timeout: 10000 });
+        const opened = h.browser.waitForTarget((t) => /^(?:chrome|edge|brave):\/\/extensions\/\?id=/.test(t.url()) && t.url().endsWith(h.extensionId), { timeout: 10000 });
         await popup.click('#openExtensionDetails').catch((error) => { if (!popup.isClosed()) throw error; });
         expect((await opened).url()).toContain(h.extensionId);
     });

@@ -148,6 +148,32 @@ export const libraryMethods = {
         await this._backup('Daily').catch((error) => console.error('SpliceTap: the daily backup failed:', error));
     },
 
+    // --- The rules cannot be read (feature 35) ------------------------------------------
+
+    /** What can be offered instead of an empty list: { at, rules }, or null. */
+    async _lastBackup() {
+        const [last] = await this._backupIndex().catch(() => []);
+        return last ? { at: last.at, rules: last.rules } : null;
+    },
+    /** The rules and folders of the last backup, in place of ones that cannot be read. Those are kept aside, as they are. */
+    async _rescue() {
+        const [last] = await this._backupIndex();
+        const { [ONE(last ? last.id : '')]: small } = last ? await chrome.storage.local.get(ONE(last.id)) : {};
+        if (!small) return { success: false, error: 'There is no backup' };
+        let whole;
+        try {
+            whole = await inflate({ rules: small.rules, groups: small.groups }, (body) => this.bodies.text(body));
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+        const { rules, groups } = this.storage.storageKeys;
+        const damaged = await chrome.storage.local.get([rules, groups]);
+        await chrome.storage.local.set({ spliceTapUnreadable: { at: Date.now(), rules: damaged[rules], groups: damaged[groups] }, [rules]: whole.rules || [], [groups]: whole.groups || [] });
+        this._loadRetries = 0;
+        await this.loadStoredData();
+        return this._loadError ? { success: false, error: this._loadError } : { success: true, restored: this.rules.length };
+    },
+
     // --- Bodies in use ---------------------------------------------------------------
 
     /** Every body anything here names: rules, changes just for now, templates, recordings, checks, backups. */

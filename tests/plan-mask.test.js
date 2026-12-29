@@ -134,3 +134,47 @@ test('what the screen shows of a value is not enough to use it', () => {
     expect(M.shorten('4111111111111111')).toBe('41********11');
     expect(M.shorten('737')).toBe('****');
 });
+
+describe('the same planted values, through every way out', () => {
+    const Format = require('../src/format');
+    const FromCalls = require('../src/from-calls');
+    const Matcher = require('../src/matcher');
+    const Report = require('../src/report');
+    const Transfer = require('../src/transfer');
+    const { exportCode, TOOLS } = require('../src/exporters/code');
+    const { exportHar } = require('../src/exporters/har');
+
+    const answer = { mode: 'static', raw: true, statusCode: 200, headers: call.headers2, body: call.text, delay: 0 };
+    const recording = { id: 'rec', name: `Visit of ${SECRETS.email}`, at: 1767225600000, url: call.url, calls: [{ key: 'c', at: 1, ms: 5, method: 'POST', url: call.url, requestBody: call.body, status: 200, headers: call.headers2, response: answer }] };
+    const made = FromCalls.rulesFromCalls([{ method: 'GET', url: 'https://api.test/me', status: 200, headers: { 'content-type': 'application/json', 'x-note': SECRETS.email }, text: call.text }], { matcher: Matcher }).rules
+        .concat({ id: 'h', name: 'Sign in', type: 'headers', enabled: true, match: { url: '*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'Authorization', value: SECRETS.bearer }, { op: 'set', name: 'X-Api-Key', value: SECRETS.apiKey }], response: [] } })
+        .map((r, i) => ({ ...r, id: 'r' + i }));
+    const world = () => M.maskWorld({
+        pack: null, groups: [], files: [], watches: [], environments: { names: ['QA'], values: [{ name: 'apiKey', values: { QA: SECRETS.apiKey } }], sites: [] }, rules: made, recordings: [recording],
+        scenarios: [{ id: 's', name: 'S', rules: ['r0'], answers: {}, recordingId: 'rec', notes: response.note, start: call.url }]
+    }).world;
+    const left = (text) => [Object.entries(SECRETS).filter(([, v]) => contains(text, v)).map(([k]) => k), /50100987654321|773311/.test(text)];
+
+    test('a SpliceTap file, a HAR file, and code for every tool', () => {
+        const w = world();
+        const ways = {
+            file: Format.write({ ...w, recordings: w.recordings.map(Transfer.recordingToFile) }, { app: '0.2.0' }),
+            har: exportHar({ recording: w.recordings[0], rules: w.rules, app: '0.2.0' }).text,
+            ...Object.fromEntries(TOOLS.map((t) => [t.id, exportCode({ tool: t.id, title: 'S', rules: w.rules, files: [], start: w.scenarios[0].start, watches: [], fill: (x) => x }).text]))
+        };
+        for (const [way, text] of Object.entries(ways)) expect([way, text.length > 500, ...left(text)]).toEqual([way, true, [], false]);
+        expect(ways.file).toContain('12345.5');
+    });
+    test('a bug report, as a file and as text', () => {
+        const masker = M.createMasker();
+        const one = M.maskCall(masker, { ...call, done: true, kind: 'fetch' });
+        const report = { title: masker.text(response.note), steps: masker.text(response.note), expected: '', actual: '', picture: null, at: 1, page: { url: masker.url(call.url), title: '' }, about: [], calls: [one], suspect: '1', errors: [], watches: [], missing: [], app: '0.2.0', file: null };
+        expect(left(Report.bug(report))).toEqual([[], false]);
+        expect(left(Report.bugText(report))).toEqual([[], false]);
+    });
+    test('the HAR file of DevTools', () => {
+        const pairs = (h) => Object.entries(h).map(([name, value]) => ({ name, value }));
+        const har = { log: { version: '1.2', entries: [{ request: { method: 'POST', url: call.url, headers: pairs(call.headers), queryString: [{ name: 'token', value: SECRETS.token }], postData: { mimeType: 'application/x-www-form-urlencoded', text: call.body } }, response: { status: 200, headers: pairs(call.headers2), redirectURL: '', content: { text: call.text } } }] } };
+        expect(left(JSON.stringify(M.maskHar(har).har))).toEqual([[], false]);
+    });
+});
