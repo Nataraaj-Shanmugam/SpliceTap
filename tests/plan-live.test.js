@@ -332,3 +332,43 @@ describe('the background', () => {
         b.restore();
     });
 });
+
+test('a test tool\'s own WebSocket: members one prototype up, some of them plain fields', async () => {
+    class Tool extends EventTarget {
+        constructor(url) { super(); this.url = url; this.readyState = 0; this.extensions = ''; this.protocol = ''; this.bufferedAmount = 0; this._on = {}; Tool.last = this; }
+        get binaryType() { return 'blob'; }
+        set binaryType(v) { this._b = v; }
+        send(data) { this.sent = data; }
+        close() { this.readyState = 3; }
+    }
+    for (const type of ['open', 'message', 'error', 'close']) Object.defineProperty(Tool.prototype, 'on' + type, { configurable: true, get() { return this._on[type] || null; }, set(f) { this._on[type] = f; this.addEventListener(type, f); } });
+    class TheirSocket extends Tool {}
+    const kept = [globalThis.WebSocket, globalThis.CloseEvent];
+    globalThis.WebSocket = TheirSocket;
+    globalThis.CloseEvent = CloseEventStandIn;
+    delete require.cache[require.resolve('../src/live.js')];
+    if (typeof jest.resetModules === 'function') jest.resetModules();
+    const theirs = require('../src/live.js');
+    globalThis.WebSocket = kept[0];
+    globalThis.CloseEvent = kept[1];
+    const h = createInterceptor({ live: theirs });
+    h.window.WebSocket = TheirSocket;
+    h.command({ do: 'live' });
+    h.syncState({ rules: [socketRule({ do: 'refuse' }, { match: { url: 'wss://chat.test/no*', method: '*' } }), socketRule({ do: 'change', from: 'server', find: 'a', with: 'b' }, { id: 't' })], tab: { live: true } });
+    const said = [];
+    const refused = new h.window.WebSocket('wss://chat.test/no');
+    refused.onclose = (e) => said.push(e.code);
+    expect(refused.readyState).toBe(0);
+    await sleep(30);
+    expect([said, refused.readyState]).toEqual([[1006], 3]);
+    const ws = new h.window.WebSocket('wss://chat.test/room');
+    ws.onmessage = (e) => said.push(e.data);
+    Tool.last.readyState = 1;
+    Tool.last.dispatchEvent(new Event('open'));
+    Tool.last.dispatchEvent(new MessageEvent('message', { data: 'cat' }));
+    ws.send('hi');
+    expect([said, Tool.last.sent, ws.readyState, ws.url]).toEqual([[1006, 'cbt'], 'hi', 1, 'wss://chat.test/room']);
+    const plain = new TheirSocket('wss://elsewhere.test/');
+    plain.readyState = 2;
+    expect(plain.readyState).toBe(2);
+});

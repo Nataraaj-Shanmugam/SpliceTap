@@ -181,7 +181,7 @@ export const workspaceMethods = {
         if (setup.shaky) out.shaky = tab.replay ? Object.assign({}, setup.shaky, { replay: tab.replay }) : setup.shaky;
         const site = siteOf(url || '');
         const listed = (list) => site !== '' && list.some((host) => Setup.hostMatches(site, host));
-        if (listed(this.work.live)) out.live = true;
+        if (this.work.liveEverywhere === true || listed(this.work.live)) out.live = true; // everywhere: the test helper
         if (listed(this.work.ready)) out.ready = true;
         if (listed(this.work.never)) out.never = true;
         if (tab.off === 'once') out.bare = true;

@@ -338,12 +338,15 @@ function setUp() {
                 for (const [name, value] of Object.entries(back)) { if (value === null) delete res.headers[name]; else res.headers[name] = value; }
                 if (change && change.status) res.statusCode = change.status;
                 if (change && (change.value || change.text)) {
-                    // Cypress gives JSON already read, and writes it again itself.
-                    const read = typeof res.body !== 'string';
-                    const text = changed(read ? JSON.stringify(res.body) : res.body, change);
-                    res.body = read && json(text) !== undefined ? json(text) : text;
+                    // Cypress joins a changed JSON body with the one that came, so
+                    // an emptied list would be full again: it is sent whole instead.
+                    const text = changed(typeof res.body === 'string' ? res.body : JSON.stringify(res.body), change);
+                    const headers = { ...res.headers };
+                    for (const name of ['content-length', 'content-encoding', 'transfer-encoding']) delete headers[name];
+                    return res.send({ statusCode: res.statusCode, headers, body: text, delay: ms });
                 }
                 if (ms > 0) res.setDelay(ms);
+                return undefined;
             });
         };
 `,

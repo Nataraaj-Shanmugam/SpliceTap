@@ -49,14 +49,22 @@
         const weakSet = WeakMap.prototype.set;
         const standOf = (target) => (target !== null && typeof target === 'object' ? apply(weakGet, stands, [target]) : undefined);
         const nativeProto = NativeWebSocket.prototype;
+        // A test tool's WebSocket (Playwright's) has its members one prototype up.
+        const member = (name) => {
+            for (let at = nativeProto; at !== null && at !== NativeEventTarget.prototype; at = Object.getPrototypeOf(at)) {
+                const found = describe(at, name);
+                if (found) return found;
+            }
+            return undefined;
+        };
         const add = NativeEventTarget.prototype.addEventListener;
         const dispatchEvent = NativeEventTarget.prototype.dispatchEvent;
         const nativeSend = nativeProto.send;
         const nativeClose = nativeProto.close;
         const nativeGet = {};
         // (A test tool's own WebSocket may hold some of these as plain fields.)
-        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get || function () { return this[name]; };
-        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set || function (value) { this.binaryType = value; };
+        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (member(name) || {}).get || function () { return this[name]; };
+        const nativeBinarySet = (member('binaryType') || {}).set || function (value) { this.binaryType = value; };
         const stopTimer = typeof clearTimeout === 'function' ? clearTimeout.bind(global) : () => {};
         const byHand = new Map(); // id -> stand-in, for a panel
         let nextId = 0;
@@ -301,17 +309,17 @@
             if (hooked) return;
             hooked = true;
             for (const name of Object.keys(members)) {
-                const original = describe(nativeProto, name);
-                if (!original || !original.get) continue;
+                // (And some of them as plain fields of each socket.)
+                const original = member(name) || { get: undefined, enumerable: true };
+                if (!original.get && 'value' in original) continue;
                 const accessor = {
                     get() {
                         const s = standOf(this);
-                        return s ? members[name](s) : apply(original.get, this, []);
+                        return s ? members[name](s) : original.get ? apply(original.get, this, []) : undefined;
                     },
                     set(value) {
                         const s = standOf(this);
-                        if (!s) apply(original.set, this, [value]);
-                        else if (value === 'blob' || value === 'arraybuffer') {
+                        if (!s) { if (original.set) apply(original.set, this, [value]); else define(this, name, { value, writable: true, enumerable: true, configurable: true }); } else if (value === 'blob' || value === 'arraybuffer') {
                             s.binaryType = value;
                             if (s.native) apply(nativeBinarySet, s.native, [value]);
                         }
@@ -319,10 +327,10 @@
                 };
                 h.maskNative(accessor.get, 'get ' + name);
                 if (original.set) h.maskNative(accessor.set, 'set ' + name);
-                define(nativeProto, name, { get: accessor.get, set: original.set ? accessor.set : undefined, enumerable: original.enumerable, configurable: true });
+                define(nativeProto, name, { get: accessor.get, set: original.set || !original.get ? accessor.set : undefined, enumerable: original.enumerable, configurable: true });
             }
             for (const type of HANDLERS) {
-                const original = describe(nativeProto, 'on' + type);
+                const original = member('on' + type);
                 if (!original || !original.get) continue;
                 const accessor = {
                     get() {

@@ -906,6 +906,35 @@
         if (ASK_EVENT && !orphaned) emit(ASK_EVENT, { __proto__: null, id: 0, kind, payload });
     }
 
+    // --- The page's errors, for a bug report and a page check (23, 27) ------------
+    // Chrome gives an uncaught error to listeners of the world it was thrown in
+    // and to no other, so the relay cannot hear one: it is told from here, and
+    // only while someone looks. Errors before the first state wait for it.
+    let errorsWaiting = [];
+    function onPageError(event) {
+        try {
+            const looking = tmState._observe > 0;
+            if (orphaned || (stateApplied && !looking)) return;
+            const reason = event.reason;
+            const thrown = event.error || (reason && typeof reason === 'object' ? reason : null);
+            const one = objectCreate(null);
+            one.at = Date.now();
+            one.message = slice(`${event.message || (reason && reason.message) || reason || 'Error'}`, 0, 1000);
+            one.source = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : '';
+            one.stack = slice(`${(thrown && thrown.stack) || ''}`, 0, 4000);
+            if (stateApplied) tellRelay('error', one);
+            else if (errorsWaiting.length < 20) errorsWaiting[errorsWaiting.length] = one;
+        } catch (e) { /* an error that cannot be read is left out */ }
+    }
+    function tellErrors() {
+        const waiting = errorsWaiting;
+        errorsWaiting = [];
+        if (tmState._observe > 0) for (let i = 0; i < waiting.length; i++) tellRelay('error', waiting[i]);
+    }
+    try {
+        for (const type of ['error', 'unhandledrejection']) window.addEventListener(type, onPageError);
+    } catch (e) { /* no window events here */ }
+
     // --- Seeing calls (features 2, 4, 20, 24, 27) --------------------------------
 
     let DO_EVENT = null;
@@ -6055,6 +6084,7 @@
         tmState._anyRuleUsesPayload = ownValue(payload, 'usesPayload') === true; // B2-F7
         tmState._whole = ownValue(payload, 'whole') === true;
         tmState._observe = Number(ownValue(payload, 'observe')) || 0;
+        tellErrors();
         markStateApplied(); // EARLY: release what was held, and hold nothing again
 
         if (tmState.settings.debugMode) {

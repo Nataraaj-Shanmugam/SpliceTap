@@ -26,6 +26,7 @@ main p { max-width: 80ch; }
 .handle { cursor: grab; border: 0; background: none; padding: 4px 6px; color: var(--text-muted); }
 .rule .switch { padding: 2px; border-color: transparent; }
 .drop { border: 2px dashed var(--border-strong); border-radius: 10px; padding: 24px; text-align: center; }
+.drop > * { margin-inline: auto; }
 .drop.over { background: var(--accent-soft); }
 .review td:first-child { width: 28px; }
 .red { color: var(--danger); font-weight: 600; }

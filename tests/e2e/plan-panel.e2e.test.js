@@ -102,6 +102,7 @@ describe('the side panel', () => {
         await sees(panel, '.call-list', '/echo?x=1');
         await pressAt(panel, '.call .more');
         await press(panel, 'Send again', '[role="menu"]');
+        await sees(panel, 'dialog', 'Sent from the page');
         await panel.evaluate(() => { const i = Array.from(document.querySelectorAll('dialog input[type="text"]')).find((x) => /echo/.test(x.value)); i.value = i.value.replace('x=1', 'x=2'); });
         h.requests.length = 0;
         await press(panel, 'Send', 'dialog');
@@ -182,10 +183,18 @@ describe('the side panel', () => {
         await waitFor(async () => (await inPage('/api/orders').catch(() => ({}))).status === 200, { label: 'the bare page' });
         await press(panel, 'It works. Never act on', 'dialog');
         await waitFor(async () => (await h.bg({ type: 'getWork' })).work.never.length === 1, { label: 'the Never list' });
+        await waitFor(() => page.evaluate(() => localStorage.getItem('__splicetap_off__') === 'never'), { label: 'the site to be marked' });
+        await page.reload({ waitUntil: 'load' });
+        expect((await inPage('/api/orders')).status).toBe(200);
+        await ok(h, { type: 'setNever', site: '127.0.0.1', on: false });
+        await waitFor(() => page.evaluate(() => localStorage.getItem('__splicetap_off__') === null), { label: 'the mark to go' });
+        await page.reload({ waitUntil: 'load' });
+        await settle(page, '/api/orders', (r) => r.status === 503);
     });
 
     test('works by keyboard at 320 px, and axe finds nothing serious, light and dark', async () => {
         await panel.setViewport({ width: 320, height: 700 });
+        await waitFor(() => panel.evaluate(() => window.SpliceTapPanel.feed.connected), { label: 'the panel to reach the page' });
         await inPage('/api/orders');
         await h.bg({ type: 'addNow', tabId: panel.tab, rule: mock('n', '*/x') });
         await sees(panel, '.call-list', '/api/orders');
@@ -214,7 +223,7 @@ describe('the side panel', () => {
     });
 
     test('no copy of any answer is kept once the panel is closed', async () => {
-        const looking = () => h.extensionEval(async (id) => ((await chrome.storage.session.get('spliceTapTabs')).spliceTapTabs[id] || {}).lookers || null, panel.tab);
+        const looking = () => h.extensionEval(async (id) => (((await chrome.storage.session.get('spliceTapTabs')).spliceTapTabs || {})[id] || {}).lookers || null, panel.tab);
         await waitFor(looking, { label: 'the panel to be known' });
         await panel.close();
         await waitFor(async () => (await looking()) === null, { label: 'nobody looking' });

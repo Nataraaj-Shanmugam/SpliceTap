@@ -3326,6 +3326,7 @@
         let beatTimer = null;
         let tab = {};
         let madeCalls = 0;
+        let fromStart = null; // were calls kept from the page's first moment?
         const watching = deps.watches ? deps.watches.createWatches() : null;
         const files = new Map();      // body id -> bytes, for a while
 
@@ -3468,7 +3469,7 @@
         function hello(port) {
             port.postMessage({
                 type: 'hello', frame, top, url: deps.window.location.href,
-                calls: Array.from(ring.values(), brief), errors: errors.slice(), early: !!(tab.observe || tab.ready || tab.record)
+                calls: Array.from(ring.values(), brief), errors: errors.slice(), early: fromStart === true
             });
             if (watching && watching.list().length > 0) port.postMessage({ type: 'watches', frame, top, results: watching.results() });
             if (held.size > 0) tellHeld();
@@ -3701,6 +3702,8 @@
                 tell({ type: 'again', ask: payload.id, result: out });
             } else if (kind === 'second') {
                 tell({ type: 'second', status: payload && payload.status });
+            } else if (kind === 'error') {
+                pageError(payload);
             } else if (kind === 'count') {
                 madeCalls = Number(payload && payload.n) || 0;
             } else if (deps.onOther) {
@@ -3710,21 +3713,15 @@
 
         // --- Errors on the page, while someone looks (features 23 and 27) ----------------------
 
-        function onError(event) {
-            if (local().observe === undefined && !tab.ready) return;
-            const reason = event.reason;
-            errors.push({
-                at: Date.now(),
-                message: String(event.message || (reason && reason.message) || reason || 'Error').slice(0, 1000),
-                source: event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : '',
-                stack: String((event.error && event.error.stack) || (reason && reason.stack) || '').slice(0, 4000)
-            });
+        /** Told by the main world: Chrome gives an uncaught error to no other. */
+        function pageError(told) {
+            if (!told || (local().observe === undefined && !tab.ready)) return;
+            const text = (value, most) => String(value === undefined || value === null ? '' : value).slice(0, most);
+            errors.push({ at: Number(told.at) || Date.now(), message: text(told.message, 1000) || 'Error', source: text(told.source, 2000), stack: text(told.stack, 4000) });
             if (errors.length > 100) errors.shift();
             tell({ type: 'error', error: errors[errors.length - 1] });
             if (tab.check) checkEvent({ kind: 'error', message: errors[errors.length - 1].message });
         }
-        deps.window.addEventListener('error', onError);
-        deps.window.addEventListener('unhandledrejection', onError);
 
         // --- The tag on the page (feature 25) ------------------------------------------------------
 
@@ -3764,6 +3761,7 @@
             /** The tab's part of a new state. */
             setTab(next) {
                 tab = next || {};
+                if (fromStart === null) fromStart = !!(tab.observe || tab.ready || tab.record);
                 if (Array.isArray(tab.watches) && watching && JSON.stringify(tab.watches) !== JSON.stringify(watching.list())) setWatches(tab.watches);
                 trim();
                 drawTag();

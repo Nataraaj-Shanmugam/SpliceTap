@@ -209,6 +209,7 @@ class Splice {
         this.watching.set(world.watches);
 
         const live = world.rules.some((r) => r.type === 'socket') || world.recordings.some((r) => (r.sockets || []).length > 0);
+        this.background.work.liveEverywhere = live;
         await this.target.exposeBinding(this.binding, (source, text) => this._fromPage(source, text));
         await this._routeSockets(world.rules);
         await this.target.addInitScript({ content: engine.pageScript({ key: this.key, binding: this.binding, live, code: this._code(code) }) });

@@ -52,7 +52,7 @@ pre.code { font: 0.8125rem/1.45 var(--mono); white-space: pre-wrap; overflow: au
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { font-size: 0.8125rem; color: var(--text-muted); font-weight: 600; }
-.scroll-x { overflow-x: auto; }
+.scroll-x { overflow-x: auto; position: relative; } /* so that words for screen readers inside it do not widen the page */
 ul.plain { list-style: none; }
 mark { background: var(--accent-soft); color: inherit; border-radius: 3px; }
 mark.gone { background: var(--danger-bg); text-decoration: line-through; }

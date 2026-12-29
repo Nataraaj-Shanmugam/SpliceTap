@@ -85,6 +85,12 @@ describe('loading a file', () => {
         await expect(splice(fakePage(), 'no/such/file.json')).rejects.toThrow('no/such/file.json');
         await expect(splice({}, file())).rejects.toThrow('Playwright page');
     });
+    test('a socket rule reaches the page, though no site was switched on for it', async () => {
+        const p = fakePage();
+        await splice(p, file({ rules: [{ id: 'ws', name: 'ws', enabled: true, type: 'socket', match: { url: '*/ws*', method: '*' }, socket: { do: 'refuse' } }] }));
+        const state = await p.ask({ type: 'getRules' });
+        expect([state.tab.live, state.rules.map((r) => r.id)]).toEqual([true, ['ws']]);
+    });
     test('checks on calls', async () => {
         const p = fakePage();
         const s = await splice(p, file({ watches: [{ id: 'w', name: 'One POST', match: { url: '*pay*' }, checks: [{ kind: 'count', op: 'exactly', n: 1 }] }] }));
