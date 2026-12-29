@@ -125,7 +125,9 @@ function startServer() {
 
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
-        requests.push({ method: req.method, path: url.pathname, query: url.search, headers: req.headers });
+        const entry = { method: req.method, path: url.pathname, query: url.search, headers: req.headers, body: '' };
+        requests.push(entry);
+        req.on('data', (part) => { entry.body += part; });
 
         const json = (status, body, extraHeaders = {}) => {
             res.writeHead(status, { 'Content-Type': 'application/json', ...extraHeaders });

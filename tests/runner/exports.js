@@ -81,7 +81,7 @@ function serve() {
     const want = ${JSON.stringify(WANT)};
     const wrong = Object.keys(want).filter((n) => JSON.stringify(got[n]) !== JSON.stringify(want[n]));
     document.getElementById('out').textContent = JSON.stringify(got, null, 1);
-    document.title = wrong.length ? 'Wrong: ' + wrong.join() : 'All 15 right';
+    document.title = wrong.length ? 'Wrong: ' + wrong.map((n) => n + ' ' + JSON.stringify(got[n])).join() : 'All 15 right';
 });
 </script>`);
         });

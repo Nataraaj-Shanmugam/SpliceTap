@@ -1422,6 +1422,7 @@
                 if (result && result.to) trace.to = result.to;
                 if (!result || result.error || typeof result.status !== 'number') {
                     trace.note = (result && result.error) || 'Your own server could not be reached';
+                    if (call.seen) call.seen.why = trace.note;
                     throw failure();
                 }
                 const response = h.buildMockResponse(h.hasNoBody(result.status, call.method) ? null : (result.bytes || ''),
@@ -2155,8 +2156,9 @@
         const nativeSend = nativeProto.send;
         const nativeClose = nativeProto.close;
         const nativeGet = {};
-        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get;
-        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set;
+        // (A test tool's own WebSocket may hold some of these as plain fields.)
+        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get || function () { return this[name]; };
+        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set || function (value) { this.binaryType = value; };
         const stopTimer = typeof clearTimeout === 'function' ? clearTimeout.bind(global) : () => {};
         const byHand = new Map(); // id -> stand-in, for a panel
         let nextId = 0;
@@ -3612,7 +3614,7 @@
     async function seenFailure(seen, error) {
         seen.ms = Date.now() - seen.at;
         for (let i = 0; i < seen.waits.length; i++) await seen.waits[i];
-        finishSeen(seen, { __proto__: null, status: 0, failed: error && error.name === 'AbortError' ? 'The page gave up' : 'No answer' });
+        finishSeen(seen, { __proto__: null, status: 0, failed: error && error.name === 'AbortError' ? 'The page gave up' : seen.why || 'No answer' });
     }
 
     /** A finished XHR, read through the object the page reads. */
@@ -3622,7 +3624,7 @@
         try {
             fields.status = xhr.status;
             fields.statusText = xhr.statusText;
-            if (how !== 'load') fields.failed = how === 'abort' ? 'The page gave up' : (how === 'timeout' ? 'Timed out' : 'No answer');
+            if (how !== 'load') fields.failed = how === 'abort' ? 'The page gave up' : (how === 'timeout' ? 'Timed out' : seen.why || 'No answer');
             const headers = {};
             const lines = splitText(xhr.getAllResponseHeaders() || '', '\n');
             for (let i = 0; i < lines.length; i++) {
@@ -3911,7 +3913,7 @@
             // to be 'OK' whatever the code — a 404 mock reported "OK".
             // An explicit '' is kept: HTTP/2 responses have no reason phrase,
             // so a rule captured from one is faithful with an empty string.
-            statusText: r.statusText !== undefined ? r.statusText : ((r.statusCode || 200) === 200 ? 'OK' : ''),
+            statusText: r.statusText !== undefined ? r.statusText : reasonPhrase(r.statusCode || 200),
             headers: r.headers,
             // F4 / SWS-4: the relay sends the code's key, never the code.
             codeKey: typeof r.codeKey === 'string' ? r.codeKey : '',

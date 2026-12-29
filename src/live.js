@@ -54,8 +54,9 @@
         const nativeSend = nativeProto.send;
         const nativeClose = nativeProto.close;
         const nativeGet = {};
-        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get;
-        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set;
+        // (A test tool's own WebSocket may hold some of these as plain fields.)
+        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get || function () { return this[name]; };
+        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set || function (value) { this.binaryType = value; };
         const stopTimer = typeof clearTimeout === 'function' ? clearTimeout.bind(global) : () => {};
         const byHand = new Map(); // id -> stand-in, for a panel
         let nextId = 0;

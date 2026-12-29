@@ -5,7 +5,7 @@
  * "is this real?" (25), and reload without SpliceTap (35).
  */
 const { launch, waitFor, pageFetch, sleep, auditA11y } = require('./harness');
-const { mock, clean, ok, openPanel, press, textOf, sees, shot, settle } = require('./plan-driver');
+const { mock, clean, ok, openPanel, press, pressAt, textOf, sees, shot, settle } = require('./plan-driver');
 
 jest.setTimeout(120000);
 
@@ -30,7 +30,7 @@ describe('the side panel', () => {
         await press(panel, 'Mock', '.call-list');
         await sees(panel, '#now', 'Answers 200');
         h.requests.length = 0;
-        const got = await settle(page, '/api/orders?page=2', () => h.requests.every((r) => !r.url.startsWith('/api/orders')));
+        const got = await settle(page, '/api/orders?page=2', () => h.requests.every((r) => r.path !== '/api/orders'));
         expect(JSON.stringify(got.body)).toBe(JSON.stringify(real.body));
         await sees(panel, '#real', /1 of \d+ calls here was not real|\d+ of \d+ calls here were not real/);
         await shot(panel, 'panel-calls');
@@ -52,7 +52,7 @@ describe('the side panel', () => {
     test('feature 13: broken from the menu, and what the page got against the real answer', async () => {
         await inPage('/api/orders');
         await sees(panel, '.call-list', '/api/orders');
-        await panel.click('.call .more');
+        await pressAt(panel, '.call .more');
         await shot(panel, 'panel-menu');
         await press(panel, '500, server error', '[role="menu"]');
         await settle(page, '/api/orders', (r) => r.status === 500);
@@ -67,7 +67,7 @@ describe('the side panel', () => {
         await h.saveRule(mock('Orders are down', { url: '*/api/orders*', method: 'POST' }, { statusCode: 500 }));
         await inPage('/api/orders');
         await sees(panel, '.call-list', '/api/orders');
-        await panel.click('.call .more');
+        await pressAt(panel, '.call .more');
         await press(panel, 'Why was this not changed?', '[role="menu"]');
         await sees(panel, 'dialog', /POST/);
         await shot(panel, 'panel-why');
@@ -86,7 +86,7 @@ describe('the side panel', () => {
         h.requests.length = 0;
         await press(panel, 'Send', '#heldList');
         expect((await call).status).toBe(200);
-        const sent = h.requests.filter((r) => r.url.startsWith('/api/pay'));
+        const sent = h.requests.filter((r) => r.path === '/api/pay');
         expect(sent.map((r) => r.body)).toEqual(['{"amount":-1}']);
         const waiting = inPage('/api/two');
         await sees(panel, '#heldList', '/api/two');
@@ -100,20 +100,20 @@ describe('the side panel', () => {
     test('feature 20: a finished call sent again, with the change beside the old answer', async () => {
         await inPage('/echo?x=1');
         await sees(panel, '.call-list', '/echo?x=1');
-        await panel.click('.call .more');
+        await pressAt(panel, '.call .more');
         await press(panel, 'Send again', '[role="menu"]');
         await panel.evaluate(() => { const i = Array.from(document.querySelectorAll('dialog input[type="text"]')).find((x) => /echo/.test(x.value)); i.value = i.value.replace('x=1', 'x=2'); });
         h.requests.length = 0;
         await press(panel, 'Send', 'dialog');
         await sees(panel, 'dialog', /Before: 200/);
-        expect(h.requests.filter((r) => r.url.startsWith('/echo')).map((r) => r.url)).toEqual(['/echo?x=2']);
+        expect(h.requests.filter((r) => r.path === '/echo').map((r) => r.path + r.query)).toEqual(['/echo?x=2']);
         await press(panel, 'Close', 'dialog');
     });
 
     test('feature 24: "exactly once" waits, and a second call is a cross with the time between', async () => {
         await inPage('/api/pay', { method: 'POST', body: '{"amount":499}' });
         await sees(panel, '.call-list', '/api/pay');
-        await panel.click('.call .more');
+        await pressAt(panel, '.call .more');
         await press(panel, 'Watch it', '[role="menu"]');
         await press(panel, 'Watch', 'dialog .foot');
         await sees(panel, '#watches', '1 so far');

@@ -140,6 +140,8 @@ class Splice {
         const socketRules = all.filter((r) => r.action.type === 'block' && r.condition.resourceTypes && r.condition.resourceTypes.includes('websocket'));
         if (socketRules.length > 0 && this.target.routeWebSocket) {
             const { decide } = require('./network');
+            // Playwright's stand-in for sockets needs URL.parse, which Chrome has from 126.
+            await this.target.addInitScript(() => { if (!URL.parse) Object.defineProperty(URL, 'parse', { value: (url, base) => { try { return new URL(url, base); } catch (e) { return null; } }, configurable: true, writable: true }); });
             await this.target.routeWebSocket((url) => decide(this.rules.dynamic.concat(this.rules.session), { url: String(url), method: 'GET', type: 'websocket', tabId: 1, initiator: '' }).block === true, (ws) => ws.close({ code: 1001 }));
         }
     }

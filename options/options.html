@@ -4,61 +4,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SpliceTap — Rule editor</title>
+    <title>SpliceTap</title>
+    <link rel="stylesheet" href="../ui/kit.css">
     <link rel="stylesheet" href="options.css">
 </head>
 
-<!-- This page has one job: host the rule editor where the in-page editor
-     cannot run (chrome:// pages, the Web Store, PDFs), or when a rule is
-     opened here directly. The editor itself is src/rule-editor.js, the same
-     module the in-page overlay mounts (R1 / CQ-1). Everything else — the rule
-     list, settings, import and export — lives in the toolbar popup. -->
+<!-- The manager (feature 22): every rule, and everything kept. Each section is
+     drawn by a file of its own when it is opened. The rule form is
+     src/rule-editor.js, the same one the side panel shows.
+       ?action=new, ?editRule=<id>[&fromCapture=1]   open the form
+       #rules, #scenarios, #import ...               open a section -->
 <body class="theme-dark">
-    <main class="page">
-        <header class="brand">
-            <div class="logo">
-                <svg viewBox="0 0 128 128" aria-hidden="true" focusable="false">
-                    <defs>
-                        <linearGradient id="pageLogo" x1="0" y1="0" x2="1" y2="1">
-                            <stop offset="0%" stop-color="#1e63f5" />
-                            <stop offset="100%" stop-color="#0bbcd4" />
-                        </linearGradient>
-                    </defs>
-                    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#pageLogo)" />
-                    <circle cx="28" cy="44" r="6.5" fill="#fff" opacity="0.5" />
-                    <circle cx="52" cy="44" r="6.5" fill="#fff" opacity="0.5" />
-                    <circle cx="76" cy="44" r="6.5" fill="#fff" opacity="0.5" />
-                    <path d="M88 32 L100 44 L88 56" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="0.5" />
-                    <path d="M100 86 L44 86" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" />
-                    <path d="M42 72 L28 86 L42 100" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-            </div>
-            <h1>SpliceTap <span class="version" id="version"></span></h1>
-        </header>
-
-        <section class="card" aria-labelledby="pageHeading">
-            <h2 id="pageHeading">Rule editor</h2>
-
-            <!-- Outcome of the last editor session, announced politely. -->
-            <p class="status" id="status" role="status" aria-live="polite"></p>
-
-            <p class="lead">
-                Rules are usually created and edited in place, over the page you are
-                testing. This page hosts the same editor where that cannot run &mdash;
-                on <code>chrome://</code> pages and the Web Store, for example.
-            </p>
-
-            <div class="actions">
-                <button type="button" class="btn btn-primary" id="newRuleBtn">New rule</button>
-                <button type="button" class="btn btn-secondary" id="closeTabBtn">Close this tab</button>
-            </div>
-
-            <p class="note">
-                Your rule list, theme, chaos mode, import, export and stored data are in
-                the SpliceTap toolbar popup.
-            </p>
-        </section>
-    </main>
+    <header class="top">
+        <svg class="logo" viewBox="0 0 128 128" aria-hidden="true" focusable="false">
+            <rect x="0" y="0" width="128" height="128" rx="30" fill="#1e63f5" />
+            <circle cx="28" cy="44" r="6.5" fill="#fff" opacity="0.5" />
+            <circle cx="52" cy="44" r="6.5" fill="#fff" opacity="0.5" />
+            <circle cx="76" cy="44" r="6.5" fill="#fff" opacity="0.5" />
+            <path d="M88 32 L100 44 L88 56" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="0.5" />
+            <path d="M100 86 L44 86" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" />
+            <path d="M42 72 L28 86 L42 100" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <h1>SpliceTap <span class="hint" id="version"></span></h1>
+        <!-- What the last step came to, announced politely. -->
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+        <button type="button" class="btn primary" id="newRuleBtn">New rule</button>
+        <button type="button" class="btn" id="closeTabBtn">Close this tab</button>
+    </header>
+    <div class="layout">
+        <nav aria-label="Sections"><ul id="nav" class="plain"></ul></nav>
+        <main id="main" tabindex="-1"></main>
+    </div>
 
     <script src="../src/common.js"></script>
     <script src="../src/matcher.js"></script>
@@ -69,9 +45,30 @@
     <script src="../src/placeholders.js"></script>
     <script src="../src/json-text.js"></script>
     <script src="../src/describe.js"></script>
+    <script src="../src/setup.js"></script>
+    <script src="../src/from-calls.js"></script>
+    <script src="../src/shape.js"></script>
+    <script src="../src/mask.js"></script>
+    <script src="../src/format.js"></script>
+    <script src="../src/rule-review.js"></script>
+    <script src="../src/importers/charles.js"></script>
+    <script src="../src/transfer.js"></script>
+    <script src="../src/exporters/code.js"></script>
+    <script src="../src/exporters/har.js"></script>
     <script src="../src/rule-editor-more.js"></script>
     <script src="../src/rule-editor.js"></script>
+    <script src="../ui/kit.js"></script>
+    <script src="../ui/private.js"></script>
+    <script src="../popup/popup-helpers.js"></script>
+    <script src="../ui/setup-check.js"></script>
+    <script src="../ui/help-text.js"></script>
     <script src="options.js"></script>
+    <script src="rules.js"></script>
+    <script src="situations.js"></script>
+    <script src="moving.js"></script>
+    <script src="kept.js"></script>
+    <script src="settings.js"></script>
+    <script src="start.js"></script>
 </body>
 
 </html>

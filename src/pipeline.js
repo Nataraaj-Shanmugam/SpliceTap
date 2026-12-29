@@ -138,6 +138,7 @@
                 if (result && result.to) trace.to = result.to;
                 if (!result || result.error || typeof result.status !== 'number') {
                     trace.note = (result && result.error) || 'Your own server could not be reached';
+                    if (call.seen) call.seen.why = trace.note;
                     throw failure();
                 }
                 const response = h.buildMockResponse(h.hasNoBody(result.status, call.method) ? null : (result.bytes || ''),

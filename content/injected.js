@@ -1068,7 +1068,7 @@
     async function seenFailure(seen, error) {
         seen.ms = Date.now() - seen.at;
         for (let i = 0; i < seen.waits.length; i++) await seen.waits[i];
-        finishSeen(seen, { __proto__: null, status: 0, failed: error && error.name === 'AbortError' ? 'The page gave up' : 'No answer' });
+        finishSeen(seen, { __proto__: null, status: 0, failed: error && error.name === 'AbortError' ? 'The page gave up' : seen.why || 'No answer' });
     }
 
     /** A finished XHR, read through the object the page reads. */
@@ -1078,7 +1078,7 @@
         try {
             fields.status = xhr.status;
             fields.statusText = xhr.statusText;
-            if (how !== 'load') fields.failed = how === 'abort' ? 'The page gave up' : (how === 'timeout' ? 'Timed out' : 'No answer');
+            if (how !== 'load') fields.failed = how === 'abort' ? 'The page gave up' : (how === 'timeout' ? 'Timed out' : seen.why || 'No answer');
             const headers = {};
             const lines = splitText(xhr.getAllResponseHeaders() || '', '\n');
             for (let i = 0; i < lines.length; i++) {
@@ -1367,7 +1367,7 @@
             // to be 'OK' whatever the code — a 404 mock reported "OK".
             // An explicit '' is kept: HTTP/2 responses have no reason phrase,
             // so a rule captured from one is faithful with an empty string.
-            statusText: r.statusText !== undefined ? r.statusText : ((r.statusCode || 200) === 200 ? 'OK' : ''),
+            statusText: r.statusText !== undefined ? r.statusText : reasonPhrase(r.statusCode || 200),
             headers: r.headers,
             // F4 / SWS-4: the relay sends the code's key, never the code.
             codeKey: typeof r.codeKey === 'string' ? r.codeKey : '',

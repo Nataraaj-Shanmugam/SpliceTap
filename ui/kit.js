@@ -127,6 +127,25 @@
     }
 
     /**
+     * Draws `el` anew with fn, unless someone is in the middle of using it (a
+     * button is down, or a menu in it is open): then right after that. Lists
+     * here change with every call a page makes, and a menu must not vanish
+     * under the pointer.
+     */
+    const waiting = new Map();
+    let down = false;
+    const inUse = (el) => (down || !!el.querySelector('[role="menu"]:not([hidden])')) && el.isConnected;
+    function still(el, fn) {
+        if (inUse(el)) { waiting.set(el, fn); return; }
+        waiting.delete(el);
+        fn();
+    }
+    const settle = () => setTimeout(() => { for (const [el, fn] of Array.from(waiting)) still(el, fn); }, 0);
+    document.addEventListener('pointerdown', () => { down = true; }, true);
+    for (const type of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(type, () => { down = false; settle(); }, true);
+    global.addEventListener('blur', () => { down = false; settle(); });
+
+    /**
      * A button with a menu. items: () => [{ text, run, group, checked, disabled } | null], asked for on opening.
      */
     function menu(label, items, options) {
@@ -142,6 +161,7 @@
             button.setAttribute('aria-expanded', 'false');
             document.removeEventListener('pointerdown', outside, true);
             if (focus) button.focus();
+            settle();
         }
         const outside = (e) => { if (!wrap.contains(e.target)) close(false); };
         function open() {
@@ -229,12 +249,13 @@
             if (!force && key === drawn) return;
             drawn = key;
             const focused = space.contains(document.activeElement) ? document.activeElement.closest('[data-i]') : null;
-            const at = focused ? focused.dataset.i : null;
+            const at = focused ? focused.dataset.k : null;
             const inner = focused && document.activeElement !== focused ? document.activeElement.dataset.part : null;
             const rows = [];
             for (let i = from; i < to; i++) {
                 const row = options.render(i);
                 row.dataset.i = i;
+                row.dataset.k = options.key ? options.key(i) : i; // what focus stays with
                 row.style.position = 'absolute';
                 row.style.top = i * height + 'px';
                 row.style.height = height + 'px';
@@ -244,7 +265,7 @@
             }
             put(space, rows);
             if (at !== null) {
-                const row = space.querySelector(`[data-i="${at}"]`);
+                const row = rows.find((r) => r.dataset.k === at);
                 const again = row && (inner ? row.querySelector(`[data-part="${inner}"]`) : row);
                 if (again) again.focus({ preventScroll: true });
             }
@@ -252,8 +273,8 @@
         scroller.addEventListener('scroll', () => draw(false), { passive: true });
         global.addEventListener('resize', () => draw(true));
         return {
-            set(n) { count = n; space.style.height = n * options.height + 'px'; draw(true); },
-            draw: () => draw(true),
+            set(n) { count = n; still(space, () => { space.style.height = count * options.height + 'px'; draw(true); }); },
+            draw: () => still(space, () => draw(true)),
             reveal(i) {
                 const top = i * options.height;
                 if (top < scroller.scrollTop) scroller.scrollTop = top;
@@ -295,5 +316,5 @@
     const hostOf = (url) => { try { return new URL(url).host; } catch (e) { return ''; } };
     const pathOf = (url) => { try { const u = new URL(url); return u.pathname + u.search; } catch (e) { return String(url); } };
 
-    global.Kit = { h, $, put, uid, send, ask, theme, toast, dialog, confirm, prompt, menu, tabs, windowed, save, copy, size, time, day, plural, hostOf, pathOf };
+    global.Kit = { h, $, put, uid, send, ask, theme, toast, dialog, confirm, prompt, menu, still, tabs, windowed, save, copy, size, time, day, plural, hostOf, pathOf };
 })(window);

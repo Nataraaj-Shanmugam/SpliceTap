@@ -341,6 +341,11 @@ class SpliceTapBackground {
             if (rule && this._actsIn(rule, sender && sender.tab && sender.tab.id)) {
                 rule.hitCount = (rule.hitCount || 0) + 1;
                 this._rulesDirty = true;
+                const today = Math.floor(Date.now() / 86400000);
+                if (this.work.used[rule.id] !== today) { // once a day a rule
+                    this.work.used[rule.id] = today;
+                    this._usedDirty = true;
+                }
             }
         }
 
@@ -1074,6 +1079,12 @@ class SpliceTapBackground {
         // own get-then-merge — redundant here since `this.stats` already IS
         // the full, current stats object.
         await this.storage.setStatsDirect(this.stats);
+
+        if (this._usedDirty) {
+            this._usedDirty = false;
+            for (const id of Object.keys(this.work.used)) if (!this._ruleById(id)) delete this.work.used[id];
+            await this.work.save(['used']);
+        }
 
         if (this._rulesDirty) {
             this._rulesDirty = false;

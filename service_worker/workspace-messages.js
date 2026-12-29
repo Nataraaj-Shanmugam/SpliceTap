@@ -17,6 +17,7 @@ import { libraryMethods, LIBRARY_MESSAGES } from './library.js';
 import { sweepMethods, SWEEP_MESSAGES } from './sweep.js';
 import { EXPLAIN_MESSAGES } from './explain.js';
 import { panelMethods, PANEL_MESSAGES } from './panels.js';
+import { bulkMethods, BULK_MESSAGES } from './bulk.js';
 import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
@@ -692,10 +693,10 @@ const needTab = (request) => (isTab(request.tabId) ? null : { error: 'Which tab?
 /** type -> handler(request) with `this` the background. Returns fields for the answer, or { error }. */
 export const PAGE_MESSAGES = {
     getWork() {
-        const { scenarios, environments, browser, runs, never, live, ready, packs, watches, waiting, templates, touched } = this.work;
+        const { scenarios, environments, browser, runs, never, live, ready, packs, watches, waiting, templates, touched, used } = this.work;
         const acts = this.isActive && (this.rules || []).some((r) => this._isEffective(r));
         return {
-            work: { scenarios, environments, browser, runs, never, live, ready, packs, watches, templates, waiting: Object.keys(waiting) },
+            work: { scenarios, environments, browser, runs, never, live, ready, packs, watches, templates, used, waiting: Object.keys(waiting) },
             askKeep: acts && touched > 0 && Date.now() - touched > KEEP_ASK_MS
         };
     },
@@ -1055,8 +1056,8 @@ export const PAGE_MESSAGES = {
     }
 };
 
-Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, panelMethods, { _bodiesOf: (value) => bodiesOf(value) });
-Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES, EXPLAIN_MESSAGES, PANEL_MESSAGES);
+Object.assign(workspaceMethods, recorderMethods, libraryMethods, sweepMethods, panelMethods, bulkMethods, { _bodiesOf: (value) => bodiesOf(value) });
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES, LIBRARY_MESSAGES, SWEEP_MESSAGES, EXPLAIN_MESSAGES, PANEL_MESSAGES, BULK_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

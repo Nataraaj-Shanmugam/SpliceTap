@@ -489,6 +489,12 @@
             font-size: 16px;
         }
 
+        /* Beside a list (options.side) on a wide window: the list stays in use. */
+        @media (min-width: 1180px) {
+            .tm-backdrop.tm-side { inset: 0 0 0 auto; width: 48vw; background: transparent; padding: 12px; }
+            .tm-backdrop.tm-side > .tm-panel { max-width: none; height: 100%; }
+        }
+
         .tm-panel {
             position: relative;
             width: 100%;
@@ -1582,6 +1588,10 @@
             wrap.innerHTML = markup();
             shadow.appendChild(wrap);
 
+            if (options.side === true) {
+                shadow.querySelector('.tm-backdrop').classList.add('tm-side');
+                shadow.querySelector('.tm-panel').setAttribute('aria-modal', String(!beside()));
+            }
             mountPoint().appendChild(hostEl);
             const moreApi = global.SpliceTapRuleEditorMore;
             more = moreApi ? moreApi.install({
@@ -1777,6 +1787,7 @@
 
         function onKeydown(e) {
             if (!hostEl || !hostEl.isConnected) return;
+            if (beside() && !shadow.activeElement) return; // typing in the list
 
             if (e.key === 'Escape') {
                 e.stopPropagation();
@@ -1789,7 +1800,7 @@
             if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) disarmClose();
 
             // A-5: trap Tab/Shift+Tab within the dialog.
-            if (e.key === 'Tab') {
+            if (e.key === 'Tab' && !beside()) {
                 const focusable = getFocusableElements();
                 if (!focusable.length) return;
                 const first = focusable[0];
@@ -3131,7 +3142,7 @@
 
             // A-5: give the page back control of its own document, and
             // restore focus to wherever it was before the editor opened.
-            if (document.body && 'inert' in document.body && !bodyWasInert) {
+            if (document.body && 'inert' in document.body && document.body.inert && !bodyWasInert) {
                 document.body.inert = false;
             }
             bodyWasInert = false;
@@ -3311,6 +3322,9 @@
             $('tmRefRegion').hidden = !open;
         }
 
+        /** Shown beside a list, which stays usable? */
+        const beside = () => options.side === true && global.matchMedia('(min-width: 1180px)').matches;
+
         function open(request = {}) {
             const isFreshOpen = !(hostEl && hostEl.isConnected);
 
@@ -3319,7 +3333,7 @@
                 // non-interactive and hidden from assistive tech while the
                 // dialog is up (the host is a sibling of <body>, so unaffected).
                 previousActiveElement = document.activeElement;
-                if (document.body && 'inert' in document.body) {
+                if (!beside() && document.body && 'inert' in document.body) {
                     bodyWasInert = document.body.inert === true;
                     document.body.inert = true;
                 }
@@ -3359,6 +3373,9 @@
             open,
             close: () => close(false),
             isOpen: () => !!(hostEl && hostEl.isConnected),
+            // Typed into and not saved.
+            isDirty: () => formDirty,
+            ruleId: () => (editingRule ? editingRule.id : null),
             // The rule the form currently describes, before the schema judges
             // it. Save uses this; it is exposed so a unit test can assert what
             // a form state produces without a trusted click on Save (which

@@ -162,7 +162,7 @@ const talks = (path) => new Promise((resolve) => {
 });
 const socket = (what) => [{ type: 'socket', match: { url: '*/ws/{c}*' }, socket: what }];
 add('socket: refused', socket({ do: 'refuse' }), { live: true, run: talks, args: ['/ws/{c}'], want: ['close 1006'] });
-add('socket: a script', socket({ do: 'script', items: [{ wait: 10, send: 'one' }, { when: 'hi', send: 'two' }, { wait: 30, send: 'last' }] }), { live: true, run: talks, args: ['/ws/{c}'], want: ['open', 'one', 'two', 'last', 'close 1000'] });
+add('socket: a script', socket({ do: 'script', items: [{ when: 'hi', send: 'one' }, { wait: 60, send: 'two' }, { wait: 30, send: 'last' }] }), { live: true, run: talks, args: ['/ws/{c}'], want: ['open', 'one', 'two', 'last', 'close 1000'] });
 add('socket: messages changed', socket({ do: 'change', from: 'server', find: 'echo:hi', with: 'last' }), { live: true, run: talks, args: ['/ws/{c}'], want: ['open', 'last', 'close 1000'] });
 add('nothing matches: the page is as it was', [mock({ body: 'x' }, at('elsewhere'))], { calls: [get(), get('echo', { method: 'POST', body: 'b' })], want: [{ json: LIST, status: 200 }, { json: { method: 'POST', path: '/api/{c}/echo', body: 'b' } }] });
 

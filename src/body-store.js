@@ -10,9 +10,9 @@
  * unit tests and the test helper can run it on a Map.
  */
 
-export const KINDS = ['bodies', 'recordings', 'checks', 'pictures'];
+export const KINDS = ['bodies', 'recordings', 'checks', 'pictures', 'handles']; // handles: linked files (feature 29)
 const DB_NAME = 'splicetap-bodies';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 export function hexOf(bytes) {

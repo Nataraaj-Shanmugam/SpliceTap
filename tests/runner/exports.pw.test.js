@@ -1,7 +1,7 @@
 /** Feature 31: the exported files run unedited, each in its own tool. Needs @playwright/test and msw. */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const execFile = require('util').promisify(require('child_process').execFile);
 const { chromium } = require('playwright-core');
 const { write, serve, callAll, WANT, BASE } = require('./exports');
 
@@ -22,8 +22,8 @@ afterAll(() => {
 
 const TITLE = "\\n    await expect(page).toHaveTitle('All 15 right');";
 
-test('Playwright runs the spec', () => {
-    fs.writeFileSync(path.join(folder, 'playwright.config.js'), `module.exports = { testDir: '.', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.SPLICETAP_CHROME)} } } };`);
+test('Playwright runs the spec', async () => {
+    fs.writeFileSync(path.join(folder, 'playwright.config.js'), `module.exports = { testDir: '.', testMatch: 'look.spec.js', use: { launchOptions: { executablePath: ${JSON.stringify(process.env.SPLICETAP_CHROME)} } } };`);
     // Unedited: a second test only looks at what the first file's setUp did.
     fs.writeFileSync(path.join(folder, 'look.spec.js'), `const { test, expect } = require('@playwright/test');
 const { setUp } = require('./fifteen-rules.spec.js');
@@ -31,18 +31,19 @@ test('the page is right', async ({ page }) => {
     await setUp(page);
     await page.goto('${BASE}/');${TITLE.replace(/\\n/, '\n')}
 });`);
-    const out = execFileSync('npx', ['playwright', 'test', '--config', path.join(folder, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8', stdio: 'pipe' });
-    expect(out).toMatch(/passed/);
+    // Not the Sync kind: the site they talk to runs in this process.
+    const { stdout: out } = await execFile('npx', ['playwright', 'test', '--config', path.join(folder, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8' }).catch((e) => ({ stdout: e.stdout + e.stderr }));
+    expect(out).toMatch(/2 passed/);
 });
 
-test('MSW 2 takes the handlers', () => {
+test('MSW 2 takes the handlers', async () => {
     const run = path.join(folder, 'run.js');
     fs.writeFileSync(run, `const { setupServer } = require('msw/node');
 const { handlers } = require('./fifteen-rules.handlers.js');
 const server = setupServer(...handlers);
 server.listen({ onUnhandledRequest: 'bypass' });
 (${callAll})(${JSON.stringify(BASE)}).then((got) => { console.log(JSON.stringify(got)); server.close(); });`);
-    const out = execFileSync('node', [run], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, HTTP_PROXY: '', HTTPS_PROXY: '' } });
+    const { stdout: out } = await execFile('node', [run], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, HTTP_PROXY: '', HTTPS_PROXY: '' } });
     expect(JSON.parse(out)).toEqual(WANT);
 });
 

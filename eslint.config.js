@@ -102,7 +102,7 @@ module.exports = [
         // `typeof module !== 'undefined'`), so parsing them as sourceType
         // 'module' would misreport their top-level `this`/strict-mode rules.
         files: ['src/storage.js', 'src/body-store.js', 'service_worker/background.js', 'service_worker/code-responses.js',
-            'service_worker/workspace.js', 'service_worker/workspace-messages.js', 'service_worker/recorder.js', 'service_worker/library.js', 'service_worker/sweep.js', 'service_worker/explain.js', 'service_worker/panels.js'],
+            'service_worker/workspace.js', 'service_worker/workspace-messages.js', 'service_worker/recorder.js', 'service_worker/library.js', 'service_worker/sweep.js', 'service_worker/explain.js', 'service_worker/panels.js', 'service_worker/bulk.js'],
         languageOptions: { sourceType: 'module' }
     },
     {

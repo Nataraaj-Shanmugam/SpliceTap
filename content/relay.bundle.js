@@ -2164,7 +2164,9 @@
 
     const JSON_TYPE = { 'Content-Type': 'application/json' };
     const refused = (statusCode, statusText, body, headers) => ({
-        mode: 'static', statusCode, statusText, headers: Object.assign({}, JSON_TYPE, headers), body, delay: 0
+        mode: 'static', statusCode, statusText, headers: Object.assign({}, JSON_TYPE, headers), body, delay: 0,
+        // The text too: Chrome's storage sorts the names inside an object.
+        ...(typeof body === 'object' ? { bodyText: JSON.stringify(body) } : null)
     });
     const patched = (ops) => ({ mode: 'patch', patch: {}, ops, delay: 0 });
 

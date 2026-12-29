@@ -5,8 +5,6 @@
  * list of calls, and nothing is kept in any other tab), and opening the panel
  * with something to do. The panel itself talks straight to the tab.
  */
-const { generateId } = globalThis.SpliceTapCommon;
-
 const ASK_KEY = 'spliceTapPanelAsk';
 export const PANEL_PAGE = 'panel/panel.html';
 const isTab = (id) => Number.isInteger(id) && id >= 0;
@@ -121,31 +119,6 @@ export const PANEL_MESSAGES = {
     async lookAt(request) {
         await this._look(request.tabId, String(request.page), request.on === true);
         return {};
-    },
-    /** Several rules at once, at the top of the list: one write (feature 2). */
-    async addRules(request) {
-        const rules = (Array.isArray(request.rules) ? request.rules : []).map((r) => Object.assign({ enabled: true }, r, { id: r.id || generateId('rule') }));
-        for (const rule of rules) {
-            const checked = await this.validateRule(rule);
-            if (!checked.passed) return { error: `${rule.name || 'A rule'}: ${checked.results.map((r) => r.message).join('; ')}` };
-        }
-        const ready = [];
-        for (const rule of rules) ready.push(await this._moveBigAnswers(rule));
-        const result = await this._changeRules((stored) => ready.concat(stored));
-        if (!result.success) return { error: result.error };
-        if (result.rejected && result.rejected.length > 0) return { error: result.rejected[0].errors.join('; ') };
-        return { rules: rules.map((r) => this._ruleById(r.id)).filter(Boolean), dnrWarning: result.dnrWarning };
-    },
-    /** Several rules at once, gone. The rules come back in the answer, with their places, for Undo. */
-    async removeRules(request) {
-        const ids = new Set(request.ids || []);
-        const gone = [];
-        const result = await this._changeRules((stored) => stored.filter((r, at) => {
-            if (!ids.has(r.id)) return true;
-            gone.push({ at, rule: r });
-            return false;
-        }));
-        return result.success ? { gone, dnrWarning: result.dnrWarning } : { error: result.error };
     },
     /** Feature 27: the picture first, while the page is as it is; then the report's own page. */
     async startReport(request) {

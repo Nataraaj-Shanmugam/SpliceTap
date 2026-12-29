@@ -6,7 +6,7 @@
 (function () {
     'use strict';
 
-    const { h, $, put, ask, send, theme, toast, menu, tabs, plural, hostOf, prompt } = window.Kit;
+    const { h, $, put, ask, send, theme, toast, menu, still, tabs, plural, hostOf, prompt } = window.Kit;
     const ASK_KEY = 'spliceTapPanelAsk';
     const params = new URLSearchParams(window.location.search);
     const pinned = params.has('tab') ? Number(params.get('tab')) : null; // one tab, in a page of its own
@@ -89,9 +89,9 @@
         })().catch(() => undefined);
         await refreshing;
         refreshing = null;
-        drawTop();
-        drawStrips();
-        drawRules();
+        still($('situation'), drawTop);
+        still($('strips'), drawStrips);
+        still($('rules'), drawRules);
         window.SpliceTapTools.draw();
         if (again) { again = false; refreshSoon(50); }
     }
@@ -123,8 +123,6 @@
         if (!t || !world.work) { put($('situation')); return; }
         const s = world.work.scenarios;
         const name = t.scenario ? t.scenario.name : 'None';
-        const busy = document.activeElement && $('situation').contains(document.activeElement);
-        if (busy && $('situation').querySelector('[role="menu"]:not([hidden])')) return;
         put($('situation'),
             menu([`Scenario: ${name}`, h('span', { 'aria-hidden': 'true' }, ' ▾')], () => [
                 { text: 'None', checked: !t.scenario, run: () => useScenario(null) },

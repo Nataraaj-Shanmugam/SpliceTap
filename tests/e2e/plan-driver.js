@@ -75,14 +75,28 @@ async function openPanel(h, page, query = '') {
 }
 /** Press the button (or link) with these words, inside `where` when given. */
 async function press(page, text, where = 'body') {
-    const handle = await waitFor(() => page.evaluateHandle((t, sel) => {
-        const visible = (el) => el.getClientRects().length > 0;
-        const all = Array.from(document.querySelectorAll(sel)).filter(visible).flatMap((root) => Array.from(root.querySelectorAll('button, [role="menuitem"], a, summary'))).filter((b) => visible(b) && !b.disabled);
-        const words = (b) => [b.textContent.trim(), b.getAttribute('aria-label') || ''];
-        return all.find((b) => words(b).includes(t)) || all.find((b) => words(b).some((w) => w.startsWith(t))) || null;
-    }, text, where).then((x) => (x.asElement() ? x : null)), { label: `a button "${text}" in ${where}` });
-    await handle.asElement().evaluate((el) => el.scrollIntoView({ block: 'center' }));
-    await handle.asElement().click();
+    for (let go = 1; ; go++) {
+        const handle = await waitFor(() => page.evaluateHandle((t, sel) => {
+            const visible = (el) => el.getClientRects().length > 0;
+            const all = Array.from(document.querySelectorAll(sel)).filter(visible).flatMap((root) => Array.from(root.querySelectorAll('button, [role="menuitem"], a, summary'))).filter((b) => visible(b) && !b.disabled);
+            const words = (b) => [b.textContent.trim(), b.getAttribute('aria-label') || ''];
+            return all.find((b) => words(b).includes(t)) || all.find((b) => words(b).some((w) => w.startsWith(t))) || null;
+        }, text, where).then((x) => (x.asElement() ? x : null)), { label: `a button "${text}" in ${where}` });
+        try {
+            await handle.asElement().evaluate((el) => el.scrollIntoView({ block: 'center' }));
+            await handle.asElement().click();
+            return;
+        } catch (error) {
+            // Drawn anew between finding and pressing it: a person would just press the new one.
+            if (go === 5 || !/detached|not clickable/i.test(error.message)) throw error;
+        }
+    }
+}
+/** The same for a button found by selector. */
+async function pressAt(page, selector) {
+    for (let go = 1; ; go++) {
+        try { await page.waitForSelector(selector, { timeout: 5000 }); await page.click(selector); return; } catch (error) { if (go === 5 || !/detached|not clickable/i.test(error.message)) throw error; }
+    }
 }
 const textOf = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.innerText : null; }, sel);
 const sees = (page, sel, test) => waitFor(async () => { const t = await textOf(page, sel); return t !== null && (test instanceof RegExp ? test.test(t) : t.includes(test)) ? t : null; }, { label: `${test} in ${sel}` });
@@ -90,7 +104,7 @@ const sees = (page, sel, test) => waitFor(async () => { const t = await textOf(p
 async function shot(page, name) {
     if (!process.env.SPLICETAP_SHOTS) return;
     require('fs').mkdirSync(process.env.SPLICETAP_SHOTS, { recursive: true });
-    await page.screenshot({ path: `${process.env.SPLICETAP_SHOTS}/${name}.png` });
+    await page.screenshot({ path: `${process.env.SPLICETAP_SHOTS}/${name}.jpg`, type: 'jpeg', quality: 55 });
 }
 
-module.exports = { openPanel, press, textOf, sees, shot, mock, clean, ok, tabId, connect, settle };
+module.exports = { openPanel, press, pressAt, textOf, sees, shot, mock, clean, ok, tabId, connect, settle };

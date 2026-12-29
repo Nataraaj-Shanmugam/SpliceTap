@@ -126,9 +126,9 @@
         const bar = h('div', { class: 'bar' });
         const many = h('div', { class: 'bar card', hidden: true });
         const said = h('p', { class: 'hint', role: 'status' });
-        const scroller = h('div', { class: 'call-list', role: 'listbox', 'aria-label': 'Calls', 'aria-multiselectable': 'false', tabindex: '-1' });
+        const scroller = h('div', { class: 'call-list', role: 'list', 'aria-label': 'Calls', tabindex: '-1' });
         const el = h('div', { class: 'stack calls' }, search, bar, many, said, scroller);
-        const view = windowed(scroller, { height: ROW, render });
+        const view = windowed(scroller, { height: ROW, render, key: (i) => (rows[i].inside ? rows[i].c.id : rows[i].group) });
 
         const key = (c) => `${c.method} ${c.url} ${c.graphql && c.graphql[0] ? c.graphql[0].name : ''}`;
         const passes = (c) => {
@@ -148,12 +148,12 @@
             const by = c.rule ? (c.rule.by === 'recording' ? 'Recording' : c.rule.by === 'shaky' ? 'Shaky network' : c.rule.name) : '';
             const plain = c.kind === 'fetch' || c.kind === 'xhr';
             const label = `${c.method} ${op || url}, ${state}${by ? `, changed by ${by}` : ''}${n > 1 ? `, ${n} times` : ''}`;
-            return h('div', { class: `call${inside ? ' inside' : ''}${c.changed ? ' changed' : ''}` },
+            return h('div', { role: 'listitem', class: `call${inside ? ' inside' : ''}${c.changed ? ' changed' : ''}` },
                 plain ? h('input', { type: 'checkbox', 'data-part': 'tick', 'aria-label': `Pick ${label}`, checked: ticked.has(c.id), onchange: (e) => { if (e.target.checked) ticked.add(c.id); else ticked.delete(c.id); drawMany(); } }) : h('span', { style: 'width:16px' }),
-                h('button', { type: 'button', class: 'call-main', 'data-part': 'main', 'aria-label': label, title: c.url, onclick: () => options.onOpen(c) },
-                    h('span', { class: 'call-line' }, h('b', { class: 'mono' }, c.kind === 'socket' ? 'WS' : c.kind === 'eventsource' ? 'SSE' : c.method), ' ', h('span', { class: 'call-path' }, op || url)),
-                    h('span', { class: 'call-line hint' }, h('span', { class: bad ? 'bad-text' : '' }, state), c.done && c.ms !== undefined ? ` · ${c.ms} ms` : '', ` · ${hostOf(c.url)}`, by && h('span', { class: 'by' }, ` · ${by}`))),
-                n > 1 && h('button', { type: 'button', class: 'btn quiet', 'data-part': 'group', 'aria-expanded': String(open.has(group)), 'aria-label': `${n} calls like this: ${open.has(group) ? 'fold' : 'show each'}`, onclick: () => { if (open.has(group)) open.delete(group); else open.add(group); draw(); } }, `×${n}`),
+                h('button', { type: 'button', class: 'call-main', 'data-part': 'main', title: c.url, onclick: () => options.onOpen(c) },
+                    h('span', { class: 'call-line' }, h('b', { class: 'mono' }, c.kind === 'socket' ? 'WS' : c.kind === 'eventsource' ? 'SSE' : c.method), ' ', h('span', { class: 'call-path' }, op || url), h('span', { class: 'sr' }, ', ')),
+                    h('span', { class: 'call-line hint' }, h('span', { class: bad ? 'bad-text' : '' }, state), c.done && c.ms !== undefined ? ` · ${c.ms} ms` : '', ` · ${hostOf(c.url)}`, by && h('span', { class: 'by' }, ' · ', h('span', { class: 'sr' }, 'changed by '), by))),
+                n > 1 && h('button', { type: 'button', class: 'btn quiet', 'data-part': 'group', 'aria-expanded': String(open.has(group)), 'aria-label': `×${n} calls like this: ${open.has(group) ? 'fold' : 'show each'}`, onclick: () => { if (open.has(group)) open.delete(group); else open.add(group); draw(); } }, `×${n}`),
                 plain && h('button', { type: 'button', class: 'btn', 'data-part': 'mock', 'aria-label': `Mock ${op || url}: the same answer from now on`, title: 'The same answer from now on', onclick: () => actions.mock(c) }, 'Mock'),
                 Object.assign(menu('⋯', () => actions.items(c), { name: `More for ${op || url}`, class: 'btn quiet more' })));
         }

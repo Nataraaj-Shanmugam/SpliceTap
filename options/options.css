@@ -1,277 +1,42 @@
-/* SpliceTap options page — the rule editor's fallback host.
-   Palette tokens are shared with the popup (azure #2f7dfa / cyan #0bbcd4). */
-
-:root {
-  --bg-app: #0b1018;
-  --bg-elevated: #0d141e;
-  --bg-card: #111a27;
-  --bg-card-hover: #16202e;
-  --bg-chip: #1b2735;
-  --text-main: #e7eefb;
-  --text-muted: #8b9ab3;
-  --text-dim: #8391a8;
-  /* Accent roles are split by contrast requirement.
-     The reference palette used #2f7dfa as the fill under white text, which is
-     only 3.86:1 — below the 4.5:1 AA minimum. Split rather than re-tinted so
-     the design still reads as azure:
-       --accent        fills under white text            5.05:1
-       --accent-bright rings/borders/rails/tints (3:1)   4.93:1
-       --accent-text   accent used AS text/glyph on dark 8.51:1 */
-  --accent: #1e63f5;
-  --accent-hover: #1d4fd7;
-  --accent-bright: #2f7dfa;
-  --accent-text: #8ab6ff;
-  /* Brand gradient — the icon mark azure->cyan. NON-TEXT SURFACES ONLY:
-     white text across this ramp falls from 5.05:1 to 2.29:1, so it must
-     never sit behind a label. Used for the mark, decorative icons and rails. */
-  --brand-gradient: linear-gradient(135deg, #1e63f5, #0bbcd4);
-  /* Button gradient — the icon's blue->cyan sweep, but ending at cyan-700
-     (#0e7490) instead of the mark's bright #0bbcd4. White stays legible
-     across the WHOLE ramp (worst point 5.05:1); the bright cyan end would
-     drop to 2.29:1, which is why --brand-gradient is decorative-only. */
-  --accent-gradient: linear-gradient(135deg, #1e63f5, #0e7490);
-  --accent-gradient-hover: linear-gradient(135deg, #1d4fd7, #0c6179);
-
-  --signal: #0bbcd4;
-  --signal-text: #5fdcf0;
-  --success: #22c55e;
-  --danger: #ef4444;
-  --border: rgba(148, 163, 184, 0.12);
-  --hairline: rgba(148, 163, 184, 0.09);
-  --border-strong: rgba(148, 163, 184, 0.6);
-  --shadow-md: 0 18px 48px rgba(0, 0, 0, 0.5);
-
-  --font-main: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, 'Liberation Mono', Menlo, monospace;
-  --ease: cubic-bezier(0.4, 0, 0.2, 1);
-
-  color-scheme: dark;
-}
-
-body.theme-light {
-  --bg-app: #f6f8fb;
-  --bg-elevated: #ffffff;
-  --bg-card: #ffffff;
-  --bg-card-hover: #f5f9ff;
-  --bg-chip: #eef2f7;
-  --text-main: #101828;
-  /* Darkened from the reference palette's #66748a / #8592a6, which measured
-     4.46:1 (.section-description on --bg-app) and 3.15:1 (.help-text on a
-     white card) — both under the 4.5:1 AA minimum for body text. WCAG applies
-     to de-emphasised copy too, so the two tiers stay visually distinct but
-     now clear 4.5:1 on --bg-app AND on a white card. */
-  --text-muted: #5d6a80;
-  --text-dim: #667383;
-  --accent: #1e63f5;
-  --accent-hover: #1d4fd7;
-  --accent-bright: #2f7dfa;
-  --accent-text: #1d4fd7;
-  --signal: #0694aa;
-  --signal-text: #03707f;
-  --success: #15803d;
-  --danger: #dc2626;
-  --border: #e2e8f0;
-  --hairline: #eef1f6;
-  --border-strong: rgba(15, 23, 42, 0.5);
-  --shadow-md: 0 18px 48px rgba(15, 23, 42, 0.18);
-
-  color-scheme: light;
-}
-
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-body {
-  background: var(--bg-app);
-  color: var(--text-main);
-  font-family: var(--font-main);
-  font-size: 14px;
-  -webkit-font-smoothing: antialiased;
-}
-
-/* Brand hairline along the top edge — same motif as the popup, DevTools
-   panel and in-page overlay. Decorative only; `fixed` so it takes no layout
-   space and spans the sidebar and main column alike. z-index clears the
-   sticky .top-bar (20) and .sidebar. */
-body::before {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  z-index: 30;
-  background: var(--brand-gradient);
-}
-
-/* The page itself (R1): a single card that hosts the shared rule editor.
-   The editor brings its own styles inside its shadow root; everything below
-   is only this page's chrome. The sidebar, modal and form styles that used
-   to follow belonged to the options page's own editor, which is gone. */
-.page {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 56px 24px 64px;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 28px;
-}
-
-.logo svg {
-  width: 36px;
-  height: 36px;
-  display: block;
-}
-
-.brand h1 {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.version {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  margin-left: 4px;
-}
-
-.card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 28px;
-}
-
-.card h2 {
-  font-size: 17px;
-  font-weight: 650;
-  margin-bottom: 12px;
-}
-
-.lead,
-.note {
-  color: var(--text-muted);
-  line-height: 1.6;
-}
-
-.lead { margin-bottom: 22px; }
-
-.note {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--hairline);
-  font-size: 13px;
-}
-
-code {
-  font-family: var(--font-mono);
-  font-size: 0.92em;
-  background: var(--bg-chip);
-  padding: 1px 5px;
-  border-radius: 4px;
-}
-
-/* The outcome of the last editor session. Empty until there is one, so it
-   takes no space on first load. */
-.status {
-  font-size: 13.5px;
-  line-height: 1.5;
-  border-radius: 8px;
-}
-
-.status:not(:empty) {
-  padding: 10px 12px;
-  margin-bottom: 18px;
-  background: var(--bg-chip);
-  color: var(--text-main);
-}
-
-.status[data-kind="success"]:not(:empty) {
-  background: rgba(34, 197, 94, 0.12);
-}
-
-.status[data-kind="error"]:not(:empty) {
-  background: rgba(239, 68, 68, 0.12);
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.btn {
-  font: inherit;
-  font-size: 13.5px;
-  font-weight: 600;
-  border-radius: 8px;
-  padding: 9px 16px;
-  min-height: 36px;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
-}
-
-.btn-primary {
-  background: var(--accent);
-  color: #fff;
-}
-
-.btn-primary:hover { background: var(--accent-hover); }
-
-.btn-secondary {
-  background: transparent;
-  color: var(--text-main);
-  border-color: var(--border-strong);
-}
-
-.btn-secondary:hover { background: var(--bg-card-hover); }
-
-.btn:focus-visible {
-  outline: 2px solid var(--accent-bright);
-  outline-offset: 2px;
-}
-
-@media (max-width: 520px) {
-  .page { padding: 32px 16px 48px; }
-  .card { padding: 20px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-@media (forced-colors: active) {
-  .card,
-  .btn {
-    border-color: CanvasText;
-  }
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
+/* The manager. Colours and parts are in ui/kit.css. */
+body { height: 100vh; display: flex; flex-direction: column; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--bg-elevated); }
+.logo { width: 28px; height: 28px; }
+.status { flex: 1; min-width: 160px; }
+.status[data-kind="error"] { color: var(--danger); }
+.status[data-kind="success"] { color: var(--ok); }
+.layout { flex: 1; min-height: 0; display: flex; }
+nav { width: 190px; flex: none; border-right: 1px solid var(--border); padding: 10px 8px; overflow: auto; }
+nav a { display: block; padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; }
+nav a:hover { background: var(--accent-soft); }
+nav a[aria-current="page"] { background: var(--accent-soft); font-weight: 700; }
+nav .group { padding: 12px 10px 4px; font-size: 0.75rem; color: var(--text-muted); }
+main { flex: 1; min-width: 0; overflow: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; outline-offset: -3px; }
+body.beside main { padding-right: calc(48vw + 12px); }
+main > h2 { font-size: 1.125rem; }
+main p { max-width: 80ch; }
+.rule-list { flex: 1; min-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.rule { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--bg-app); }
+.rule[aria-current="true"] { background: var(--accent-soft); }
+.rule.over { box-shadow: 0 -2px 0 var(--accent-bright) inset, 0 2px 0 var(--accent-bright); }
+.rule .grow { flex: 1; min-width: 0; }
+.rule .grow > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rule .grow button { text-align: left; font-weight: 600; }
+.rule .hint { font-size: 0.75rem; }
+.handle { cursor: grab; border: 0; background: none; padding: 4px 6px; color: var(--text-muted); }
+.rule .switch { padding: 2px; border-color: transparent; }
+.drop { border: 2px dashed var(--border-strong); border-radius: 10px; padding: 24px; text-align: center; }
+.drop.over { background: var(--accent-soft); }
+.review td:first-child { width: 28px; }
+.red { color: var(--danger); font-weight: 600; }
+.columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+details > summary { cursor: pointer; padding: 4px 0; }
+.values input { width: 100%; min-width: 110px; }
+@media (max-width: 720px) {
+  .layout { flex-direction: column; }
+  nav { width: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 4px 8px; }
+  nav ul { display: flex; gap: 2px; overflow-x: auto; }
+  nav .group { display: none; }
+  nav a { white-space: nowrap; padding: 5px 8px; }
+  main { padding: 10px; }
 }

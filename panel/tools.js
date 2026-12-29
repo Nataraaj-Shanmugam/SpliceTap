@@ -7,7 +7,7 @@
 (function () {
     'use strict';
 
-    const { h, $, put, ask, toast, dialog, prompt, confirm, plural, pathOf, hostOf } = window.Kit;
+    const { h, still, $, put, ask, toast, dialog, prompt, confirm, plural, pathOf, hostOf } = window.Kit;
     const Faults = window.SpliceTapFaults;
     let P = null; // the panel: { world, feed, actions, refresh, ... }
 
@@ -226,7 +226,7 @@
     // --- 4: record ---------------------------------------------------------------------------------------------------
 
     async function startRecording() {
-        const mask = h('input', { type: 'checkbox' });
+        const mask = h('input', { type: 'checkbox', checked: P.world.settings.maskRecordings === true });
         const reload = h('input', { type: 'checkbox', checked: true });
         const go = await dialog({
             title: 'Record this tab', body: [h('p', {}, 'SpliceTap keeps every answer the page gets, in order, until you stop. Played back later, the page shows the same data.'),
@@ -351,6 +351,6 @@
     }
 
     window.SpliceTapTools = {
-        start(panel) { P = panel; }, drawHeld, drawWatches, draw() { drawTools(); drawWatches(); }, pause, again, watch, socketBar, stopRecording, startRecording, missed, bare, report, scriptOf
+        start(panel) { P = panel; }, drawHeld, drawWatches, draw() { still($('tools'), drawTools); still($('watches'), drawWatches); }, pause, again, watch, socketBar, stopRecording, startRecording, missed, bare, report, scriptOf
     };
 })();

@@ -50,6 +50,10 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1 @playwright/test@1 msw@2
           npx jest --config jest.runner.config.js
+      - name: The pictures as text, for reading them from the log
+        if: always() && matrix.chrome.label == '120'
+        run: |
+          for f in shots/*.jpg; do echo "PICTURE $(basename "$f") $(base64 -w0 "$f")"; done
       - name: Pictures of the new pages
         if: always()
         uses: actions/upload-artifact@v4
