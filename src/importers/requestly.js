@@ -88,7 +88,7 @@
     function delayRange() {
         const schema = getSchema();
         const limits = (schema && schema.LIMITS) || {};
-        return { min: limits.DELAY_MS_MIN || 1, max: limits.DELAY_MS_MAX || 30000 };
+        return { min: limits.DELAY_MS_MIN || 1, max: limits.DELAY_MS_MAX || 120000 };
     }
 
     const usedIds = new Set();

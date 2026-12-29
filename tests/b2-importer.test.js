@@ -240,9 +240,9 @@ describe('rule types', () => {
         expect(S.validateRule(rule).valid).toBe(true);
     });
     test('Delay: long delays are capped with a warning; zero and junk are skipped', () => {
-        const capped = one(rec('Delay', pair(src('Url', 'Contains', 'a'), { delay: '45000' })));
-        expect(capped.rule.delayMs).toBe(30000);
-        expect(capped.warnings[0]).toBe('The delay of 45000 ms was capped at 30000 ms.');
+        const capped = one(rec('Delay', pair(src('Url', 'Contains', 'a'), { delay: '450000' })));
+        expect(capped.rule.delayMs).toBe(120000);
+        expect(capped.warnings[0]).toBe('The delay of 450000 ms was capped at 120000 ms.');
         expect(skipOf(rec('Delay', pair(src('Url', 'Contains', 'a'), { delay: '0' })))).toBe('A delay of 0 ms does nothing.');
         expect(skipOf(rec('Delay', pair(src('Url', 'Contains', 'a'), { delay: '2s' })))).toBe('The delay "2s" is not a whole number of milliseconds.');
         expect(skipOf(rec('Delay', pair(src('Url', 'Contains', 'a'), {})))).toBe('The delay "" is not a whole number of milliseconds.');

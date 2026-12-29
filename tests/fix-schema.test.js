@@ -466,12 +466,12 @@ describe('PER-25 — statusCode, delay and enabled must have the right type', ()
     });
 
     test.each(['300ms', '300', '2e3', 1.5, null])('a mock delay of %p is refused', (delay) => {
-        expect(errorsOf(mockWith({ statusCode: 200, delay }))).toMatch(/Delay must be a whole number of milliseconds between 0 and 30000/);
+        expect(errorsOf(mockWith({ statusCode: 200, delay }))).toMatch(/Delay must be a whole number of milliseconds between 0 and 120000/);
     });
 
     test('a whole-number mock delay in range is accepted; out of range keeps its old message', () => {
         expect(S.validateRule(mockWith({ statusCode: 200, delay: 300 })).valid).toBe(true);
-        expect(errorsOf(mockWith({ statusCode: 200, delay: 30001 }))).toMatch(/Delay must be between 0 and 30000 ms/);
+        expect(errorsOf(mockWith({ statusCode: 200, delay: 120001 }))).toMatch(/Delay must be between 0 and 120000 ms/);
     });
 
     test('delay-rule delayMs must be a number too', () => {

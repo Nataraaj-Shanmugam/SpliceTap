@@ -74,7 +74,7 @@ describe('PER-77 fieldForError', () => {
         [mock({ response: { statusCode: 200, headers: {}, body: deep(70), delay: 0, mode: 'static' } }), 'tmBody'],
         [mock({ match: { url: '/api\\/x/i', method: '*' } }), 'tmUrl'],
         [mock({ response: { statusCode: 200, headers: { 'bad name': 'v' }, body: '', delay: 0, mode: 'static' } }), 'tmResHeaders_1'],
-        [mock({ response: { statusCode: 200, headers: {}, body: '', delay: 99999, mode: 'static' } }), 'tmDelay'],
+        [mock({ response: { statusCode: 200, headers: {}, body: '', delay: 999999, mode: 'static' } }), 'tmDelay'],
         [mock({ response: { statusCode: 200, headers: {}, delay: 0, mode: 'patch', patch: [1] } }), 'tmPatch'],
         [{ name: 'd', type: 'delay', match: { url: '*/a*', method: '*' }, delayMs: 0 }, 'tmDelayMs'],
         [{ name: 'r', type: 'redirect', match: { url: '*/a*', method: '*' }, redirect: { destination: '' } }, 'tmRedirect'],

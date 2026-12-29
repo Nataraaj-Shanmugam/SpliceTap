@@ -34,8 +34,8 @@
     // page that loaded an older common.js still validates the new fields.
     const LIMITS = Object.assign({
         NAME_MAX: 100, URL_MAX: 500, STATUS_MIN: 200, STATUS_MAX: 599,
-        DELAY_MIN: 0, DELAY_MAX: 30000, DELAY_MS_MIN: 1, DELAY_MS_MAX: 30000,
-        CODE_MAX: 20000,
+        DELAY_MIN: 0, DELAY_MAX: 120000, DELAY_MS_MIN: 1, DELAY_MS_MAX: 120000,
+        CODE_MAX: 20000, FILE_MAX: 25 * 1048576,
         PAGE_DOMAINS_MAX: 20, PAYLOAD_PATH_MAX: 200, PAYLOAD_VALUE_MAX: 1000,
         CALL_FILTER_N_MIN: 1, CALL_FILTER_N_MAX: 1000,
         // B3-GROUPS / B3-PER-65
@@ -55,7 +55,8 @@
     const JSON_DEPTH_MAX = 64;
 
     // F3: 'requestBody' rewrites the outgoing body of fetch/XHR in the page.
-    const RULE_TYPES = ['mock', 'block', 'delay', 'redirect', 'headers', 'queryparams', 'requestBody'];
+    // 'socket' (feature 15) acts on WebSockets, on sites where Live connections is on.
+    const RULE_TYPES = ['mock', 'block', 'delay', 'redirect', 'headers', 'queryparams', 'requestBody', 'socket'];
 
     // What the editors offer. Also the set declarativeNetRequest accepts as a
     // requestMethods value (lowercased), so a headers/queryparams rule with
@@ -68,6 +69,9 @@
     // F3: how a requestBody rule changes the body. Unlike a mock response,
     // there is no default mode — the rule has to say what it does.
     const REQUEST_BODY_MODES = ['static', 'patch'];
+    // Feature 11: 'code' rewrites the whole request. Kept apart from the two
+    // above, which are what the error for an unknown mode names first.
+    const REQUEST_CODE_MODE = 'code';
 
     // F1: where a redirect or block rule applies. 'page' (the default when the
     // field is absent) is fetch/XHR only, handled in the page; 'all' adds every
@@ -640,7 +644,13 @@
             return;
         }
         const mode = config.mode;
-        if (mode === undefined) {
+        if (mode === REQUEST_CODE_MODE) { // Feature 11
+            if (typeof config.code !== 'string' || config.code.length === 0) {
+                errors.push(`Request body (code) needs code: 1 to ${LIMITS.CODE_MAX} characters of JavaScript, written as the body of an async function.`);
+            } else if (config.code.length > LIMITS.CODE_MAX) {
+                errors.push(`Request body (code) is too long (max ${LIMITS.CODE_MAX} characters).`);
+            }
+        } else if (mode === undefined) {
             errors.push('Request body mode is required: "static" or "patch"');
         } else if (!REQUEST_BODY_MODES.includes(mode)) {
             const shown = typeof mode === 'string' ? `, not "${mode.slice(0, 30)}"` : '';
@@ -725,6 +735,350 @@
         return { valid: errors.length === 0, errors };
     }
 
+    // ---- What version 3 of the file adds (docs/format/splicetap-3.md) --------
+
+    const TEXT_OPS = ['equals', 'contains', 'starts', 'wildcard', 'regex'];
+    const QUERY_OPS = ['equals', 'present', 'absent'];
+    const HEADER_OPS = ['equals', 'contains', 'present', 'absent'];
+    const GRAPHQL_TYPES = ['query', 'mutation', 'subscription'];
+    const UNTIL_KINDS = ['next', 'reload', 'tab', 'day', 'time'];
+    const FAULT_KINDS = ['offline', 'never', 'half', 'trickle'];
+    const ANSWER_OPS = ['set', 'remove', 'rename', 'first', 'repeat', 'shuffle', 'emptyLists', 'null', 'type', 'negate'];
+    const STEP_ENDS = ['stay', 'again', 'real', 'next'];
+    const STEP_KINDS = ['calls', 'time', 'after'];
+    const EXCEPTIONS_MAX = 10;
+    const VARIANTS_MAX = 20;
+    const OPS_MAX = 50;
+    const REPEAT_MAX = 10000;
+    const STREAM_ITEMS_MAX = 2000;
+    const wholeNumber = (v, min, max) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+
+    function validateTextTest(test, label, errors) {
+        if (!isPlainObject(test) || !TEXT_OPS.includes(test.op)) {
+            errors.push(`${label} needs a way to compare: ${TEXT_OPS.join(', ')}`);
+            return;
+        }
+        if (typeof test.value !== 'string' || test.value === '') errors.push(`${label} needs a value to compare with`);
+        else if (test.value.length > LIMITS.URL_MAX) errors.push(`${label} is too long (max ${LIMITS.URL_MAX} characters)`);
+        else if (test.op === 'regex') {
+            const verdict = validateUrlPattern('/' + test.value + '/');
+            if (!verdict.isValid) errors.push(`${label}: ${verdict.error}`);
+        }
+    }
+
+    function validateParts(parts, label, errors) {
+        if (!isPlainObject(parts) || (parts.host === undefined && parts.path === undefined && parts.query === undefined)) {
+            errors.push(`${label} must name a host, a path or a query condition`);
+            return;
+        }
+        if (parts.host !== undefined) validateTextTest(parts.host, `${label}: the host`, errors);
+        if (parts.path !== undefined) {
+            validateTextTest(parts.path, `${label}: the path`, errors);
+            if (isPlainObject(parts.path) && (parts.path.op === 'equals' || parts.path.op === 'starts')
+                && typeof parts.path.value === 'string' && parts.path.value !== '' && parts.path.value[0] !== '/') {
+                errors.push(`${label}: the path starts with "/", like "/orders"`);
+            }
+        }
+        if (parts.query !== undefined) {
+            if (!Array.isArray(parts.query) || parts.query.length > 20) {
+                errors.push(`${label}: the query must be a list of at most 20 conditions`);
+            } else {
+                parts.query.forEach((q, i) => {
+                    const where = `${label}: query condition #${i + 1}`;
+                    if (!isPlainObject(q) || typeof q.name !== 'string' || q.name === '') errors.push(`${where} needs a name`);
+                    else if (!QUERY_OPS.includes(q.op)) errors.push(`${where} must be equals, present or absent`);
+                    else if (q.op === 'equals' && typeof q.value !== 'string') errors.push(`${where} needs a value`);
+                });
+            }
+        }
+    }
+
+    function validateMethodList(methods, label, errors) {
+        if (!Array.isArray(methods) || methods.length === 0 || methods.length > METHODS.length
+            || methods.some((m) => typeof m !== 'string' || !METHODS.includes(m.toUpperCase()))) {
+            errors.push(`${label} must be a list of ${METHODS.filter((m) => m !== '*').join(', ')}`);
+        }
+    }
+
+    /**
+     * Feature 6. A rule Chrome itself applies (headers, query parameters, all
+     * requests) can only carry what a network rule can say; the rest is
+     * refused with the reason rather than applied more widely than written.
+     */
+    function validateExactMatch(match, type, allRequests, errors) {
+        const network = type === 'headers' || type === 'queryparams' || allRequests;
+        const layer = 'Chrome applies this kind of rule itself and';
+        if (match.methods !== undefined) {
+            validateMethodList(match.methods, 'HTTP methods', errors);
+            if (type === 'requestBody' && Array.isArray(match.methods) && match.methods.some((m) => ['GET', 'HEAD'].includes(String(m).toUpperCase()))) {
+                errors.push('HTTP methods for a request body rule cannot include GET or HEAD, because those requests carry no body');
+            }
+        }
+        if (match.caseSensitive !== undefined && typeof match.caseSensitive !== 'boolean') errors.push('"caseSensitive" must be true or false');
+        if (match.parts !== undefined) {
+            validateParts(match.parts, 'Match', errors);
+            if (network && isPlainObject(match.parts)) {
+                const query = Array.isArray(match.parts.query) ? match.parts.query : [];
+                if (query.some((q) => q && q.op === 'absent')) errors.push(`Match: ${layer} cannot check that a query name is absent. Remove that condition.`);
+                if (query.length > 1) errors.push(`Match: ${layer} can check one query condition, not ${query.length}. Keep one.`);
+                if (match.url !== undefined && match.url !== '*') errors.push(`Match: ${layer} cannot combine a URL pattern with host, path and query conditions. Set the pattern to "*", or remove the conditions.`);
+            }
+        }
+        if (match.not !== undefined) {
+            if (!Array.isArray(match.not) || match.not.length > EXCEPTIONS_MAX) {
+                errors.push(`Exceptions must be a list of at most ${EXCEPTIONS_MAX}`);
+            } else {
+                if (network && match.not.length > 0) errors.push(`Exceptions: ${layer} cannot leave calls out. Remove the exceptions, or make the match itself narrower.`);
+                match.not.forEach((not, i) => {
+                    const label = `Exception #${i + 1}`;
+                    if (!isPlainObject(not) || (not.url === undefined && not.parts === undefined)) {
+                        errors.push(`${label} needs a URL pattern, or a host, path or query condition`);
+                        return;
+                    }
+                    if (not.url !== undefined) {
+                        const verdict = validateUrlPattern(not.url);
+                        if (!verdict.isValid) errors.push(`${label}: ${verdict.error}`);
+                    }
+                    if (not.parts !== undefined) validateParts(not.parts, label, errors);
+                    if (not.methods !== undefined) validateMethodList(not.methods, `${label}: the methods`, errors);
+                });
+            }
+        }
+        if (match.headerRules !== undefined) {
+            if (!Array.isArray(match.headerRules) || match.headerRules.length > 20) {
+                errors.push('Header conditions must be a list of at most 20');
+            } else {
+                match.headerRules.forEach((h, i) => {
+                    const label = `Header condition #${i + 1}`;
+                    const nameError = validateHeaderName(h && h.name, label);
+                    if (nameError) errors.push(nameError);
+                    else if (!HEADER_OPS.includes(h.op)) errors.push(`${label} must be ${HEADER_OPS.join(', ')}`);
+                    else if ((h.op === 'equals' || h.op === 'contains') && typeof h.value !== 'string') errors.push(`${label} needs a value`);
+                });
+            }
+        }
+    }
+
+    function validateGraphqlDetail(graphql, errors) {
+        if (graphql.operationName !== undefined && (typeof graphql.operationName !== 'string' || graphql.operationName.trim() === '')) {
+            errors.push('The GraphQL operation name must be text');
+        }
+        if (graphql.type !== undefined && !GRAPHQL_TYPES.includes(graphql.type)) errors.push(`The GraphQL type must be ${GRAPHQL_TYPES.join(', ')}`);
+        if (graphql.hash !== undefined && (typeof graphql.hash !== 'string' || graphql.hash === '')) errors.push('The GraphQL persisted query hash must be text');
+        if (graphql.variables !== undefined) {
+            if (!Array.isArray(graphql.variables) || graphql.variables.length > 20) {
+                errors.push('GraphQL variables must be a list of at most 20 conditions');
+            } else {
+                graphql.variables.forEach((v, i) => {
+                    if (!isPlainObject(v) || typeof v.path !== 'string' || v.path === '' || typeof v.value !== 'string'
+                        || !PAYLOAD_OPERATORS.includes(v.operator)) {
+                        errors.push(`GraphQL variable #${i + 1} needs a path, "equals" or "contains", and a value`);
+                    }
+                });
+            }
+        }
+    }
+
+    /** Features 7, 8 and 19: `then`, `until`, `always`. */
+    function validateLife(rule, type, allRequests, errors) {
+        if (rule.then !== undefined) {
+            if (rule.then !== 'continue') errors.push('"then" can only be "continue"');
+            else if (type !== 'delay' && type !== 'redirect') {
+                errors.push(`"Also use the next rule" is for delay and redirect rules. A ${type === 'mock' ? 'mock' : type} rule ends the search.`);
+            } else if (allRequests) {
+                errors.push('"Also use the next rule" is not available on rules that apply to all requests, because Chrome applies one of those per request');
+            }
+        }
+        if (rule.always !== undefined && typeof rule.always !== 'boolean') errors.push('"always" must be true or false');
+        if (rule.notes !== undefined && typeof rule.notes !== 'string') errors.push('"notes" must be text');
+        if (rule.packId !== undefined && typeof rule.packId !== 'string') errors.push('"packId" must be text');
+        if (rule.until !== undefined) {
+            const until = isPlainObject(rule.until) ? rule.until : { kind: rule.until };
+            if (!UNTIL_KINDS.includes(until.kind)) errors.push(`"until" must be one of ${UNTIL_KINDS.join(', ')}`);
+            else if (until.kind === 'time' && !wholeNumber(until.minutes, 1, 10080)) errors.push('"until" a time needs minutes, 1 to 10080');
+            else if (until.kind === 'next' && (type === 'headers' || type === 'queryparams' || allRequests)) {
+                errors.push('"Next use only" needs a rule handled in the page, because Chrome does not say when it has applied one of its own');
+            }
+        }
+    }
+
+    const PATH_RE = /^[^.[\]]+(?:\[(?:\d+|\*)\])*(?:\.[^.[\]]+(?:\[(?:\d+|\*)\])*)*$|^(?:\[(?:\d+|\*)\])+(?:\.[^.[\]]+(?:\[(?:\d+|\*)\])*)*$/;
+
+    /** Features 9 to 16: what an answer can carry beside version 2's fields. */
+    function validateAnswerExtras(r, prefix, errors) {
+        const mode = r.mode || 'static';
+        if (r.ops !== undefined) {
+            if (!Array.isArray(r.ops) || r.ops.length > OPS_MAX) errors.push(`${prefix}Changes to the answer must be a list of at most ${OPS_MAX}`);
+            else {
+                if (mode !== 'patch') errors.push(`${prefix}Changes to the answer need a response in patch mode`);
+                r.ops.forEach((op, i) => {
+                    const label = `${prefix}Change #${i + 1}`;
+                    if (!isPlainObject(op) || !ANSWER_OPS.includes(op.op)) { errors.push(`${label} must be one of ${ANSWER_OPS.join(', ')}`); return; }
+                    if (op.op === 'emptyLists' && op.path === undefined) return;
+                    if (typeof op.path !== 'string' || !PATH_RE.test(op.path)) errors.push(`${label} needs a path like "orders[2].status" or "orders[*].price"`);
+                    if (op.op === 'set' && op.value === undefined) errors.push(`${label} needs a value`);
+                    if (op.op === 'rename' && (typeof op.to !== 'string' || op.to === '')) errors.push(`${label} needs the new name`);
+                    if ((op.op === 'first' || op.op === 'repeat') && !wholeNumber(op.n, 0, REPEAT_MAX)) errors.push(`${label} needs a number from 0 to ${REPEAT_MAX}`);
+                });
+            }
+        }
+        if (r.replace !== undefined) {
+            if (mode !== 'patch') errors.push(`${prefix}Find and replace needs a response in patch mode`);
+            if (!Array.isArray(r.replace) || r.replace.length > OPS_MAX) errors.push(`${prefix}Find and replace must be a list of at most ${OPS_MAX}`);
+            else r.replace.forEach((x, i) => validateReplace(x, `${prefix}Find and replace #${i + 1}`, errors));
+        }
+        if (r.codeSees !== undefined && (r.codeSees !== 'answer' || mode !== 'code')) errors.push(`${prefix}"codeSees" can only be "answer", on a code response`);
+        if (r.seed !== undefined && typeof r.seed !== 'string') errors.push(`${prefix}The seed must be text`);
+        if (r.fault !== undefined) {
+            const f = r.fault;
+            if (!isPlainObject(f) || !FAULT_KINDS.includes(f.kind)) errors.push(`${prefix}The failure must be one of ${FAULT_KINDS.join(', ')}`);
+            else {
+                if (f.sent !== undefined && f.sent !== 'never' && f.sent !== 'lost') errors.push(`${prefix}"Did the server get it?" must be "never" or "lost"`);
+                if (f.kind === 'trickle' && !wholeNumber(f.ms, 100, LIMITS.DELAY_MAX)) errors.push(`${prefix}Trickling needs a time from 100 to ${LIMITS.DELAY_MAX} ms`);
+            }
+        }
+        if (r.file !== undefined) {
+            const f = r.file;
+            if (!isPlainObject(f) || typeof f.id !== 'string' || !/^[0-9a-f]{64}$/.test(f.id) || typeof f.name !== 'string' || f.name === '') {
+                errors.push(`${prefix}The file is missing. Choose it again.`);
+            } else if (typeof f.size === 'number' && f.size > LIMITS.FILE_MAX) {
+                errors.push(`${prefix}The file is larger than ${Math.round(LIMITS.FILE_MAX / 1048576)} MB`);
+            }
+        }
+        if (r.graphql !== undefined && (!isPlainObject(r.graphql) || (r.graphql.data === undefined && r.graphql.errors === undefined)
+            || (r.graphql.errors !== undefined && !Array.isArray(r.graphql.errors)))) {
+            errors.push(`${prefix}A GraphQL answer needs "data", or "errors" as a list, or both`);
+        }
+        if (r.stream !== undefined) {
+            const st = r.stream;
+            if (!isPlainObject(st) || !Array.isArray(st.items) || st.items.length === 0 || st.items.length > STREAM_ITEMS_MAX) {
+                errors.push(`${prefix}The stream needs 1 to ${STREAM_ITEMS_MAX} messages`);
+            } else {
+                if (st.kind !== 'sse' && st.kind !== 'text') errors.push(`${prefix}The stream must be "sse" or "text"`);
+                if (st.end !== undefined && !['close', 'break', 'open'].includes(st.end)) errors.push(`${prefix}The stream must end with close, break or open`);
+                if (st.repeat !== undefined && !wholeNumber(st.repeat, 1, 1000)) errors.push(`${prefix}The stream can repeat 1 to 1000 times`);
+                st.items.forEach((item, i) => {
+                    if (!isPlainObject(item) || typeof item.data !== 'string') errors.push(`${prefix}Message #${i + 1} needs its text`);
+                    else if (item.wait !== undefined && !wholeNumber(item.wait, 0, LIMITS.DELAY_MAX)) errors.push(`${prefix}Message #${i + 1}: the wait is 0 to ${LIMITS.DELAY_MAX} ms`);
+                });
+            }
+        }
+    }
+
+    function validateReplace(x, label, errors) {
+        if (!isPlainObject(x) || typeof x.find !== 'string' || x.find === '' || typeof x.with !== 'string') {
+            errors.push(`${label} needs the text to find and the text to put there`);
+        } else if (x.regex === true) {
+            const verdict = validateUrlPattern('/' + x.find + '/');
+            if (!verdict.isValid) errors.push(`${label}: ${verdict.error}`);
+        }
+    }
+
+    /** Feature 9: several answers for one call, and which one comes. */
+    function validateVariants(r, match, errors) {
+        if (r.variants === undefined) {
+            if (r.steps !== undefined) errors.push('Answers in order need more than one named answer');
+            return;
+        }
+        if (!Array.isArray(r.variants) || r.variants.length === 0 || r.variants.length > VARIANTS_MAX) {
+            errors.push(`A mock holds 1 to ${VARIANTS_MAX} named answers`);
+            return;
+        }
+        const ids = new Set();
+        r.variants.forEach((v, i) => {
+            const label = `Answer #${i + 1}`;
+            if (!isPlainObject(v) || typeof v.id !== 'string' || v.id === '' || typeof v.name !== 'string' || v.name.trim() === '') {
+                errors.push(`${label} needs an id and a name`);
+                return;
+            }
+            if (ids.has(v.id)) errors.push(`${label}: its id "${shownText(v.id)}" is used twice`);
+            ids.add(v.id);
+            const own = Object.assign({}, v);
+            delete own.variants; delete own.steps; delete own.active;
+            if (v.variants !== undefined || v.steps !== undefined) errors.push(`${label} cannot hold answers of its own`);
+            const inner = validateRule({ name: 'answer', enabled: true, type: 'mock', match: { url: '*', method: '*' }, response: own });
+            inner.errors.forEach((e) => errors.push(`Answer "${shownText(v.name)}": ${e}`));
+        });
+        if (r.active !== undefined && !ids.has(r.active)) errors.push('The answer in use is not one of the named answers');
+        if (r.steps === undefined) return;
+        const steps = r.steps;
+        if (!isPlainObject(steps) || !Array.isArray(steps.list) || steps.list.length === 0 || steps.list.length > 100) {
+            errors.push('Answers in order need a list of 1 to 100 steps');
+            return;
+        }
+        if (isPlainObject(match) && match.callFilter !== undefined) {
+            errors.push('A rule cannot count calls twice: it has answers in order and a call filter. Remove one of them.');
+        }
+        if (steps.end !== undefined && !STEP_ENDS.includes(steps.end)) errors.push(`At the end of the steps: ${STEP_ENDS.join(', ')}`);
+        if (steps.keep !== undefined && typeof steps.keep !== 'boolean') errors.push('"Keep counting after reload" must be true or false');
+        steps.list.forEach((step, i) => {
+            const label = `Step #${i + 1}`;
+            if (!isPlainObject(step) || !ids.has(step.variant)) { errors.push(`${label} names an answer that does not exist`); return; }
+            const until = step.until;
+            if (until === undefined) return;
+            if (!isPlainObject(until) || !STEP_KINDS.includes(until.kind)) errors.push(`${label} moves on after calls, a time, or another call`);
+            else if (until.kind === 'calls' && !wholeNumber(until.n, 1, LIMITS.CALL_FILTER_N_MAX)) errors.push(`${label}: 1 to ${LIMITS.CALL_FILTER_N_MAX} calls`);
+            else if (until.kind === 'time' && !wholeNumber(until.ms, 1, 86400000)) errors.push(`${label}: the time is 1 ms to a day`);
+            else if (until.kind === 'after') {
+                const verdict = validateUrlPattern(until.url);
+                if (!verdict.isValid) errors.push(`${label}: ${verdict.error}`);
+                if (until.method !== undefined && !METHODS.includes(String(until.method).toUpperCase())) errors.push(`${label}: unknown method`);
+            }
+        });
+    }
+
+    /** Feature 30: sending a call elsewhere through SpliceTap, and find and replace in the address. */
+    function validateRedirectExtras(redirect, allRequests, errors) {
+        if (redirect.replace !== undefined) {
+            if (!Array.isArray(redirect.replace) || redirect.replace.length === 0 || redirect.replace.length > 10) {
+                errors.push('Find and replace in the address needs 1 to 10 pairs');
+            } else {
+                redirect.replace.forEach((x, i) => validateReplace(x, `Find and replace in the address #${i + 1}`, errors));
+                if (allRequests && redirect.replace.length > 1) errors.push('A rule that applies to all requests can find and replace one text in the address, because Chrome rewrites it in one step');
+            }
+        }
+        if (redirect.via === undefined) return;
+        if (redirect.via !== 'splicetap') errors.push('"via" can only be "splicetap"');
+        if (allRequests) errors.push('Calls sent through SpliceTap are fetch and XHR calls only. Untick "all requests".');
+        if (typeof redirect.destination !== 'string' || !/^https?:\/\/[^/?#\\]+\/?$/i.test(redirect.destination)) {
+            errors.push('Your server must be an address without a path, like http://localhost:3000');
+        }
+        for (const field of ['stripPath', 'addPath']) {
+            if (redirect[field] !== undefined && (typeof redirect[field] !== 'string' || (redirect[field] !== '' && redirect[field][0] !== '/'))) {
+                errors.push(`"${field}" must be a path starting with "/"`);
+            }
+        }
+    }
+
+    /** Feature 15: what a socket rule does. */
+    function validateSocket(socket, errors) {
+        if (!isPlainObject(socket) || !['refuse', 'script', 'change'].includes(socket.do)) {
+            errors.push('A live connection rule must refuse, play a script or change messages');
+            return;
+        }
+        if (socket.do === 'script') {
+            if (!Array.isArray(socket.items) || socket.items.length === 0 || socket.items.length > STREAM_ITEMS_MAX) {
+                errors.push(`The connection's script needs 1 to ${STREAM_ITEMS_MAX} lines`);
+                return;
+            }
+            socket.items.forEach((item, i) => {
+                const label = `Line #${i + 1}`;
+                if (!isPlainObject(item) || (typeof item.send !== 'string' && item.close === undefined)) errors.push(`${label} sends a message or closes the connection`);
+                else if (item.close !== undefined && item.close !== 1000 && !wholeNumber(item.close, 1001, 4999)) errors.push(`${label}: close with 1000 to 4999`);
+                if (item && item.wait !== undefined && !wholeNumber(item.wait, 0, LIMITS.DELAY_MAX)) errors.push(`${label}: the wait is 0 to ${LIMITS.DELAY_MAX} ms`);
+                if (item && item.when !== undefined && typeof item.when !== 'string') errors.push(`${label}: "when" must be text`);
+            });
+            if (socket.repeat !== undefined && !wholeNumber(socket.repeat, 1, 1000)) errors.push('The script can repeat 1 to 1000 times');
+        } else if (socket.do === 'change') {
+            if (socket.from !== 'page' && socket.from !== 'server') errors.push('Say whose messages change: the page\'s or the server\'s');
+            if (socket.drop === undefined && socket.find === undefined && !socket.delay) errors.push('Say what happens to the messages: drop, change or delay');
+            if (socket.delay !== undefined && !wholeNumber(socket.delay, 0, LIMITS.DELAY_MAX)) errors.push(`The delay is 0 to ${LIMITS.DELAY_MAX} ms`);
+            for (const field of ['drop', 'find', 'with']) {
+                if (socket[field] !== undefined && typeof socket[field] !== 'string') errors.push(`"${field}" must be text`);
+            }
+        }
+    }
+
     /**
      * Validate a complete rule. Returns { valid, errors }, where errors are
      * human-readable sentences suitable for showing to the person saving it.
@@ -800,7 +1154,10 @@
 
         if (isPlainObject(match)) {
             validateHeaderMap(match.headers, 'Match request headers', errors);
-            if (match.graphql !== undefined && match.graphql !== null) {
+            validateExactMatch(match, type, allRequests, errors); // Feature 6
+            if (isPlainObject(match.graphql) && (match.graphql.type || match.graphql.hash || match.graphql.variables)) {
+                validateGraphqlDetail(match.graphql, errors); // Feature 12
+            } else if (match.graphql !== undefined && match.graphql !== null) {
                 if (!isPlainObject(match.graphql) || typeof match.graphql.operationName !== 'string'
                     || match.graphql.operationName.trim() === '') {
                     errors.push('A GraphQL condition needs an operationName');
@@ -850,11 +1207,15 @@
             }
         }
 
+        validateLife(rule, type, allRequests, errors); // Features 7 and 8
+
         if (type === 'mock') {
             const r = rule.response;
             if (!isPlainObject(r)) {
                 errors.push('Response configuration is required');
             } else {
+                validateAnswerExtras(r, '', errors); // Features 9 to 16
+                validateVariants(r, match, errors);
                 const mode = r.mode || 'static';
                 if (!RESPONSE_MODES.includes(mode)) {
                     errors.push(`Response mode must be "static", "patch" or "code", not "${mode}"`);
@@ -908,12 +1269,14 @@
             validateDelay(rule.delayMs, LIMITS.DELAY_MS_MIN, LIMITS.DELAY_MS_MAX, errors);
         } else if (type === 'redirect') {
             const destination = rule.redirect && rule.redirect.destination;
-            const destinationError = validateRedirectDestination(destination);
+            const replaces = isPlainObject(rule.redirect) && rule.redirect.replace !== undefined;
+            const destinationError = replaces && destination === undefined ? null : validateRedirectDestination(destination);
             if (destinationError) errors.push(destinationError);
+            if (isPlainObject(rule.redirect)) validateRedirectExtras(rule.redirect, allRequests, errors); // Feature 30
             // F1: a root-relative destination means "this page's origin",
             // which declarativeNetRequest cannot express for a script, image
             // or navigation. (An invalid destination already has its error.)
-            if (allRequests && !destinationError && !/^https?:\/\//i.test(destination)) {
+            if (allRequests && !destinationError && !replaces && !/^https?:\/\//i.test(destination)) {
                 errors.push('Use a full URL (https://…) to redirect scripts, images and pages, or untick "all requests".');
             }
             // PER-22: $1-$9 only mean something when the URL pattern is a
@@ -935,6 +1298,8 @@
             errors.push(...validateQueryParams(rule.queryParams || {}).errors);
         } else if (type === 'requestBody') {
             validateRequestBody(rule.requestBody, errors);
+        } else if (type === 'socket') {
+            validateSocket(rule.socket, errors); // Feature 15
         }
 
         // F4: only a mock rule can run code. Any other type that names the
@@ -960,8 +1325,10 @@
         const dnrBacked = type === 'headers' || type === 'queryparams';
         if ((dnrBacked || type === 'redirect' || allRequests) && isPlainObject(match)) {
             const hasHeaders = isPlainObject(match.headers) && Object.keys(match.headers).length > 0;
-            const hasGraphql = isPlainObject(match.graphql) && match.graphql.operationName;
-            if (hasHeaders || hasGraphql) {
+            const hasGraphql = isPlainObject(match.graphql)
+                && (match.graphql.operationName || match.graphql.type || match.graphql.hash || match.graphql.variables);
+            const hasHeaderRules = Array.isArray(match.headerRules) && match.headerRules.length > 0;
+            if (hasHeaders || hasGraphql || hasHeaderRules) {
                 if (dnrBacked) {
                     errors.push('Header/GraphQL match conditions are not supported for this rule type');
                 } else if (type === 'redirect') {

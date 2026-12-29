@@ -873,9 +873,14 @@
      * Malformed, empty, or potentially-catastrophic regex bodies compile to
      * a 'never' descriptor (fail closed) rather than throwing or hanging.
      */
-    function compilePattern(pattern) {
-        const cached = mapGet(patternCache, pattern);
+    // Feature 6: `exact` compiles the pattern for a case-sensitive rule
+    // (match.caseSensitive). It has its own cache entry.
+    function compilePattern(pattern, exact) {
+        const cacheKey = exact === true ? '\u0001' + pattern : pattern;
+        const cached = mapGet(patternCache, cacheKey);
         if (cached) return cached;
+        const flags = exact === true ? '' : 'i';
+        const fold = exact === true ? (text) => text : stringToLowerCase;
 
         let compiled;
         try {
@@ -890,7 +895,7 @@
                     reportError('SpliceTap: refusing potentially catastrophic regex pattern:', pattern);
                     compiled = { kind: 'never' };
                 } else {
-                    compiled = { kind: 'regex', regex: new NativeRegExp(regexBody, 'i') };
+                    compiled = { kind: 'regex', regex: new NativeRegExp(regexBody, flags) };
                 }
             } else if (stringIncludes(pattern, '*')) {
                 // RB-2: the literal parts as the URL parser writes them. The
@@ -920,7 +925,7 @@
                 if (literalCount === 0) {
                     compiled = { kind: 'any' }; // '*', '**', ...
                 } else if (literalCount === 1) {
-                    const literal = stringToLowerCase(firstLiteral);
+                    const literal = fold(firstLiteral);
                     const openLeft = segments[0] === '';
                     const openRight = segments[segments.length - 1] === '';
 
@@ -932,10 +937,10 @@
                         compiled = { kind: 'suffix', lower: literal };
                     }
                 } else {
-                    compiled = { kind: 'regex', regex: new NativeRegExp('^' + wildcardToRegexSource(text) + '$', 'i') };
+                    compiled = { kind: 'regex', regex: new NativeRegExp('^' + wildcardToRegexSource(text) + '$', flags) };
                 }
             } else {
-                compiled = { kind: 'substring', lower: stringToLowerCase(canonicalUrlText(pattern)) };
+                compiled = { kind: 'substring', lower: fold(canonicalUrlText(pattern)) };
             }
         } catch (error) {
             reportError('Error compiling URL pattern:', error);
@@ -947,7 +952,7 @@
         while (mapSize(patternCache) >= patternCacheMax) {
             mapDelete(patternCache, mapIteratorNext(mapKeys(patternCache)).value);
         }
-        mapSet(patternCache, pattern, compiled);
+        mapSet(patternCache, cacheKey, compiled);
         return compiled;
     }
 
@@ -962,10 +967,10 @@
      * the form the URL parser writes (see canonicalUrlText), so it does not
      * matter whether either spells non-ASCII text raw or percent-encoded.
      */
-    function matchUrl(url, pattern) {
+    function matchUrl(url, pattern, exact) {
         if (!url || !pattern) return false;
 
-        const compiled = compilePattern(pattern);
+        const compiled = compilePattern(pattern, exact);
         if (compiled.kind === 'never') return false;
         if (compiled.kind === 'any') return true;
 
@@ -977,6 +982,12 @@
             // the network observer can hand the matcher any length).
             if (subject.length > MAX_REGEX_URL_LENGTH) return false;
             return regexExec(compiled.regex, subject) !== null;
+        }
+
+        if (exact === true) { // Feature 6: compared as written
+            if (compiled.kind === 'prefix') return stringStartsWith(subject, compiled.lower);
+            if (compiled.kind === 'suffix') return stringEndsWith(subject, compiled.lower);
+            return stringIncludes(subject, compiled.lower);
         }
 
         if (subject !== lastUrl) {
@@ -1107,6 +1118,115 @@
         return { names, unparsed };
     }
 
+    // --- Feature 12: what each GraphQL operation in a request is -------------
+
+    // The first field of an operation's selection set, which names an
+    // operation that has no name of its own: `{ orders { id } }` is "orders".
+    function firstField(text) {
+        const open = stringIndexOf(text, '{');
+        if (open === -1) return '';
+        const found = regexExec(/^[\s,]*(?:[_A-Za-z]\w*\s*:\s*)?([_A-Za-z]\w*)/, stringSlice(text, open + 1));
+        return found ? found[1] : '';
+    }
+
+    function describeOperation(operation) {
+        const out = objectCreate(null);
+        out.name = '';
+        out.type = '';
+        out.variables = undefined;
+        out.hash = '';
+        if (!operation || typeof operation !== 'object') return out;
+        const query = typeof operation.query === 'string' ? operation.query : '';
+        const plain = stringReplace(stringReplace(query, /"(?:[^"\\\r\n]|\\.)*"/g, '""'), /#[^\r\n]*/g, '');
+        const named = typeof operation.operationName === 'string' && operation.operationName !== ''
+            ? operation.operationName
+            : (queryOperationNames(query)[0] || '');
+        const kind = named
+            ? regexExec(new NativeRegExp('\\b(query|mutation|subscription)\\b[\\s,]+' + escapeRegExp(named) + '\\b'), plain)
+            : regexExec(/^\s*(query|mutation|subscription)\b/, plain);
+        out.name = named || firstField(plain);
+        out.anonymous = named === '';
+        out.type = kind ? kind[1] : (plain === '' ? '' : 'query');
+        let variables = operation.variables;
+        if (typeof variables === 'string') {
+            try { variables = jsonParse(variables); } catch (error) { variables = undefined; }
+        }
+        out.variables = variables;
+        let extensions = operation.extensions;
+        if (typeof extensions === 'string') {
+            try { extensions = jsonParse(extensions); } catch (error) { extensions = undefined; }
+        }
+        const persisted = extensions && typeof extensions === 'object' ? extensions.persistedQuery : undefined;
+        const hash = persisted && typeof persisted === 'object' ? persisted.sha256Hash : (operation.id || operation.documentId);
+        out.hash = typeof hash === 'string' ? hash : '';
+        return out;
+    }
+
+    /**
+     * Feature 12: the operations a request carries, in order, each as
+     * { name, type, variables, hash, anonymous }. One for a plain request,
+     * several for a batch (a JSON array), none when it is not GraphQL.
+     */
+    function graphqlOperations(bodyText, url) {
+        const list = [];
+        const looksLike = (o) => o && typeof o === 'object' && !isArray(o)
+            && (typeof o.query === 'string' || typeof o.operationName === 'string' || (o.extensions && typeof o.extensions === 'object'));
+        if (typeof bodyText === 'string' && bodyText !== '') {
+            let parsed;
+            try { parsed = jsonParse(bodyText); } catch (error) { parsed = undefined; }
+            if (isArray(parsed)) {
+                for (let i = 0; i < parsed.length; i++) if (looksLike(parsed[i])) list[list.length] = describeOperation(parsed[i]);
+            } else if (looksLike(parsed)) {
+                list[0] = describeOperation(parsed);
+            }
+        }
+        if (list.length === 0 && typeof url === 'string') {
+            const at = stringIndexOf(url, '?');
+            if (at !== -1) {
+                try {
+                    const params = new URLSearchParams(stringSlice(url, at + 1));
+                    const operation = objectCreate(null);
+                    const keys = ['query', 'operationName', 'variables', 'extensions'];
+                    for (let i = 0; i < keys.length; i++) {
+                        const value = params.get(keys[i]);
+                        if (value !== null) operation[keys[i]] = value;
+                    }
+                    const text = operation.query;
+                    if (operation.operationName || operation.extensions || (typeof text === 'string' && stringIncludes(text, '{'))) {
+                        list[0] = describeOperation(operation);
+                    }
+                } catch (error) {
+                    // No operation in this URL.
+                }
+            }
+        }
+        return list;
+    }
+
+    function hasOperationDetail(graphqlMatch) {
+        return !!(own(graphqlMatch, 'type') || own(graphqlMatch, 'hash') || own(graphqlMatch, 'variables'));
+    }
+
+    function operationMatches(operation, wanted) {
+        const name = own(wanted, 'operationName');
+        if (name && operation.name !== name) return false;
+        const type = own(wanted, 'type');
+        if (type && operation.type !== type) return false;
+        const hash = own(wanted, 'hash');
+        if (hash && stringToLowerCase(operation.hash) !== stringToLowerCase(NativeString(hash))) return false;
+        const variables = own(wanted, 'variables');
+        if (isArray(variables)) {
+            for (let i = 0; i < variables.length; i++) {
+                const at = valueAtPath(operation.variables, own(variables[i], 'path'));
+                if (!at.found) return false;
+                const expected = own(variables[i], 'value');
+                if (!payloadCompare(jsonValueText(at.value), own(variables[i], 'operator') || 'equals',
+                    expected === undefined || expected === null ? '' : NativeString(expected))) return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Match a GraphQL operationName condition against a request.
      * The name can come from the JSON body (any element of a batched array),
@@ -1121,6 +1241,15 @@
      */
     function matchGraphQL(bodyText, graphqlMatch, url, memo) {
         const wanted = graphqlMatch ? own(graphqlMatch, 'operationName') : undefined;
+        if (graphqlMatch && typeof graphqlMatch === 'object' && hasOperationDetail(graphqlMatch)) { // Feature 12
+            let operations = memo ? own(memo, 'operations') : undefined;
+            if (!operations) {
+                operations = graphqlOperations(bodyText, url);
+                if (memo) objectDefineProperty(memo, 'operations', { __proto__: null, value: operations, writable: true, enumerable: true, configurable: true });
+            }
+            for (let i = 0; i < operations.length; i++) if (operationMatches(operations[i], graphqlMatch)) return true;
+            return false;
+        }
         if (!wanted) return true;
 
         let request = memo ? own(memo, 'graphql') : undefined;
@@ -1281,6 +1410,229 @@
             expected === undefined || expected === null ? '' : NativeString(expected));
     }
 
+    // --- Feature 6: say exactly which calls -----------------------------------
+
+    // The parts of an absolute URL, as the URL parser spells them. One slot:
+    // a scan asks about the same URL for every rule.
+    let partsFor = null;
+    let partsOf = null;
+    function urlParts(url) {
+        if (url === partsFor) return partsOf;
+        const text = canonicalUrlText(url);
+        const span = hostSpan(text);
+        const parts = objectCreate(null);
+        let from = 0;
+        parts.host = '';
+        if (span !== null) {
+            let host = stringSlice(text, span.start, span.end);
+            const at = host.lastIndexOf('@');
+            if (at !== -1) host = stringSlice(host, at + 1);
+            parts.host = host;
+            from = span.end;
+        }
+        const hash = stringIndexOf(text, '#', from);
+        const end = hash === -1 ? text.length : hash;
+        const mark = stringIndexOf(text, '?', from);
+        const query = mark === -1 || mark > end ? end : mark;
+        parts.path = stringSlice(text, from, query) || '/';
+        parts.query = query < end ? stringSlice(text, query + 1, end) : '';
+        parts.params = null;
+        partsFor = url;
+        partsOf = parts;
+        return parts;
+    }
+
+    function paramValues(parts, name) {
+        if (parts.params === null) {
+            parts.params = new URLSearchParams(parts.query);
+        }
+        return parts.params.getAll(name);
+    }
+
+    function textTest(actual, test, exact) {
+        const op = own(test, 'op') || 'equals';
+        const value = own(test, 'value');
+        const wanted = value === undefined || value === null ? '' : NativeString(value);
+        if (op === 'regex') {
+            const pattern = '/' + wanted + '/';
+            if (wanted === '' || actual.length > MAX_REGEX_URL_LENGTH || compilePattern(pattern, exact).kind !== 'regex') return false;
+            return regexExec(compilePattern(pattern, exact).regex, actual) !== null;
+        }
+        const a = exact ? actual : stringToLowerCase(actual);
+        const b = exact ? canonicalUrlText(wanted) : stringToLowerCase(canonicalUrlText(wanted));
+        if (op === 'equals') return a === b;
+        if (op === 'contains') return stringIncludes(a, b);
+        if (op === 'starts') return stringStartsWith(a, b);
+        if (op === 'wildcard') {
+            const key = '\u0002' + (exact ? '1' : '0') + b;
+            let compiled = mapGet(patternCache, key);
+            if (!compiled) {
+                compiled = { regex: new NativeRegExp('^' + wildcardToRegexSource(b) + '$') };
+                mapSet(patternCache, key, compiled);
+            }
+            return regexExec(compiled.regex, a) !== null;
+        }
+        return false;
+    }
+
+    // A host written without a port means that host on any port.
+    function hostTest(actual, test, exact) {
+        const value = NativeString(own(test, 'value') || '');
+        const bracket = stringIndexOf(actual, ']');
+        const colon = stringIndexOf(actual, ':', bracket === -1 ? 0 : bracket);
+        const namesPort = stringIncludes(bracket === -1 ? value : stringSlice(value, stringIndexOf(value, ']') + 1), ':');
+        return textTest(colon === -1 || namesPort ? actual : stringSlice(actual, 0, colon), test, exact);
+    }
+
+    /** The first part of `parts` that `url` fails ('host', 'path' or a query condition), or null. */
+    function failingPart(url, parts, exact) {
+        if (!parts || typeof parts !== 'object') return null;
+        const actual = urlParts(url);
+        const host = own(parts, 'host');
+        if (host && !hostTest(actual.host, host, exact)) return 'host';
+        const path = own(parts, 'path');
+        if (path && !textTest(actual.path, path, exact)) return 'path';
+        const query = own(parts, 'query');
+        if (isArray(query)) {
+            for (let i = 0; i < query.length; i++) {
+                const wanted = query[i];
+                const values = paramValues(actual, NativeString(own(wanted, 'name')));
+                const op = own(wanted, 'op') || 'equals';
+                if (op === 'present' ? values.length > 0 : op === 'absent' ? values.length === 0 : false) continue;
+                if (op === 'equals') {
+                    const value = NativeString(own(wanted, 'value') === undefined ? '' : own(wanted, 'value'));
+                    let any = false;
+                    for (let v = 0; v < values.length; v++) {
+                        if (exact ? values[v] === value : stringToLowerCase(values[v]) === stringToLowerCase(value)) any = true;
+                    }
+                    if (any) continue;
+                }
+                return wanted;
+            }
+        }
+        return null;
+    }
+
+    function matchMethods(methods, requestMethod) {
+        if (!isArray(methods) || methods.length === 0) return true;
+        for (let i = 0; i < methods.length; i++) {
+            const wanted = stringToUpperCase(NativeString(methods[i]));
+            if (wanted === '*' || wanted === requestMethod) return true;
+        }
+        return false;
+    }
+
+    /** The index of the exception (match.not) that takes this call out, or -1. */
+    function exceptionFor(url, altUrl, method, list, exact) {
+        if (!isArray(list)) return -1;
+        for (let i = 0; i < list.length; i++) {
+            const not = list[i];
+            if (!not || typeof not !== 'object') continue;
+            const pattern = own(not, 'url');
+            const parts = own(not, 'parts');
+            if (!pattern && !parts) continue;
+            if (!matchMethods(own(not, 'methods'), method)) continue;
+            if (pattern && !matchUrl(url, pattern, exact) && !(altUrl && matchUrl(altUrl, pattern, exact))) continue;
+            if (parts && failingPart(url, parts, exact) !== null) continue;
+            return i;
+        }
+        return -1;
+    }
+
+    /** The first of match.headerRules this request fails, or null. */
+    function failingHeaderRule(headers, list) {
+        if (!isArray(list) || list.length === 0) return null;
+        const request = objectCreate(null);
+        if (headers) {
+            const keys = objectKeys(headers);
+            for (let i = 0; i < keys.length; i++) request[stringToLowerCase(keys[i])] = NativeString(headers[keys[i]]);
+        }
+        for (let i = 0; i < list.length; i++) {
+            const wanted = list[i];
+            const actual = request[stringToLowerCase(NativeString(own(wanted, 'name')))];
+            const op = own(wanted, 'op') || 'equals';
+            const value = NativeString(own(wanted, 'value') === undefined ? '' : own(wanted, 'value'));
+            const ok = op === 'absent' ? actual === undefined
+                : actual !== undefined && (op === 'present' || (op === 'contains'
+                    ? stringIncludes(stringToLowerCase(actual), stringToLowerCase(value))
+                    : actual === value));
+            if (!ok) return wanted;
+        }
+        return null;
+    }
+
+    /** Does the rule use any of feature 6's conditions? */
+    function hasExactMatch(match) {
+        return !!(own(match, 'parts') || own(match, 'methods') || own(match, 'not') || own(match, 'headerRules')
+            || own(match, 'caseSensitive'));
+    }
+
+    function matchesExactly(match, url, altUrl, method, headers) {
+        const exact = own(match, 'caseSensitive') === true;
+        return matchMethods(own(match, 'methods'), method)
+            && failingPart(url, own(match, 'parts'), exact) === null
+            && failingHeaderRule(headers, own(match, 'headerRules')) === null
+            && exceptionFor(url, altUrl, method, own(match, 'not'), exact) === -1;
+    }
+
+    // --- Feature 7: rules that work together ---------------------------------
+
+    /**
+     * What happens to one call: the rules that fill its three places, walked
+     * from the top. A mock, patch or block fills Answer and ends the walk; a
+     * redirect fills Where and a delay fills Wait, and each ends it too unless
+     * it says `then: 'continue'`. A rule for a place already filled is passed
+     * over. Rules marked `now` (just for now, feature 8) come first in the
+     * list: a wait or a new address from one always goes on, and after a new
+     * address only a wait or a patched answer may be added.
+     *
+     * Returns null, or the deciding rule (the answer's, else the address's,
+     * else the wait's). When more than one place is filled it is a copy with
+     * `also: { where, wait }` naming the others.
+     */
+    function findMatchingPlan(rules, request) {
+        const walk = createWalk(rules, request, false);
+        let where = null;
+        let answer = null;
+        let wait = null;
+        let sentElsewhereNow = false;
+        for (let rule = walk.next(); rule !== null; rule = walk.next()) {
+            const type = own(rule, 'type') || 'mock';
+            const now = own(rule, 'now') === true;
+            if (type === 'delay') {
+                wait = rule;
+                if (!now && own(rule, 'then') !== 'continue') break;
+            } else if (type === 'redirect') {
+                where = rule;
+                if (now) sentElsewhereNow = true;
+                else if (own(rule, 'then') !== 'continue') break;
+            } else {
+                answer = rule;
+                break;
+            }
+            walk.skip((other) => {
+                const otherType = own(other, 'type') || 'mock';
+                if (otherType === 'delay') return wait !== null;
+                if (otherType === 'redirect') return where !== null;
+                if (!sentElsewhereNow) return false;
+                const response = own(other, 'response');
+                return otherType === 'block' || !response || own(response, 'mode') !== 'patch';
+            });
+        }
+        const main = answer || where || wait;
+        if (main === null) return null;
+        const alsoWhere = main !== where ? where : null;
+        const alsoWait = main !== wait ? wait : null;
+        if (alsoWhere === null && alsoWait === null) return main;
+        const combined = objectCreate(null);
+        const keys = objectKeys(main);
+        for (let i = 0; i < keys.length; i++) combined[keys[i]] = main[keys[i]];
+        combined.also = objectCreate(null);
+        combined.also.where = alsoWhere;
+        combined.also.wait = alsoWait;
+        return combined;
+    }
+
     /**
      * Find the first enabled, interceptor-handled rule (array order) whose
      * url + method + headers + graphql conditions all match. Method '*'
@@ -1342,7 +1694,25 @@
 
     // `requestBodyPass`: requestBody rules only (F3), else the main-pass types.
     function findFirstMatch(rules, request, requestBodyPass) {
-        if (!isArray(rules)) return null;
+        return createWalk(rules, request, requestBodyPass).next();
+    }
+
+    /**
+     * The matching rules of a list, one at a time and in order: next() is the
+     * next one (null at the end). skip(fn) passes over, uncounted, the rules
+     * fn says yes to. The request may carry `accept(rule, index)`, asked once
+     * every condition holds: false goes on to the next rule, a rule object
+     * stands in for the stored one (feature 9: which answer it gives).
+     */
+    function createWalk(rules, request, requestBodyPass) {
+        const walk = objectCreate(null);
+        let at = 0;
+        let passOver = null;
+        walk.skip = (fn) => { passOver = fn; };
+        if (!isArray(rules)) {
+            walk.next = () => null;
+            return walk;
+        }
         const record = request && typeof request === 'object' ? request : objectCreate(null);
         const url = own(record, 'url');
         const method = own(record, 'method');
@@ -1356,6 +1726,8 @@
         // PER-66: see countCall.
         const rawCounts = own(record, 'callCounts');
         const callCounts = rawCounts && typeof rawCounts === 'object' ? rawCounts : null;
+        const rawAccept = own(record, 'accept');
+        const accept = typeof rawAccept === 'function' ? rawAccept : null;
 
         // PER-36: keep every pattern of this rule set cached (see the cache).
         patternCacheMax = mathMax(PATTERN_CACHE_MIN, rules.length);
@@ -1372,19 +1744,24 @@
         // PER-2: an index loop (for...of asks the rule list for its iterator)
         // and own-property reads (a rule lacking `headers` must not fall
         // through to a getter on Object.prototype).
-        for (let i = 0; i < rules.length; i++) {
+        walk.next = () => {
+        while (at < rules.length) {
+            const i = at++;
             const rule = rules[i];
             if (!rule || !own(rule, 'enabled')) continue;
 
             const type = own(rule, 'type') || 'mock';
             if (requestBodyPass ? type !== REQUEST_BODY_TYPE : !setHas(INTERCEPTOR_TYPES, type)) continue;
+            if (passOver !== null && passOver(rule)) continue;
 
             const match = own(rule, 'match') || EMPTY_MATCH;
             const ruleMethod = stringToUpperCase(own(match, 'method') || '*');
             if (ruleMethod !== '*' && requestMethod !== ruleMethod) continue;
 
             const pattern = own(match, 'url');
-            if (!matchUrl(url, pattern) && !(altUrl !== null && matchUrl(altUrl, pattern))) continue;
+            const exact = own(match, 'caseSensitive') === true;
+            if (!matchUrl(url, pattern, exact) && !(altUrl !== null && matchUrl(altUrl, pattern, exact))) continue;
+            if (hasExactMatch(match) && !matchesExactly(match, url, altUrl, requestMethod, headers)) continue;
             if (!matchPageDomains(pageHost, own(match, 'pageDomains'))) continue;
             if (!matchResourceType(rule, resourceType)) continue;
             if (!matchHeaders(headers, own(match, 'headers'))) continue;
@@ -1392,11 +1769,18 @@
             if (!matchPayload(bodyText, own(match, 'payload'), graphqlMemo)) continue;
             // PER-66: counted only here, once every condition holds.
             if (callCounts !== null && !countCall(callCounts, rule, i, own(match, 'callFilter'))) continue;
+            if (accept !== null) {
+                const taken = accept(rule, i);
+                if (!taken) continue;
+                if (taken !== true) return taken;
+            }
 
             return rule;
         }
 
         return null;
+        };
+        return walk;
     }
 
     // --- B2-F10: why a rule does or does not match a request -----------------
@@ -1554,6 +1938,68 @@
             : `No request body was given, so the GraphQL operation ${quoted(wanted)} cannot be found.`);
     }
 
+    const TEXT_OPS = nullProtoTable({ equals: 'is not', contains: 'does not contain', starts: 'does not start with',
+        wildcard: 'does not match', regex: 'does not match the regular expression' });
+
+    // Feature 6's conditions, each named when it fails (feature 3 shows the first).
+    function explainExactly(match, url, rawUrl, method, headers, exact, checks) {
+        const parts = own(match, 'parts');
+        if (parts && typeof parts === 'object') {
+            const failed = failingPart(url, parts, exact);
+            const actual = urlParts(url);
+            if (failed === null) {
+                checks[checks.length] = check('parts', true, 'The host, path and query conditions match.');
+            } else if (failed === 'host' || failed === 'path') {
+                const test = own(parts, failed);
+                checks[checks.length] = check(failed, false,
+                    `The ${failed} is ${quoted(actual[failed])}, which ${TEXT_OPS[own(test, 'op') || 'equals'] || 'does not match'} ${quoted(own(test, 'value'))}.`);
+            } else {
+                const name = own(failed, 'name');
+                const values = paramValues(actual, NativeString(name));
+                const op = own(failed, 'op') || 'equals';
+                checks[checks.length] = check('query', false, op === 'absent'
+                    ? `The URL has ${quoted(name)} in its query, and the rule wants it absent.`
+                    : values.length === 0 ? `The URL has no ${quoted(name)} in its query.`
+                        : `The query's ${quoted(name)} is ${quoted(values[0])}, not ${quoted(own(failed, 'value'))}.`);
+            }
+        }
+        const failedHeader = failingHeaderRule(headers, own(match, 'headerRules'));
+        if (failedHeader !== null) {
+            const name = quoted(own(failedHeader, 'name'));
+            const op = own(failedHeader, 'op') || 'equals';
+            checks[checks.length] = check('headers', false, op === 'absent' ? `The request has a ${name} header, and the rule wants none.`
+                : op === 'present' ? `The request has no ${name} header.`
+                    : `The ${name} header ${op === 'contains' ? 'does not contain' : 'is not'} ${quoted(own(failedHeader, 'value'))}.`);
+        }
+        const except = exceptionFor(url, rawUrl, stringToUpperCase(NativeString(method || 'GET')), own(match, 'not'), exact);
+        if (except !== -1) {
+            const not = own(match, 'not')[except];
+            const parted = own(not, 'parts');
+            const path = parted && own(parted, 'path') ? own(own(parted, 'path'), 'value') : null;
+            checks[checks.length] = check('not', false, `The rule leaves this call out: it is one of its exceptions (${quoted(own(not, 'url') || path || 'exception ' + (except + 1))}).`);
+        }
+    }
+
+    function explainOperation(bodyText, url, wanted) {
+        const operations = graphqlOperations(bodyText, url);
+        const name = own(wanted, 'operationName');
+        const type = own(wanted, 'type');
+        const title = `${type || 'operation'}${name ? ' ' + quoted(name) : ''}`;
+        if (operations.length === 0) return check('graphql', false, `The request is not a GraphQL call; the rule needs the ${title}.`);
+        for (let i = 0; i < operations.length; i++) {
+            if (operationMatches(operations[i], wanted)) return check('graphql', true, `The GraphQL ${title} is in this call.`);
+        }
+        const found = newList();
+        let sameName = false;
+        for (let i = 0; i < operations.length && found.length < 3; i++) {
+            listPush(found, `${operations[i].type || 'operation'} ${quoted(operations[i].name || 'unnamed')}`);
+            if (operations[i].name === name && (!type || operations[i].type === type)) sameName = true;
+        }
+        return check('graphql', false, sameName
+            ? `The GraphQL ${title} is in this call, but its variables or persisted hash are not the ones the rule names.`
+            : `The call carries ${orList(found)}, not the ${title}.`);
+    }
+
     function explainPageDomains(pageHost, domains) {
         const listed = newList();
         for (let i = 0; i < domains.length && listed.length < 5; i++) listPush(listed, shown(domains[i]));
@@ -1636,7 +2082,20 @@
         const checks = [];
 
         checks[checks.length] = explainUrl(own(match, 'url'), url, own(request, 'rawUrl'), own(request, 'absoluteOnly') === true);
-        checks[checks.length] = explainMethod(own(match, 'method'), own(request, 'method'));
+        const exact = own(match, 'caseSensitive') === true;
+        if (exact && checks[0].ok && !matchUrl(url, own(match, 'url'), true)) {
+            checks[0] = check('url', false, 'The URL differs from the pattern in upper or lower case, and this rule tells them apart.');
+        }
+        const methods = own(match, 'methods');
+        if (isArray(methods) && methods.length > 0) {
+            const actual = stringToUpperCase(NativeString(own(request, 'method') || 'GET'));
+            checks[checks.length] = matchMethods(methods, actual)
+                ? check('method', true, `The method is ${shown(actual)}.`)
+                : check('method', false, `The rule needs ${orList(methods)}, but this request is ${shown(actual)}.`);
+        } else {
+            checks[checks.length] = explainMethod(own(match, 'method'), own(request, 'method'));
+        }
+        if (typeof url === 'string' && url !== '') explainExactly(match, url, own(request, 'rawUrl'), own(request, 'method'), own(request, 'headers'), exact, checks);
 
         const headers = own(match, 'headers');
         if (headers && typeof headers === 'object' && objectKeys(headers).length > 0) {
@@ -1644,7 +2103,8 @@
         }
         const graphql = own(match, 'graphql');
         const operationName = graphql && typeof graphql === 'object' ? own(graphql, 'operationName') : undefined;
-        if (operationName) checks[checks.length] = explainGraphQL(bodyText, url, operationName);
+        if (graphql && typeof graphql === 'object' && hasOperationDetail(graphql)) checks[checks.length] = explainOperation(bodyText, url, graphql);
+        else if (operationName) checks[checks.length] = explainGraphQL(bodyText, url, operationName);
 
         const domains = own(match, 'pageDomains');
         if (isArray(domains) && domains.length > 0) checks[checks.length] = explainPageDomains(own(request, 'pageHost'), domains);
@@ -1669,6 +2129,7 @@
     const api = {
         matchUrl, matchHeaders, matchGraphQL, findMatchingRule, findMatchingRequestBodyRule, isCatastrophicRegex,
         matchPageDomains, matchPayload, // B2-F7
+        findMatchingPlan, graphqlOperations, operationMatches, failingPart, valueAtPath, jsonValueText, // Features 6, 7, 12
         explainRuleMatch, // B2-F10
         canonicalPattern, canonicalUrlText, regexHasLiteralNonAscii, // RB-2
         regexAnchoredAtPath, // RB-1

@@ -261,8 +261,8 @@
     // CQ-10: limits come from the one shared definition (src/common.js).
     const FALLBACK_LIMITS = {
         STATUS_MIN: 200, STATUS_MAX: 599,
-        DELAY_MIN: 0, DELAY_MAX: 30000,
-        DELAY_MS_MIN: 1, DELAY_MS_MAX: 30000,
+        DELAY_MIN: 0, DELAY_MAX: 120000,
+        DELAY_MS_MIN: 1, DELAY_MS_MAX: 120000,
         CODE_MAX: 20000, // F4
         // B2-F7 / PER-66: the same numbers src/common.js carries
         PAGE_DOMAINS_MAX: 20,

@@ -123,7 +123,7 @@ describe('validateRule — per-type rules', () => {
 
     test('mock: rejects a delay outside the shared limits', async () => {
         const { bg } = await setup();
-        const tooLong = validMockRule({ response: { statusCode: 200, delay: 30001 } });
+        const tooLong = validMockRule({ response: { statusCode: 200, delay: 120001 } });
         const negative = validMockRule({ response: { statusCode: 200, delay: -1 } });
 
         expect(await messagesFor(bg, tooLong)).toMatch(/Delay must be between/i);
@@ -132,7 +132,7 @@ describe('validateRule — per-type rules', () => {
 
     test('mock: accepts the delay boundaries', async () => {
         const { bg } = await setup();
-        const atMax = validMockRule({ response: { statusCode: 200, delay: 30000 } });
+        const atMax = validMockRule({ response: { statusCode: 200, delay: 120000 } });
 
         expect((await bg.validateRule(atMax)).passed).toBe(true);
     });
@@ -151,7 +151,7 @@ describe('validateRule — per-type rules', () => {
 
         expect((await bg.validateRule({ ...base, delayMs: 500 })).passed).toBe(true);
         expect(await messagesFor(bg, { ...base, delayMs: 0 })).toMatch(/Delay must be between/i);
-        expect(await messagesFor(bg, { ...base, delayMs: 30001 })).toMatch(/Delay must be between/i);
+        expect(await messagesFor(bg, { ...base, delayMs: 120001 })).toMatch(/Delay must be between/i);
     });
 
     test('redirect: requires a destination', async () => {

@@ -58,9 +58,10 @@ describe('LIMITS', () => {
             STATUS_MIN: 200,
             STATUS_MAX: 599,
             DELAY_MIN: 0,
-            DELAY_MAX: 30000,
+            DELAY_MAX: 120000,
             DELAY_MS_MIN: 1,
-            DELAY_MS_MAX: 30000,
+            DELAY_MS_MAX: 120000,
+            FILE_MAX: 26214400,
             CODE_MAX: 20000,
             // B2: targeting filters and the call filter
             PAGE_DOMAINS_MAX: 20,

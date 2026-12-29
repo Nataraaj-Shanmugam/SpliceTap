@@ -61,9 +61,10 @@
         STATUS_MIN: 200, // PER-52: 1xx are interim responses, never a final one
         STATUS_MAX: 599,
         DELAY_MIN: 0,        // response delay on a mock rule
-        DELAY_MAX: 30000,
+        DELAY_MAX: 120000,   // feature 13: a slow call can take two minutes
         DELAY_MS_MIN: 1,     // the delay rule type's own wait
-        DELAY_MS_MAX: 30000,
+        DELAY_MS_MAX: 120000,
+        FILE_MAX: 25 * 1048576, // feature 16: a file given as an answer
         CODE_MAX: 20000,     // F4: characters of a mock rule's code response
         // B2-F7: targeting filters on a rule's `match`.
         PAGE_DOMAINS_MAX: 20,    // hostnames in match.pageDomains

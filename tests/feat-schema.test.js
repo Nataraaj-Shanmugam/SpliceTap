@@ -194,9 +194,11 @@ describe('F3 — the requestBody rule type', () => {
         expect(errorsOf(reqBody({ patch: {} }))).toEqual(['Request body mode is required: "static" or "patch"']);
     });
 
-    test('an unknown mode is refused by name; "code" is for mock responses only', () => {
+    test('an unknown mode is refused by name; "code" (feature 11) needs its code', () => {
         expect(errorsOf(reqBody({ mode: 'append', body: 'x' }))).toEqual(['Request body mode must be "static" or "patch", not "append"']);
-        expect(errorsOf(reqBody({ mode: 'code', code: 'return 1' }))).toEqual(['Request body mode must be "static" or "patch", not "code"']);
+        expect(isValid(reqBody({ mode: 'code', code: 'return { body: 1 }' }))).toBe(true);
+        expect(errorsOf(reqBody({ mode: 'code' }))[0]).toMatch(/^Request body \(code\) needs code/);
+        expect(errorsOf(reqBody({ mode: 'code', code: 'x'.repeat(20001) }))[0]).toMatch(/too long/);
         expect(errorsOf(reqBody({ mode: 7, body: 'x' }))).toEqual(['Request body mode must be "static" or "patch"']);
         expect(errorsOf(reqBody({ mode: 'x'.repeat(500) }))[0].length).toBeLessThan(100);
     });
@@ -335,7 +337,7 @@ describe('F4 — mock response mode "code"', () => {
     });
 
     test('the other response checks still apply in code mode', () => {
-        expect(joined(codeMock({ mode: 'code', code: 'return 1', delay: 99999 }))).toMatch(/^Delay must be between/);
+        expect(joined(codeMock({ mode: 'code', code: 'return 1', delay: 999999 }))).toMatch(/^Delay must be between/);
         expect(joined(codeMock({ mode: 'code', code: 'return 1', headers: { 'X-A': { n: 1 } } }))).toMatch(/^Response headers/);
     });
 
@@ -440,7 +442,8 @@ describe('every rule type has a valid minimal rule (guards a new type being adde
         redirect: () => redirect(),
         headers: () => ({ name: 'R', type: 'headers', match: { url: '*/x*', method: '*' }, headersMod: { request: [{ op: 'remove', name: 'X-A' }] } }),
         queryparams: () => ({ name: 'R', type: 'queryparams', match: { url: '*/x*', method: '*' }, queryParams: { add: [{ key: 'k', value: 'v' }] } }),
-        requestBody: () => reqBody({ mode: 'patch', patch: { debug: true } })
+        requestBody: () => reqBody({ mode: 'patch', patch: { debug: true } }),
+        socket: () => ({ name: 'R', type: 'socket', match: { url: 'wss://x*', method: '*' }, socket: { do: 'refuse' } })
     };
 
     test.each(S.RULE_TYPES)('%s', (type) => {
