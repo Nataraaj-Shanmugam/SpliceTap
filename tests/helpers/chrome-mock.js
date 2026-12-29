@@ -179,6 +179,14 @@ function createChromeMock(options = {}) {
 
         commands: { onCommand: events.onCommand },
 
+        scripting: {
+            _all: new Map(),
+            async getRegisteredContentScripts({ ids } = {}) { await defer(); return Array.from(this._all.values()).filter((s) => !ids || ids.includes(s.id)); },
+            async registerContentScripts(list) { await defer(); for (const s of list) this._all.set(s.id, s); },
+            async updateContentScripts(list) { await defer(); for (const s of list) this._all.set(s.id, s); },
+            async unregisterContentScripts({ ids }) { await defer(); for (const id of ids) this._all.delete(id); }
+        },
+
         alarms: {
             _all: new Map(),
             create(name, info) { this._all.set(name, info); },

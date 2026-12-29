@@ -141,6 +141,12 @@
         document.addEventListener('__splicetap_ready__', onInjectedReady, true);
     }
 
+    // Feature 15: content/live-on.js, registered only for sites where Live
+    // connections is on, runs in this same isolated world, before or after us.
+    const startLive = () => say(DO_EVENT, { do: 'live' });
+    if (window.__spliceTapLive === true) startLive();
+    else window.__spliceTapStartLive = startLive;
+
     // State
     let stateRequestTimeout = null;
     let stateRequestAttempts = 0;
@@ -263,7 +269,7 @@
         // SWS-1: only interceptor rules (P-8) are kept, and only here; the
         // interceptor gets the summary.
         const isInterceptorRule = oracleApi ? oracleApi.isInterceptorRule : () => false;
-        const rules = state.rules.filter(isInterceptorRule);
+        const rules = state.rules.filter((rule) => isInterceptorRule(rule) || (rule && rule.type === 'socket'));
         // RA-7: the background's ReDoS verdicts, so this frame's matcher does
         // not time every regex pattern again at its first request.
         const regexVerdicts = state.regexVerdicts && typeof state.regexVerdicts === 'object' ? state.regexVerdicts : null;
@@ -422,6 +428,11 @@
                 sendResponse({ success: true });
                 return false;
             }
+            if (request && request.type === 'recordRest') { // feature 4
+                if (!tools) return false;
+                tools.recordRest().then(() => sendResponse({ success: true }));
+                return true;
+            }
             if (request && request.type === 'collect') { // feature 27
                 if (!tools || window !== window.top) return false;
                 sendResponse({ success: true, page: tools.collect() });
@@ -561,7 +572,10 @@
     // A navigation or tab close would otherwise discard whatever is still
     // queued. 'pagehide' fires for both, including bfcache eviction, where
     // 'unload' is unreliable.
-    window.addEventListener('pagehide', flushLogQueue);
+    window.addEventListener('pagehide', () => {
+        if (tools) tools.recordRest();
+        flushLogQueue();
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushLogQueue();
     });

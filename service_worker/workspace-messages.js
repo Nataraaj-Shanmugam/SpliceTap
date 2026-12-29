@@ -13,6 +13,7 @@ import '../src/common.js';
 import './dnr.js';
 import { Workspace, environmentErrors, siteOf, LIMITS } from './workspace.js';
 import { bytesOf, fromBase64, toBase64 } from '../src/body-store.js';
+import { recorderMethods, RECORDER_MESSAGES } from './recorder.js';
 
 const Setup = globalThis.SpliceTapSetup;
 const Matcher = globalThis.SpliceTapMatcher;
@@ -31,7 +32,7 @@ const ENDS_ALARM = 'splicetap-ends';
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTab = (id) => Number.isInteger(id) && id >= 0;
 
-export const TAB_MESSAGES = new Set(['tabEvents', 'bodyPiece', 'linkFetch']);
+export const TAB_MESSAGES = new Set(['tabEvents', 'bodyPiece', 'linkFetch', 'recordCall']);
 
 /** The key a piece of code, or an address calls are sent to, waits for approval under (feature 32). */
 export const codeWait = (code) => 'code:' + code;
@@ -115,7 +116,11 @@ export const workspaceMethods = {
             this.rules = await this.storage.readRules();
             await this.work.save(['runs']);
         }
-        if (this.work.newSession) await this.work.saveTabs();
+        if (this.work.newSession) {
+            await this.work.saveTabs();
+            this._dropUnsaved(); // feature 4
+        }
+        this._syncSocketScript();
         for (const tab of Object.values(this.work.tabs)) if (tab.playback) await this._recording(tab.playback.id);
         await this._prepareScenarioRecordings();
         this._scheduleEnd();
@@ -167,12 +172,13 @@ export const workspaceMethods = {
         if (listed(this.work.ready)) out.ready = true;
         if (listed(this.work.never)) out.never = true;
         if (tab.off === 'once') out.bare = true;
+        if (tab.record) out.record = { id: tab.record.id };
         const scenario = setup.scenario;
         const playing = tab.playback || (scenario && scenario.recordingId ? {
-            id: scenario.recordingId, name: scenario.name, unrecorded: scenario.unrecorded, live: scenario.keepLive, ignore: scenario.ignore
+            id: scenario.recordingId, name: scenario.name, unrecorded: scenario.unrecorded, live: scenario.keepLive
         } : null);
         const recording = playing && this._recordings.get(playing.id);
-        if (recording) out.playback = Object.assign({ live: [], ignore: [], unrecorded: 'real' }, playing, { calls: recording.calls });
+        if (recording) out.playback = Object.assign({ live: [], ignore: [], unrecorded: 'real' }, playing, { calls: recording.calls, sockets: recording.sockets, ignore: recording.ignore });
         if (this.settings && this.settings.pageTag === true && (scenario || setup.rules.length > 0 || out.shaky || out.playback)) out.tag = { name: scenario ? scenario.name : '' };
         const more = this._extraTabPart ? this._extraTabPart(tabId, url, setup) : null;
         if (more) Object.assign(out, more);
@@ -218,6 +224,35 @@ export const workspaceMethods = {
         } catch (error) {
             console.error('SpliceTap: tab network rules could not be updated:', error);
             return [{ id: null, name: null, error: String(error && error.message || error) }];
+        }
+    },
+
+    // --- Live connections (feature 15) --------------------------------------------
+
+    /**
+     * content/live-on.js, registered for exactly the sites where Live
+     * connections is on. Chrome drops registered scripts when the extension
+     * updates, so this also runs at every start.
+     */
+    async _syncSocketScript() {
+        if (!chrome.scripting || !chrome.scripting.getRegisteredContentScripts) return;
+        const id = 'splicetap-live';
+        const matches = Array.from(new Set([].concat(...this.work.live.map((host) => {
+            const name = host.replace(/:\d+$/, '');
+            return /^[\d.]+$|^\[|^localhost$/.test(name) ? [`*://${name}/*`] : [`*://${name}/*`, `*://*.${name}/*`];
+        })))).sort();
+        try {
+            const had = (await chrome.scripting.getRegisteredContentScripts({ ids: [id] }))[0];
+            if (matches.length === 0) {
+                if (had) await chrome.scripting.unregisterContentScripts({ ids: [id] });
+                return;
+            }
+            if (had && JSON.stringify((had.matches || []).slice().sort()) === JSON.stringify(matches)) return;
+            const script = { id, matches, js: ['content/live-on.js'], runAt: 'document_start', allFrames: true, matchOriginAsFallback: true, persistAcrossSessions: true };
+            if (had) await chrome.scripting.updateContentScripts([script]);
+            else await chrome.scripting.registerContentScripts([script]);
+        } catch (error) {
+            console.error('SpliceTap: Live connections could not be turned on:', error);
         }
     },
 
@@ -386,6 +421,7 @@ export const workspaceMethods = {
             total: Math.max(totals, tab.changed || 0),
             paused: tab.paused || [],
             coverage: tab.coverage || null,
+            record: tab.record || null,
             playback: tab.playback || (setup.scenario && setup.scenario.recordingId ? { id: setup.scenario.recordingId } : null),
             live: site !== '' && this.work.live.some((host) => Setup.hostMatches(site, host)),
             ready: site !== '' && this.work.ready.some((host) => Setup.hostMatches(site, host)),
@@ -417,6 +453,7 @@ export const workspaceMethods = {
         if (!isTab(tabId)) return { success: false };
         const url = sender.tab.url || this._tabUrls.get(tabId) || sender.url || '';
         if (request.type === 'tabEvents') return this._tabEvents(tabId, sender, request.events);
+        if (request.type === 'recordCall') return this._recordCall(tabId, request);
         if (request.type === 'bodyPiece') return this._bodyPiece(tabId, url, request);
         return this._linkFetch(tabId, url, sender, request);
     },
@@ -601,7 +638,9 @@ export const workspaceMethods = {
             calls: found.calls.filter((c) => c.response).map((c) => ({
                 key: TabPlan.callKey(c.method, c.url, c.requestBody, found.ignore), path: TabPlan.pathKey(c.method, c.url),
                 method: c.method, url: c.url, response: c.response
-            }))
+            })),
+            sockets: (found.sockets || []).filter((s) => s.items.length > 0).map((s) => ({ url: s.url, items: s.items })),
+            ignore: found.ignore || []
         };
         this._recordings.set(id, prepared);
         return prepared;
@@ -919,7 +958,7 @@ export const PAGE_MESSAGES = {
         this.work[request.list] = this.work[request.list].filter((h) => h !== host);
         if (request.on === true) this.work[request.list].push(host);
         await this.work.save([request.list]);
-        if (request.list === 'live' && this._syncSocketScript) await this._syncSocketScript();
+        if (request.list === 'live') await this._syncSocketScript();
         return { sites: this.work[request.list], dnrWarning: await this._workChanged() };
     },
 
@@ -994,6 +1033,9 @@ export const PAGE_MESSAGES = {
         };
     }
 };
+
+Object.assign(workspaceMethods, recorderMethods);
+Object.assign(PAGE_MESSAGES, RECORDER_MESSAGES);
 
 /** A rule's response with this one of its answers in use: the fields 0.1.0 reads repeat it. */
 export function withActive(response, variant) {

@@ -1117,6 +1117,61 @@
         if (what === 'count') tellRelay('count', { __proto__: null, n: callsMade });
         else if (what === 'again') sendAgain(ownValue(detail, 'id'), toNullProto(ownValue(detail, 'request'), true));
         else if (what === 'beacons') watchBeacons(ownValue(detail, 'on') === true);
+        else if (what === 'live') startLive();
+        else if (what === 'socket' && sockets) sockets.hand(toNullProto(ownValue(detail, 'message'), true));
+    }
+
+    // Feature 15: WebSocket, on sites where Live connections is on. The relay
+    // says so as the page starts (content/live-on.js); everywhere else
+    // window.WebSocket is never touched. The sockets are in src/live.js.
+    const liveApi = window.SpliceTapLive;
+    let sockets = null;
+    function startLive() {
+        if (sockets || !liveApi || !liveApi.available || !spliceTapGlobalsReady) return;
+        const said = new NativeMap(); // rule id + address -> told already
+        sockets = liveApi.createSockets({
+            window,
+            URL: NativeURL,
+            baseUrl,
+            construct: reflectConstruct,
+            apply: reflectApply,
+            maskNative,
+            later: holdTimeout,
+            known: () => stateApplied || !mayHold(),
+            ready: () => holdForState(),
+            late: () => !stateApplied,
+            active: () => tmState.active && !orphaned,
+            rules: (url) => {
+                const query = matchRequest({ __proto__: null, url, method: 'GET', headers: EMPTY_HEADERS, bodyText: null }, url);
+                query.kind = 'sockets';
+                const found = askRelay(query);
+                return isArray(found) && relayAlive() ? found : [];
+            },
+            log: (rule, url, note) => {
+                const key = `${rule.id} ${note} ${url}`;
+                const now = Date.now();
+                // A busy socket has thousands of messages: once a second is enough.
+                if (now - (reflectApply(mapGet, said, [key]) || 0) < 1000) return;
+                reflectApply(mapSet, said, [key, now]);
+                logInterception(rule, url, 'GET', null, { __proto__: null, note });
+            },
+            render: (text, message) => renderBody(text, { __proto__: null, url: '', method: 'GET', body: message }),
+            utf8Length: (text) => new TextEncoder().encode(text).length,
+            seen: {
+                on: () => tmState._observe > 0 && !orphaned,
+                begin: (url, socketId, note) => {
+                    const seen = beginSeen('socket');
+                    seen.socket = socketId;
+                    if (note) seen.note = note;
+                    tellRelay('seen', { __proto__: null, id: seen.id, kind: 'socket', socket: socketId, at: seen.at, url, method: 'GET', headers: {}, body: null, note });
+                    return seen;
+                },
+                rule: (seen, rule) => seenRule(seen, rule, undefined, !seen.rule),
+                item: (seen, item) => tellRelay('seen', { __proto__: null, id: seen.id, item }),
+                end: (seen, fields) => finishSeen(seen, { __proto__: null, status: 101, closed: fields })
+            }
+        });
+        sockets.install();
     }
 
     /** Feature 20, "Send again": the page's session, never the page's handlers. */
@@ -1366,6 +1421,13 @@
         }
         const processed = processDynamicResponse(body, details);
         return typeof processed === 'string' ? processed : jsonStringify(toNullProto(processed));
+    }
+
+    /** The text a body stands for, nothing filled in. */
+    function plainBody(body) {
+        if (body !== null && typeof body === 'object' && typeof body[BODY_TEXT] === 'string') return body[BODY_TEXT];
+        const text = typeof body === 'string' ? body : jsonStringify(body);
+        return text === undefined ? '' : text;
     }
 
     /** A rule's patch with its placeholders filled, as a null-prototype value. */
@@ -2962,7 +3024,7 @@
     const pipeline = spliceTapGlobalsReady && sharedPipeline ? sharedPipeline.createPipeline({
         abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, decodeUtf8, findRule,
         hasNoBody, headerValue, isJsonMime, logInterception, matches, mimeEssence, overrideResponse, patchedHeaders,
-        patchSkipReason, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
+        patchSkipReason, plainBody, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
         rewriteRequestBody, ruleMarker, runCode, runRaw, seenReal, seenRule, sleepAbortable, slice, utf8Bytes, withDefaultContentType,
         jsonMergePatchText,
         applyAnswerOps: sharedPatch.applyAnswerOps,
@@ -5337,7 +5399,7 @@
                     'this DOM object constructor cannot be called as a function.');
             }
             const args = arguments;
-            if (stateApplied && (!tmState.active || !tmState.hasRules)) {
+            if (stateApplied && (!tmState.active || !tmState.hasRules) && !(tmState._observe > 0)) {
                 return reflectConstruct(NativeEventSource, args, new.target);
             }
             return openEventSource(args, new.target);
@@ -5409,9 +5471,14 @@
         }
 
         const rule = eventSourceRule(absUrl, rawUrl);
-        if (!rule) return reflectConstruct(NativeEventSource, args, newTarget);
+        if (!rule) {
+            if (!(tmState._observe > 0)) return reflectConstruct(NativeEventSource, args, newTarget);
+            const watched = createEventSourceFacade(newTarget, absUrl, args);
+            watched.connect(absUrl);
+            return watched.target;
+        }
         const type = rule.type || 'mock';
-        if (type === 'redirect') {
+        if (type === 'redirect' && !(tmState._observe > 0) && rule.adv !== true) {
             const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
             log(`Redirecting EventSource ${absUrl} -> ${newUrl} (Rule: ${rule.name})`);
             logInterception(rule, absUrl, 'GET', null, { __proto__: null, redirectedTo: newUrl, note: ES_NOTE });
@@ -5448,8 +5515,32 @@
         facade.state = state;
         facade.args = args;
         facade.origin = origin;
+        // Someone looks at this page's calls: the stream is one of them.
+        const seen = tmState._observe > 0 && !orphaned ? beginSeen('eventsource') : null;
+        facade.seen = seen;
+        if (seen) tellRelay('seen', { __proto__: null, id: seen.id, kind: 'eventsource', at: seen.at, url: absUrl, method: 'GET', headers: { Accept: 'text/event-stream' }, body: null });
+        const endSeen = (status) => {
+            if (!seen || seen.over) return;
+            seen.over = true;
+            finishSeen(seen, { __proto__: null, status, headers: { 'content-type': 'text/event-stream' }, failed: status === 0 ? 'No answer' : undefined });
+        };
+        facade.endSeen = endSeen;
 
         function dispatch(event) {
+            if (seen && !seen.over) {
+                if (event instanceof NativeMessageEvent) {
+                    const item = objectCreate(null);
+                    item.dir = 'in';
+                    item.at = Date.now();
+                    item.data = `${messageEventData ? reflectApply(messageEventData, event, []) : event.data}`;
+                    if (event.type !== 'message') item.event = event.type;
+                    if (event.lastEventId) item.eventId = event.lastEventId;
+                    tellRelay('seen', { __proto__: null, id: seen.id, item });
+                } else if (event.type === 'open') {
+                    seen.opened = true;
+                    tellRelay('seen', { __proto__: null, id: seen.id, item: { open: true, at: Date.now() } });
+                } else if (event.type === 'error' && readyState() === ES_CLOSED) endSeen(seen.opened ? 200 : 0);
+            }
             return reflectApply(eventTargetDispatch, target, [event]);
         }
         facade.dispatch = dispatch;
@@ -5503,6 +5594,7 @@
 
         function close() {
             if (state.closed) return undefined;
+            endSeen(seen && seen.opened ? 200 : null);
             state.closed = true;
             state.readyState = ES_CLOSED;
             for (let i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
@@ -5732,6 +5824,28 @@
         const type = rule.type || 'mock';
         const startedAt = typeof heldSince === 'number' ? heldSince : undefined;
         const outcome = (fields) => objectAssign(objectCreate(null), { note: ES_NOTE, startedAt }, fields || EMPTY_RECORD);
+        if (facade.seen) seenRule(facade.seen, rule, undefined, true);
+
+        // Feature 7: a wait worked with whatever decides.
+        const wait = rule.also && rule.also.wait ? rule.also.wait : null;
+        if (wait && !rule.waited) {
+            facade.later(() => {
+                logInterception(wait, absUrl, 'GET', null, outcome());
+                applyEventSourceRule(facade, objectAssign(objectCreate(null), rule, { waited: true }), absUrl, rawUrl, heldSince);
+            }, wait.delayMs > 0 ? wait.delayMs : 0);
+            return;
+        }
+        const where = rule.also && rule.also.where ? rule.also.where : null;
+        if (rule.real === true) {
+            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. The real one, after its steps` }));
+            facade.connect(absUrl);
+            return;
+        }
+        if (type === 'redirect' && rule.redirect && rule.redirect.via === 'splicetap') {
+            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. A stream cannot go through SpliceTap; it went to the site` }));
+            facade.connect(absUrl);
+            return;
+        }
 
         if (type === 'redirect') {
             const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
@@ -5760,11 +5874,41 @@
         }
 
         // mock
+        const r = rule.response;
+        if (r && r.fault && (r.fault.kind === 'offline' || r.fault.kind === 'never')) {
+            logInterception(rule, absUrl, 'GET', null, outcome({ finalStatus: 'failed' }));
+            if (r.fault.kind === 'offline') facade.later(() => failEventSource(facade), r.delay > 0 ? r.delay : 0);
+            return;
+        }
+        if (r && r.stream) {
+            playEventStream(facade, rule, absUrl, outcome());
+            return;
+        }
+        if (r && r.file) {
+            askLater('body', { __proto__: null, id: r.file.id }).then((got) => {
+                if (facade.state.closed) return;
+                const text = got && got.bytes ? decodeUtf8(got.bytes) : null;
+                if (text === null) {
+                    logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. The file is missing; the real stream was used` }));
+                    facade.connect(absUrl);
+                    return;
+                }
+                serveEventSourceMock(facade, rule, absUrl, r.statusCode || 200, r.raw === true ? text : renderBody(text, { __proto__: null, url: absUrl, method: 'GET' }), r.delay || 0, outcome());
+            });
+            return;
+        }
         const cfg = getResponseConfig(rule);
         if (cfg.mode === 'patch') {
             // Patch mode merges into a JSON body; an event stream has none.
-            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — patch mode does not apply to an event stream` }));
-            facade.connect(absUrl);
+            const slow = r && r.delay > 0 ? r.delay : 0;
+            const why = slow > 0 ? ES_NOTE : `${ES_NOTE} — patch mode does not apply to an event stream`;
+            const go = () => {
+                logInterception(rule, absUrl, 'GET', null, outcome({ note: why }));
+                const to = where ? computeRedirectUrl(absUrl, where, rawUrl) : absUrl;
+                facade.connect(to);
+            };
+            if (slow > 0) facade.later(go, slow);
+            else go();
             return;
         }
         if (cfg.mode === 'code') {
@@ -5786,8 +5930,58 @@
             })();
             return;
         }
-        serveEventSourceMock(facade, rule, absUrl, cfg.statusCode, renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
+        serveEventSourceMock(facade, rule, absUrl, cfg.statusCode,
+            r && r.raw === true ? plainBody(cfg.body) : renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
             cfg.delay, outcome());
+    }
+
+    /** Feature 15: a script of messages, each after its own wait, and how it ends. */
+    function playEventStream(facade, rule, absUrl, outcome) {
+        const r = rule.response;
+        const script = r.stream;
+        const items = script.items || [];
+        const rounds = script.repeat > 0 ? script.repeat : 1;
+        const status = r.statusCode || 200;
+        log(`Intercepted EventSource ${absUrl} (Rule: ${rule.name})`);
+        logInterception(rule, absUrl, 'GET', status, outcome);
+        const say = (event) => {
+            if (event.lastEventId !== null) facade.state.lastEventId = event.lastEventId;
+            facade.dispatch(new NativeMessageEvent(event.type, {
+                __proto__: null, data: event.data, origin: facade.origin, lastEventId: facade.state.lastEventId
+            }));
+        };
+        const fill = (text) => (r.raw === true ? `${text}` : renderBody(text, { __proto__: null, url: absUrl, method: 'GET' }));
+        facade.later(() => {
+            if (status !== 200) {
+                failEventSource(facade);
+                return;
+            }
+            facade.state.readyState = ES_OPEN;
+            facade.dispatch(new NativeEvent('open'));
+            const start = Date.now();
+            let due = 0;
+            let text = ''; // a script of plain pieces is read as the text of a stream
+            const run = (n) => {
+                if (n >= items.length * rounds) {
+                    if (script.kind !== 'sse') {
+                        const events = mockEvents(text);
+                        for (let i = 0; i < events.length && !facade.state.closed; i++) say(events[i]);
+                    }
+                    // A server that closes makes a page connect again; a break does too.
+                    if (script.end === 'break') facade.later(() => failEventSource(facade), 0);
+                    return;
+                }
+                const item = items[n % items.length];
+                due += item.wait > 0 ? item.wait : 0;
+                facade.later(() => {
+                    const data = fill(item.data);
+                    if (script.kind === 'sse') say({ __proto__: null, type: item.event || 'message', data, lastEventId: item.id !== undefined && item.id !== '' ? `${item.id}` : null });
+                    else text += data;
+                    run(n + 1);
+                }, Math.max(0, start + due - Date.now()));
+            };
+            run(0);
+        }, r.delay > 0 ? r.delay : 0);
     }
 
     /** The connection fails: `error`, and CLOSED with no reconnect. */

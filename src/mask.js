@@ -320,7 +320,15 @@
         if (out.real) out.real = maskCall(masker, Object.assign({ url: '' }, out.real));
         if (out.sent) out.sent = Object.assign({}, out.sent, typeof out.sent.body === 'string' ? { body: masker.body(out.sent.body) } : null, out.sent.headers ? { headers: masker.headers(out.sent.headers) } : null);
         if (Array.isArray(out.pieces)) out.pieces = out.pieces.map((p) => Object.assign({}, p, { text: masker.body(p.text) }));
+        if (Array.isArray(out.items)) out.items = out.items.map((i) => maskLine(masker, i));
         if (out.response) out.response = maskResponse(masker, out.response);
+        return out;
+    }
+
+    /** One message of a stream or a live connection. */
+    function maskLine(masker, item) {
+        const out = Object.assign({}, item);
+        for (const field of ['data', 'send', 'when']) if (typeof out[field] === 'string') out[field] = masker.body(out[field]);
         return out;
     }
 
@@ -350,6 +358,7 @@
             if (typeof part === 'string' && part !== '' && masker.text(part) !== part && warnings) warnings.push({ ruleId: rule.id, name: rule.name, value: shorten(part) });
         }
         if (rule.response) out.response = maskResponse(masker, rule.response);
+        if (rule.socket && Array.isArray(rule.socket.items)) out.socket = Object.assign({}, rule.socket, { items: rule.socket.items.map((i) => maskLine(masker, i)) });
         if (rule.requestBody) out.requestBody = Object.assign({}, rule.requestBody, typeof rule.requestBody.bodyText === 'string' ? { bodyText: masker.body(rule.requestBody.bodyText) } : null, rule.requestBody.patch !== undefined ? { patch: masker.value(rule.requestBody.patch) } : null, rule.requestBody.body !== undefined ? { body: typeof rule.requestBody.body === 'string' ? masker.body(rule.requestBody.body) : masker.value(rule.requestBody.body) } : null);
         if (rule.headersMod) {
             const ops = (list) => (Array.isArray(list) ? list.map((op) => (typeof op.value === 'string' ? Object.assign({}, op, { value: masker.headers({ [op.name]: op.value })[op.name] }) : op)) : list);
@@ -364,7 +373,10 @@
         const warnings = [];
         const out = Object.assign({}, world);
         if (world.rules) out.rules = world.rules.map((r) => maskRule(masker, r, warnings));
-        if (world.recordings) out.recordings = world.recordings.map((rec) => Object.assign({}, rec, { calls: rec.calls.map((c) => maskCall(masker, c)) }));
+        if (world.recordings) out.recordings = world.recordings.map((rec) => Object.assign({}, rec, {
+            calls: rec.calls.map((c) => maskCall(masker, c)),
+            sockets: rec.sockets ? rec.sockets.map((s) => Object.assign({}, s, { url: masker.url(s.url), items: s.items.map((i) => maskLine(masker, i)) })) : rec.sockets
+        }));
         return { world: out, found: masker.found(), warnings, masker };
     }
 

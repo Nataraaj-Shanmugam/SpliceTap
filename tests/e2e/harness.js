@@ -323,6 +323,7 @@ async function launch(options = {}) {
         // frame, though a real display does; the overlay-host tests click.
         headless: process.env.SPLICETAP_E2E_HEADFUL !== '1',
         pipe: true,
+        ...(options.userDataDir ? { userDataDir: options.userDataDir } : null), // a profile a test opens twice
         ...loader,
         // options.args: extra flags, e.g. tests/real's proxy settings.
         args: ['--no-first-run', '--no-default-browser-check', ...loader.args, ...(options.args || [])]

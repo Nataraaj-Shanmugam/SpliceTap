@@ -786,6 +786,8 @@ class SpliceTapBackground {
                     this.dnrRejected = new Map();
                     this._logClearedAt = Date.now();
                     this.work.clear();
+                    this._syncSocketScript();
+                    this._drafts = new Map(); // recordings under way
                     this._workRev++;
                     await this.bodies.clear().catch(() => undefined);
                     this._draftsFallback = null; // PER-63: drafts are in session storage, cleared below

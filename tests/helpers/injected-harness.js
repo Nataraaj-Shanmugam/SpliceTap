@@ -134,6 +134,7 @@ function createInterceptor(options = {}) {
         win.SpliceTapPlaceholders = require(path.join(REPO_ROOT, 'src', 'placeholders.js'));
         win.SpliceTapPatch = require(path.join(REPO_ROOT, 'src', 'patch.js'));
         win.SpliceTapPipeline = require(path.join(REPO_ROOT, 'src', 'pipeline.js'));
+        if (options.live) win.SpliceTapLive = options.live; // feature 15: src/live.js over a stand-in WebSocket
     }
 
     const logs = [];

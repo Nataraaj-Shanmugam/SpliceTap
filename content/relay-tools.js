@@ -20,6 +20,8 @@
     const READY_CALLS = 50;
     const READY_BODY = 100 * 1024;
     const READY_BYTES = 10 * 1024 * 1024;
+    const SOCKET_MESSAGES = 2000;
+    const SOCKET_BYTES = 20 * 1024 * 1024;
     const HELD_MAX = 20;
     const HELD_MS = 5 * 60 * 1000;
     const BEAT_MS = 1000;
@@ -53,6 +55,8 @@
 
         const ring = new Map();       // call id -> record
         let ringBytes = 0;
+        let socketMessages = 0;
+        let socketBytes = 0;
         const errors = [];
         const ports = new Set();
         const held = new Map();       // ask id -> { view, at }
@@ -82,7 +86,8 @@
         // --- The ring of calls -----------------------------------------------------
 
         const sizeOf = (r) => (r.body ? r.body.length : 0) + (r.text ? r.text.length : 0) + (r.bytes ? r.bytes.byteLength : 0)
-            + (r.real && r.real.text ? r.real.text.length : 0) + 500;
+            + (r.real && r.real.text ? r.real.text.length : 0) + 500
+            + (r.items ? r.items.reduce((sum, item) => sum + (typeof item.data === 'string' ? item.data.length : 0) + 60, 0) : 0);
 
         function trim() {
             const small = ports.size === 0 && !tab.observe && !tab.record && !tab.check && !(watching && watching.list().length > 0);
@@ -92,6 +97,7 @@
                 if (ring.size <= calls && ringBytes <= bytes) break;
                 ring.delete(id);
                 ringBytes -= record.kept;
+                if (record.items) for (const item of record.items) { socketMessages--; socketBytes -= itemSize(item); }
             }
         }
 
@@ -108,12 +114,13 @@
         /** One call as a list shows it: no bodies. */
         function brief(record) {
             const out = {};
-            for (const key of ['id', 'kind', 'at', 'url', 'method', 'status', 'statusText', 'ms', 'failed', 'rule', 'with', 'note', 'left', 'to', 'held', 'done', 'graphql', 'bodyNote', 'more', 'broke']) {
+            for (const key of ['id', 'kind', 'at', 'url', 'method', 'status', 'statusText', 'ms', 'failed', 'rule', 'with', 'note', 'left', 'to', 'held', 'done', 'graphql', 'bodyNote', 'more', 'broke', 'socket', 'closed', 'dropped']) {
                 if (record[key] !== undefined) out[key] = record[key];
             }
             out.type = record.headers2 ? String(record.headers2['content-type'] || '') : '';
             out.size = record.text !== undefined ? record.text.length : record.bytes ? record.bytes.byteLength : null;
             out.sentSize = record.body ? record.body.length : 0;
+            if (record.items) out.messages = record.items.length + (record.dropped || 0);
             out.changed = !!record.rule || !!record.sent;
             return out;
         }
@@ -127,6 +134,30 @@
             return out;
         }
 
+        // Feature 15: one message of a live connection. The oldest go first.
+        const itemSize = (item) => (typeof item.data === 'string' ? item.data.length : 0) + 60;
+        function socketItem(record, item) {
+            const items = record.items || (record.items = []);
+            items.push(item);
+            record.kept += itemSize(item);
+            ringBytes += itemSize(item);
+            socketMessages++;
+            socketBytes += itemSize(item);
+            for (const other of ring.values()) {
+                while (other.items && other.items.length > 0 && (socketMessages > SOCKET_MESSAGES || socketBytes > SOCKET_BYTES)) {
+                    const gone = other.items.shift();
+                    other.dropped = (other.dropped || 0) + 1;
+                    const size = itemSize(gone);
+                    other.kept -= size;
+                    ringBytes -= size;
+                    socketMessages--;
+                    socketBytes -= size;
+                }
+                if (socketMessages <= SOCKET_MESSAGES && socketBytes <= SOCKET_BYTES) break;
+            }
+            tell({ type: 'item', id: record.id, item, count: items.length });
+        }
+
         function seen(detail) {
             if (!detail || typeof detail !== 'object' || typeof detail.id !== 'number') return;
             const id = frame + '.' + detail.id;
@@ -135,6 +166,10 @@
                 if (typeof detail.url !== 'string') return;
                 record = { id, frame, kept: 0 };
                 ring.set(id, record);
+            }
+            if (detail.item) {
+                socketItem(record, detail.item);
+                return;
             }
             ringBytes -= record.kept;
             if (detail.done === true) {
@@ -269,6 +304,11 @@
                         // One frame sends it: the one that made the call.
                         if (message.frame === frame) deps.command({ do: 'again', id: message.ask, request: message.request });
                         break;
+                    case 'socket': { // send one by hand, or close with a code
+                        const record = id !== null && ring.get(message.id);
+                        if (record && record.socket) deps.command({ do: 'socket', message: { id: record.socket, to: message.to, data: message.data, close: message.close, reason: message.reason } });
+                        break;
+                    }
                     case 'watches':
                         setWatches(message.watches);
                         break;
@@ -281,6 +321,8 @@
                     case 'clear':
                         ring.clear();
                         ringBytes = 0;
+                        socketMessages = 0;
+                        socketBytes = 0;
                         errors.length = 0;
                         break;
                     default:
@@ -305,14 +347,20 @@
 
         function ship(record) {
             const out = full(record);
-            const message = {
+            return deps.send({
                 type: 'recordCall', id: tab.record.id,
                 call: {
-                    at: out.at, ms: out.ms, method: out.method, url: out.url, requestBody: out.body, status: out.status, statusText: out.statusText,
-                    headers: out.headers2, text: out.text, bytes: out.bytes, failed: out.failed, more: out.more, broke: out.broke, pieces: out.pieces, kind: out.kind
+                    key: record.id, at: out.at, ms: out.ms, method: out.method, url: out.url, requestBody: out.body, status: out.status, statusText: out.statusText,
+                    headers: out.headers2, text: out.text, bytes: out.bytes, failed: out.failed, more: out.more, broke: out.broke, pieces: out.pieces, items: out.items, kind: out.kind
                 }
-            };
-            deps.send(message).catch(() => undefined);
+            }).catch(() => undefined);
+        }
+
+        /** Streams and sockets still open belong to the recording too, with what they have so far. */
+        function shipOpen() {
+            if (!tab.record) return Promise.resolve();
+            const open = Array.from(ring.values()).filter((r) => !r.done && r.at >= (tab.record.since || 0) && (r.items || r.pieces));
+            return Promise.all(open.map((r) => ship(r.pieces && r.status === undefined ? Object.assign({}, r, { status: 200, headers2: { 'content-type': 'text/event-stream' } }) : r)));
         }
 
         // --- Asked by the page's script ------------------------------------------------------
@@ -429,6 +477,7 @@
                 trim();
                 drawTag();
             },
+            recordRest: shipOpen,
             changedCall() {
                 changedHere++;
                 drawTag();

@@ -57,6 +57,12 @@
             return out;
         }
 
+        /** A body with its placeholders filled; a recorded answer is served exactly as it was. */
+        const filled = (r, body, fill) => {
+            if (r.raw !== true) return h.renderBody(body, fill);
+            return h.plainBody(body);
+        };
+
         const noteText = (notes) => {
             let out = '';
             for (let i = 0; i < notes.length; i++) out += (i > 0 ? '. ' : '') + notes[i];
@@ -222,7 +228,7 @@
                 const item = items[at % items.length];
                 at++;
                 later(() => {
-                    const data = h.renderBody(item.data, fill);
+                    const data = filled(rule.response || script, item.data, fill);
                     try { controller.enqueue(h.utf8Bytes(script.kind === 'sse' ? eventText(item, data) : data)); } catch (e) { /* closed by the page */ }
                     resolve();
                 }, item.wait > 0 ? item.wait : 0);
@@ -279,7 +285,7 @@
                     const text = h.decodeUtf8(got.bytes);
                     out.headers = h.withDefaultContentType(r.headers);
                     try {
-                        out.body = h.renderBody(text === null ? '' : text, details(call, rule, notes));
+                        out.body = filled(r, text === null ? '' : text, details(call, rule, notes));
                     } catch (error) {
                         notes[notes.length] = `${error.message}; the call went to the server`;
                         return null;
@@ -308,7 +314,7 @@
                 return out;
             }
             try {
-                out.body = h.renderBody(h.preferBodyText(r), details(call, rule, notes));
+                out.body = filled(r, h.preferBodyText(r), details(call, rule, notes));
             } catch (error) {
                 notes[notes.length] = `${error.message}; the call went to the server`;
                 return null;
@@ -792,7 +798,7 @@
             const fill = details(call, rule, []);
             let text;
             try {
-                text = r.graphql ? h.renderBody(graphqlText(r.graphql), objectAssign(fill, { json: true })) : h.renderBody(h.preferBodyText(r), fill);
+                text = r.graphql ? h.renderBody(graphqlText(r.graphql), objectAssign(fill, { json: true })) : filled(r, h.preferBodyText(r), fill);
             } catch (e) {
                 return null;
             }

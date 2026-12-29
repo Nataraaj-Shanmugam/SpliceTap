@@ -2642,6 +2642,15 @@
             actsAlone,
             /** Earlier uses of a rule in this page: what {{counter}} counts from. */
             count: (id) => Math.max(0, (uses.get(id) || 0) - 1),
+            /** Feature 15: the recorded script of a live connection, when a recording plays. */
+            socketScript(url) {
+                const list = (tab.check ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
+                if (!tab.check && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
+                const plain = (u) => String(u).split('?')[0];
+                const found = list.find((s) => s.url === url) || list.find((s) => plain(s.url) === plain(url));
+                if (tab.check && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
+                return found ? pseudo('recording', 'Recording', { type: 'socket', played: 0, socket: { do: 'script', items: found.items, raw: true } }) : null;
+            },
             hold(phase, request) {
                 const holds = tab.holds || [];
                 for (let i = 0; i < holds.length; i++) {
@@ -2850,6 +2859,7 @@
             ? planApi.createTabPlan({ matcher, faults: global.SpliceTapFaults, on: options && options.on, now: options && options.now })
             : null;
         let rules = [];
+        let sockets = [];
         let key = '[]';
         // PER-66: how many matching calls each call-filtered rule has seen in
         // this frame, keyed by rule id. Reset when the rule set changes.
@@ -2880,8 +2890,20 @@
             }
             rules = next;
             key = nextKey;
+            sockets = Array.isArray(list) ? list.filter((r) => r && r.type === 'socket' && r.enabled && r.socket) : [];
             if (plan) plan.setRules(rules);
             return summary();
+        }
+
+        /** Feature 15: every live connection rule for one address, in order. */
+        function socketRules(query) {
+            const request = Object.assign(record(query, false), { resourceType: undefined });
+            return sockets.filter((r) => {
+                const match = Object.assign({}, r.match, { method: '*' });
+                delete match.resourceTypes;
+                return matcher.findMatchingRule([Object.assign({}, r, { type: 'mock', match })], request) !== null;
+            }).map((r) => ({ id: r.id, name: r.name, type: 'socket', socket: r.socket, now: r.now }))
+                .concat(plan ? plan.socketScript(String(query.url)) || [] : []);
         }
 
         /** The tab's part of the state (see src/setup.js tabState). Returns the summary. */
@@ -3008,6 +3030,7 @@
          */
         function answer(query) {
             if (!query || typeof query !== 'object') return null;
+            if (query.kind === 'sockets') return socketRules(query);
             if (query.kind === 'ahead') return conditionalAhead(query);
             if (query.kind === 'needsBody') return bodyNeeded(query);
             if (query.kind === 'hold') return plan ? plan.hold(query.phase, record(query, false)) : null;
@@ -3254,6 +3277,8 @@
     const READY_CALLS = 50;
     const READY_BODY = 100 * 1024;
     const READY_BYTES = 10 * 1024 * 1024;
+    const SOCKET_MESSAGES = 2000;
+    const SOCKET_BYTES = 20 * 1024 * 1024;
     const HELD_MAX = 20;
     const HELD_MS = 5 * 60 * 1000;
     const BEAT_MS = 1000;
@@ -3287,6 +3312,8 @@
 
         const ring = new Map();       // call id -> record
         let ringBytes = 0;
+        let socketMessages = 0;
+        let socketBytes = 0;
         const errors = [];
         const ports = new Set();
         const held = new Map();       // ask id -> { view, at }
@@ -3316,7 +3343,8 @@
         // --- The ring of calls -----------------------------------------------------
 
         const sizeOf = (r) => (r.body ? r.body.length : 0) + (r.text ? r.text.length : 0) + (r.bytes ? r.bytes.byteLength : 0)
-            + (r.real && r.real.text ? r.real.text.length : 0) + 500;
+            + (r.real && r.real.text ? r.real.text.length : 0) + 500
+            + (r.items ? r.items.reduce((sum, item) => sum + (typeof item.data === 'string' ? item.data.length : 0) + 60, 0) : 0);
 
         function trim() {
             const small = ports.size === 0 && !tab.observe && !tab.record && !tab.check && !(watching && watching.list().length > 0);
@@ -3326,6 +3354,7 @@
                 if (ring.size <= calls && ringBytes <= bytes) break;
                 ring.delete(id);
                 ringBytes -= record.kept;
+                if (record.items) for (const item of record.items) { socketMessages--; socketBytes -= itemSize(item); }
             }
         }
 
@@ -3342,12 +3371,13 @@
         /** One call as a list shows it: no bodies. */
         function brief(record) {
             const out = {};
-            for (const key of ['id', 'kind', 'at', 'url', 'method', 'status', 'statusText', 'ms', 'failed', 'rule', 'with', 'note', 'left', 'to', 'held', 'done', 'graphql', 'bodyNote', 'more', 'broke']) {
+            for (const key of ['id', 'kind', 'at', 'url', 'method', 'status', 'statusText', 'ms', 'failed', 'rule', 'with', 'note', 'left', 'to', 'held', 'done', 'graphql', 'bodyNote', 'more', 'broke', 'socket', 'closed', 'dropped']) {
                 if (record[key] !== undefined) out[key] = record[key];
             }
             out.type = record.headers2 ? String(record.headers2['content-type'] || '') : '';
             out.size = record.text !== undefined ? record.text.length : record.bytes ? record.bytes.byteLength : null;
             out.sentSize = record.body ? record.body.length : 0;
+            if (record.items) out.messages = record.items.length + (record.dropped || 0);
             out.changed = !!record.rule || !!record.sent;
             return out;
         }
@@ -3361,6 +3391,30 @@
             return out;
         }
 
+        // Feature 15: one message of a live connection. The oldest go first.
+        const itemSize = (item) => (typeof item.data === 'string' ? item.data.length : 0) + 60;
+        function socketItem(record, item) {
+            const items = record.items || (record.items = []);
+            items.push(item);
+            record.kept += itemSize(item);
+            ringBytes += itemSize(item);
+            socketMessages++;
+            socketBytes += itemSize(item);
+            for (const other of ring.values()) {
+                while (other.items && other.items.length > 0 && (socketMessages > SOCKET_MESSAGES || socketBytes > SOCKET_BYTES)) {
+                    const gone = other.items.shift();
+                    other.dropped = (other.dropped || 0) + 1;
+                    const size = itemSize(gone);
+                    other.kept -= size;
+                    ringBytes -= size;
+                    socketMessages--;
+                    socketBytes -= size;
+                }
+                if (socketMessages <= SOCKET_MESSAGES && socketBytes <= SOCKET_BYTES) break;
+            }
+            tell({ type: 'item', id: record.id, item, count: items.length });
+        }
+
         function seen(detail) {
             if (!detail || typeof detail !== 'object' || typeof detail.id !== 'number') return;
             const id = frame + '.' + detail.id;
@@ -3369,6 +3423,10 @@
                 if (typeof detail.url !== 'string') return;
                 record = { id, frame, kept: 0 };
                 ring.set(id, record);
+            }
+            if (detail.item) {
+                socketItem(record, detail.item);
+                return;
             }
             ringBytes -= record.kept;
             if (detail.done === true) {
@@ -3503,6 +3561,11 @@
                         // One frame sends it: the one that made the call.
                         if (message.frame === frame) deps.command({ do: 'again', id: message.ask, request: message.request });
                         break;
+                    case 'socket': { // send one by hand, or close with a code
+                        const record = id !== null && ring.get(message.id);
+                        if (record && record.socket) deps.command({ do: 'socket', message: { id: record.socket, to: message.to, data: message.data, close: message.close, reason: message.reason } });
+                        break;
+                    }
                     case 'watches':
                         setWatches(message.watches);
                         break;
@@ -3515,6 +3578,8 @@
                     case 'clear':
                         ring.clear();
                         ringBytes = 0;
+                        socketMessages = 0;
+                        socketBytes = 0;
                         errors.length = 0;
                         break;
                     default:
@@ -3539,14 +3604,20 @@
 
         function ship(record) {
             const out = full(record);
-            const message = {
+            return deps.send({
                 type: 'recordCall', id: tab.record.id,
                 call: {
-                    at: out.at, ms: out.ms, method: out.method, url: out.url, requestBody: out.body, status: out.status, statusText: out.statusText,
-                    headers: out.headers2, text: out.text, bytes: out.bytes, failed: out.failed, more: out.more, broke: out.broke, pieces: out.pieces, kind: out.kind
+                    key: record.id, at: out.at, ms: out.ms, method: out.method, url: out.url, requestBody: out.body, status: out.status, statusText: out.statusText,
+                    headers: out.headers2, text: out.text, bytes: out.bytes, failed: out.failed, more: out.more, broke: out.broke, pieces: out.pieces, items: out.items, kind: out.kind
                 }
-            };
-            deps.send(message).catch(() => undefined);
+            }).catch(() => undefined);
+        }
+
+        /** Streams and sockets still open belong to the recording too, with what they have so far. */
+        function shipOpen() {
+            if (!tab.record) return Promise.resolve();
+            const open = Array.from(ring.values()).filter((r) => !r.done && r.at >= (tab.record.since || 0) && (r.items || r.pieces));
+            return Promise.all(open.map((r) => ship(r.pieces && r.status === undefined ? Object.assign({}, r, { status: 200, headers2: { 'content-type': 'text/event-stream' } }) : r)));
         }
 
         // --- Asked by the page's script ------------------------------------------------------
@@ -3663,6 +3734,7 @@
                 trim();
                 drawTag();
             },
+            recordRest: shipOpen,
             changedCall() {
                 changedHere++;
                 drawTag();
@@ -3837,6 +3909,12 @@
         document.addEventListener('__splicetap_ready__', onInjectedReady, true);
     }
 
+    // Feature 15: content/live-on.js, registered only for sites where Live
+    // connections is on, runs in this same isolated world, before or after us.
+    const startLive = () => say(DO_EVENT, { do: 'live' });
+    if (window.__spliceTapLive === true) startLive();
+    else window.__spliceTapStartLive = startLive;
+
     // State
     let stateRequestTimeout = null;
     let stateRequestAttempts = 0;
@@ -3959,7 +4037,7 @@
         // SWS-1: only interceptor rules (P-8) are kept, and only here; the
         // interceptor gets the summary.
         const isInterceptorRule = oracleApi ? oracleApi.isInterceptorRule : () => false;
-        const rules = state.rules.filter(isInterceptorRule);
+        const rules = state.rules.filter((rule) => isInterceptorRule(rule) || (rule && rule.type === 'socket'));
         // RA-7: the background's ReDoS verdicts, so this frame's matcher does
         // not time every regex pattern again at its first request.
         const regexVerdicts = state.regexVerdicts && typeof state.regexVerdicts === 'object' ? state.regexVerdicts : null;
@@ -4118,6 +4196,11 @@
                 sendResponse({ success: true });
                 return false;
             }
+            if (request && request.type === 'recordRest') { // feature 4
+                if (!tools) return false;
+                tools.recordRest().then(() => sendResponse({ success: true }));
+                return true;
+            }
             if (request && request.type === 'collect') { // feature 27
                 if (!tools || window !== window.top) return false;
                 sendResponse({ success: true, page: tools.collect() });
@@ -4257,7 +4340,10 @@
     // A navigation or tab close would otherwise discard whatever is still
     // queued. 'pagehide' fires for both, including bfcache eviction, where
     // 'unload' is unreliable.
-    window.addEventListener('pagehide', flushLogQueue);
+    window.addEventListener('pagehide', () => {
+        if (tools) tools.recordRest();
+        flushLogQueue();
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') flushLogQueue();
     });

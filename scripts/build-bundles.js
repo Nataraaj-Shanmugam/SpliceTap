@@ -29,7 +29,7 @@ const BUNDLES = [
     {
         out: 'content/main-world.bundle.js',
         world: 'MAIN',
-        sources: ['src/placeholders.js', 'src/patch.js', 'src/pipeline.js', 'content/injected.js']
+        sources: ['src/placeholders.js', 'src/patch.js', 'src/pipeline.js', 'src/live.js', 'content/injected.js']
     },
     {
         out: 'content/relay.bundle.js',

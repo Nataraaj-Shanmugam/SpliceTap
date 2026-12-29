@@ -161,6 +161,7 @@
             ? planApi.createTabPlan({ matcher, faults: global.SpliceTapFaults, on: options && options.on, now: options && options.now })
             : null;
         let rules = [];
+        let sockets = [];
         let key = '[]';
         // PER-66: how many matching calls each call-filtered rule has seen in
         // this frame, keyed by rule id. Reset when the rule set changes.
@@ -191,8 +192,20 @@
             }
             rules = next;
             key = nextKey;
+            sockets = Array.isArray(list) ? list.filter((r) => r && r.type === 'socket' && r.enabled && r.socket) : [];
             if (plan) plan.setRules(rules);
             return summary();
+        }
+
+        /** Feature 15: every live connection rule for one address, in order. */
+        function socketRules(query) {
+            const request = Object.assign(record(query, false), { resourceType: undefined });
+            return sockets.filter((r) => {
+                const match = Object.assign({}, r.match, { method: '*' });
+                delete match.resourceTypes;
+                return matcher.findMatchingRule([Object.assign({}, r, { type: 'mock', match })], request) !== null;
+            }).map((r) => ({ id: r.id, name: r.name, type: 'socket', socket: r.socket, now: r.now }))
+                .concat(plan ? plan.socketScript(String(query.url)) || [] : []);
         }
 
         /** The tab's part of the state (see src/setup.js tabState). Returns the summary. */
@@ -319,6 +332,7 @@
          */
         function answer(query) {
             if (!query || typeof query !== 'object') return null;
+            if (query.kind === 'sockets') return socketRules(query);
             if (query.kind === 'ahead') return conditionalAhead(query);
             if (query.kind === 'needsBody') return bodyNeeded(query);
             if (query.kind === 'hold') return plan ? plan.hold(query.phase, record(query, false)) : null;

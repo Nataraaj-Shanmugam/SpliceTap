@@ -386,6 +386,15 @@
             actsAlone,
             /** Earlier uses of a rule in this page: what {{counter}} counts from. */
             count: (id) => Math.max(0, (uses.get(id) || 0) - 1),
+            /** Feature 15: the recorded script of a live connection, when a recording plays. */
+            socketScript(url) {
+                const list = (tab.check ? tab.check.recording && tab.check.recording.sockets : tab.playback && tab.playback.sockets) || [];
+                if (!tab.check && tab.playback && (tab.playback.live || []).some((pattern) => matcher.matchUrl(url, pattern))) return null;
+                const plain = (u) => String(u).split('?')[0];
+                const found = list.find((s) => s.url === url) || list.find((s) => plain(s.url) === plain(url));
+                if (tab.check && !found) return pseudo('check-refused', 'Not in the recording', { type: 'socket', refused: true, socket: { do: 'refuse' } });
+                return found ? pseudo('recording', 'Recording', { type: 'socket', played: 0, socket: { do: 'script', items: found.items, raw: true } }) : null;
+            },
             hold(phase, request) {
                 const holds = tab.holds || [];
                 for (let i = 0; i < holds.length; i++) {

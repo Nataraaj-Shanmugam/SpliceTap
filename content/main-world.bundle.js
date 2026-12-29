@@ -4,6 +4,7 @@
  *   src/placeholders.js
  *   src/patch.js
  *   src/pipeline.js
+ *   src/live.js
  *   content/injected.js
  */
 
@@ -1340,6 +1341,12 @@
             return out;
         }
 
+        /** A body with its placeholders filled; a recorded answer is served exactly as it was. */
+        const filled = (r, body, fill) => {
+            if (r.raw !== true) return h.renderBody(body, fill);
+            return h.plainBody(body);
+        };
+
         const noteText = (notes) => {
             let out = '';
             for (let i = 0; i < notes.length; i++) out += (i > 0 ? '. ' : '') + notes[i];
@@ -1505,7 +1512,7 @@
                 const item = items[at % items.length];
                 at++;
                 later(() => {
-                    const data = h.renderBody(item.data, fill);
+                    const data = filled(rule.response || script, item.data, fill);
                     try { controller.enqueue(h.utf8Bytes(script.kind === 'sse' ? eventText(item, data) : data)); } catch (e) { /* closed by the page */ }
                     resolve();
                 }, item.wait > 0 ? item.wait : 0);
@@ -1562,7 +1569,7 @@
                     const text = h.decodeUtf8(got.bytes);
                     out.headers = h.withDefaultContentType(r.headers);
                     try {
-                        out.body = h.renderBody(text === null ? '' : text, details(call, rule, notes));
+                        out.body = filled(r, text === null ? '' : text, details(call, rule, notes));
                     } catch (error) {
                         notes[notes.length] = `${error.message}; the call went to the server`;
                         return null;
@@ -1591,7 +1598,7 @@
                 return out;
             }
             try {
-                out.body = h.renderBody(h.preferBodyText(r), details(call, rule, notes));
+                out.body = filled(r, h.preferBodyText(r), details(call, rule, notes));
             } catch (error) {
                 notes[notes.length] = `${error.message}; the call went to the server`;
                 return null;
@@ -2075,7 +2082,7 @@
             const fill = details(call, rule, []);
             let text;
             try {
-                text = r.graphql ? h.renderBody(graphqlText(r.graphql), objectAssign(fill, { json: true })) : h.renderBody(h.preferBodyText(r), fill);
+                text = r.graphql ? h.renderBody(graphqlText(r.graphql), objectAssign(fill, { json: true })) : filled(r, h.preferBodyText(r), fill);
             } catch (e) {
                 return null;
             }
@@ -2088,6 +2095,448 @@
     const api = { createPipeline };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapPipeline = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+;
+
+// ---- src/live.js ----
+/* global WebSocket, CloseEvent, MessageEvent */
+/**
+ * SpliceTap: live connections (feature 15, part 2). UMD.
+ *
+ * A WebSocket the page opens, on a site where "Live connections" is on:
+ * messages can be seen, dropped, changed or delayed, one sent by hand, the
+ * connection refused or closed with a code, or a script played instead of a
+ * server.
+ *
+ * On every other site `WebSocket` is Chrome's own: nothing here runs until
+ * content/live-on.js, registered for the chosen sites only, says so. A socket
+ * no rule can touch, once the rules are known, is Chrome's own object too.
+ * Any other is a stand-in: a real EventTarget with WebSocket.prototype, whose
+ * members answer for it, so instanceof, subclasses, constants, subprotocol
+ * and binaryType hold. Its events are made by us: isTrusted is false.
+ *
+ * Runs in the page's world with injected.js's captured built-ins.
+ */
+(function (global) {
+    'use strict';
+
+    const NativeWebSocket = typeof WebSocket === 'function' ? WebSocket : null;
+    const NativeCloseEvent = typeof CloseEvent === 'function' ? CloseEvent : null;
+    const NativeMessageEvent = typeof MessageEvent === 'function' ? MessageEvent : null;
+    const NativeEvent = typeof Event === 'function' ? Event : null;
+    const NativeEventTarget = typeof global.EventTarget === 'function' ? global.EventTarget : null;
+    const CONNECTING = 0;
+    const OPEN = 1;
+    const CLOSING = 2;
+    const CLOSED = 3;
+    const HANDLERS = ['open', 'message', 'error', 'close'];
+    const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+    /**
+     * @param {object} h injected.js's helpers:
+     *   window, WeakMap ops (weakMap), construct, apply, define, later, URL, baseUrl(),
+     *   ready(): Promise that resolves when rules are known (or the wait is over), late(): it was over first,
+     *   known(): are they known now, active(): is anything on, rules(url): socket rules
+     *   for it, log(rule, url, note), seen: { begin(url, protocols), item(record, item), end(record, fields) } or null,
+     *   render(text, message), maskNative(fn, name), utf8Length(text)
+     */
+    function createSockets(h) {
+        const apply = h.apply;
+        const define = Object.defineProperty;
+        const describe = Object.getOwnPropertyDescriptor;
+        const stands = new WeakMap();
+        const weakGet = WeakMap.prototype.get;
+        const weakSet = WeakMap.prototype.set;
+        const standOf = (target) => (target !== null && typeof target === 'object' ? apply(weakGet, stands, [target]) : undefined);
+        const nativeProto = NativeWebSocket.prototype;
+        const add = NativeEventTarget.prototype.addEventListener;
+        const dispatchEvent = NativeEventTarget.prototype.dispatchEvent;
+        const nativeSend = nativeProto.send;
+        const nativeClose = nativeProto.close;
+        const nativeGet = {};
+        for (const name of ['readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) nativeGet[name] = (describe(nativeProto, name) || {}).get;
+        const nativeBinarySet = (describe(nativeProto, 'binaryType') || {}).set;
+        const stopTimer = typeof clearTimeout === 'function' ? clearTimeout.bind(global) : () => {};
+        const byHand = new Map(); // id -> stand-in, for a panel
+        let nextId = 0;
+
+        function stand(url, protocols, newTarget) {
+            const target = h.construct(NativeEventTarget, [], newTarget);
+            const s = {
+                target, url, protocols, id: ++nextId, state: CONNECTING, protocol: '', extensions: '', binaryType: 'blob',
+                native: null, handlers: {}, timers: [], changes: [], script: null, seen: null, in: [], out: []
+            };
+            apply(weakSet, stands, [target, s]);
+            byHand.set(s.id, s);
+            return s;
+        }
+
+        const fire = (s, event) => apply(dispatchEvent, s.target, [event]);
+        const clock = (s, fn, ms) => {
+            const timer = h.later(() => { if (s.state !== CLOSED) fn(); }, ms);
+            s.timers.push(timer);
+        };
+        const sizeOf = (data) => (typeof data === 'string' ? data.length : data && (data.byteLength || data.size) || 0);
+
+        function told(s, dir, data, note) {
+            if (!s.seen) return;
+            const item = { dir, at: Date.now() };
+            if (typeof data === 'string') item.data = data;
+            else item.binary = sizeOf(data);
+            if (note) item.note = note;
+            h.seen.item(s.seen, item);
+        }
+
+        function opened(s, protocol, extensions) {
+            if (s.state !== CONNECTING) return;
+            s.state = OPEN;
+            s.protocol = protocol;
+            s.extensions = extensions;
+            if (s.seen) h.seen.item(s.seen, { open: true, at: Date.now() });
+            fire(s, new NativeEvent('open'));
+        }
+
+        function ended(s, code, reason, wasClean, withError) {
+            if (s.state === CLOSED) return;
+            s.state = CLOSED;
+            byHand.delete(s.id);
+            for (const timer of s.timers) stopTimer(timer);
+            s.timers = [];
+            if (s.seen) h.seen.end(s.seen, { code, reason });
+            if (withError) fire(s, new NativeEvent('error'));
+            fire(s, new NativeCloseEvent('close', { code, reason, wasClean }));
+        }
+
+        function deliver(s, data, origin) {
+            if (s.state !== OPEN) return;
+            told(s, 'in', data);
+            fire(s, new NativeMessageEvent('message', { data, origin }));
+        }
+
+        /** A message through the change rules of one direction: { data, wait } or null when dropped. */
+        function changed(s, from, data) {
+            let wait = 0;
+            let out = data;
+            for (const rule of s.changes) {
+                const c = rule.socket;
+                if (c.from !== from) continue;
+                const text = typeof out === 'string';
+                if (typeof c.drop === 'string') {
+                    if (text && (c.drop === '' || out.includes(c.drop))) {
+                        h.log(rule, s.url, `Message ${from === 'page' ? 'to' : 'from'} the server dropped`);
+                        told(s, from === 'page' ? 'out' : 'in', out, 'Dropped');
+                        return null;
+                    }
+                }
+                if (text && typeof c.find === 'string' && c.find !== '' && out.includes(c.find)) {
+                    out = out.split(c.find).join(c.with === undefined ? '' : c.with);
+                    h.log(rule, s.url, `Message ${from === 'page' ? 'to' : 'from'} the server changed`);
+                }
+                if (c.delay > 0) wait += c.delay;
+            }
+            return { data: out, wait };
+        }
+
+        // Delays keep the order messages came in: one line per direction, each
+        // waiting for the one before it.
+        function inOrder(s, key, wait, run) {
+            const line = s[key];
+            const last = line.length > 0 ? line[line.length - 1].at : 0;
+            const now = Date.now();
+            if (line.length === 0 && wait <= 0) {
+                run();
+                return;
+            }
+            line.push({ at: Math.max(now + wait, last), run });
+            if (line.length === 1) clock(s, () => drain(s, key), line[0].at - now);
+        }
+        function drain(s, key) {
+            const line = s[key];
+            while (line.length > 0 && line[0].at <= Date.now()) {
+                const next = line[0].run;
+                line.shift();
+                next();
+                if (s.state === CLOSED) return;
+            }
+            if (line.length > 0) clock(s, () => drain(s, key), Math.max(1, line[0].at - Date.now()));
+        }
+
+        function connect(s) {
+            if (s.state === CLOSED) return;
+            const native = s.protocols === undefined ? new NativeWebSocket(s.url) : new NativeWebSocket(s.url, s.protocols);
+            s.native = native;
+            apply(nativeBinarySet, native, [s.binaryType]);
+            const on = (type, fn) => apply(add, native, [type, fn]);
+            on('open', () => opened(s, apply(nativeGet.protocol, native, []), apply(nativeGet.extensions, native, [])));
+            on('message', (event) => {
+                const through = changed(s, 'server', event.data);
+                if (through) inOrder(s, 'in', through.wait, () => deliver(s, through.data, event.origin));
+            });
+            on('error', () => { s.failed = true; });
+            on('close', (event) => {
+                inOrder(s, 'in', 0, () => ended(s, event.code, event.reason, event.wasClean, s.failed === true));
+            });
+        }
+
+        const originOf = (url) => { try { return new h.URL(url).origin; } catch (e) { return ''; } };
+
+        function play(s, rule) {
+            const script = rule.socket;
+            const items = script.items || [];
+            const timed = items.filter((i) => i.when === undefined);
+            const origin = originOf(s.url);
+            const wanted = s.protocols === undefined ? '' : (typeof s.protocols === 'string' ? s.protocols : s.protocols[0] || '');
+            const say = (item, message) => {
+                if (item.close !== undefined) {
+                    if (item.close === 1006) ended(s, 1006, '', false, true);
+                    else ended(s, item.close, item.reason || '', true, false);
+                } else deliver(s, script.raw === true ? item.send : h.render(item.send, message), origin);
+            };
+            h.log(rule, s.url, 'A script plays instead of the server');
+            clock(s, () => {
+                opened(s, wanted, '');
+                // Each line at its own time from the start, so 50 of them do
+                // not drift by the cost of each timer.
+                let at = 0;
+                const start = Date.now();
+                const run = (i, round) => {
+                    if (timed.length === 0 || round >= (script.repeat || 1)) return;
+                    at += timed[i].wait || 0;
+                    clock(s, () => {
+                        if (s.state !== OPEN) return;
+                        say(timed[i], undefined);
+                        run((i + 1) % timed.length, i + 1 === timed.length ? round + 1 : round);
+                    }, Math.max(0, start + at - Date.now()));
+                };
+                run(0, 0);
+            }, 0);
+            s.answer = (data) => {
+                // The first line whose words are in the message, and every
+                // line with the same words: one message can get several answers.
+                const first = typeof data === 'string' ? items.find((i) => i.when !== undefined && data.includes(i.when)) : undefined;
+                if (!first) return;
+                let at = 0;
+                for (const item of items) {
+                    if (item.when !== first.when) continue;
+                    at += item.wait || 0;
+                    clock(s, () => { if (s.state === OPEN) say(item, data); }, at);
+                }
+            };
+        }
+
+        /** Rules are known: what this socket is. */
+        function decide(s, rules) {
+            if (s.state === CLOSED || s.state === CLOSING) return;
+            const refuse = rules.find((r) => r.socket && r.socket.do === 'refuse');
+            const script = rules.find((r) => r.socket && r.socket.do === 'script');
+            const first = rules.find((r) => r === refuse || r === script);
+            s.changes = rules.filter((r) => r.socket && r.socket.do === 'change');
+            if (s.seen && h.seen.rule) for (const rule of first ? [first] : s.changes) h.seen.rule(s.seen, rule);
+            if (first && first === refuse) {
+                h.log(first, s.url, 'Connection refused');
+                clock(s, () => ended(s, 1006, '', false, true), 0);
+            } else if (first) {
+                s.script = first;
+                play(s, first);
+            } else connect(s);
+        }
+
+        // --- The page's side ----------------------------------------------------------
+
+        const members = {
+            url: (s) => s.url,
+            readyState: (s) => (s.state === OPEN && s.native && apply(nativeGet.readyState, s.native, []) === CLOSING ? CLOSING : s.state),
+            bufferedAmount: (s) => (s.native ? apply(nativeGet.bufferedAmount, s.native, []) : 0),
+            extensions: (s) => s.extensions,
+            protocol: (s) => s.protocol,
+            binaryType: (s) => s.binaryType
+        };
+
+        function send(s, data) {
+            if (s.state === CONNECTING) {
+                throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
+            }
+            if (s.state !== OPEN) return;
+            const kind = typeof data === 'object' && data !== null && (data instanceof ArrayBuffer || ArrayBuffer.isView(data) || (typeof Blob === 'function' && data instanceof Blob));
+            const value = kind ? data : `${data}`;
+            const through = changed(s, 'page', value);
+            if (!through) return;
+            told(s, 'out', through.data);
+            if (s.script) {
+                s.answer(through.data);
+                return;
+            }
+            inOrder(s, 'out', through.wait, () => apply(nativeSend, s.native, [through.data]));
+        }
+
+        function close(s, args) {
+            const code = args[0];
+            const reason = args[1];
+            if (code !== undefined) {
+                const n = Math.trunc(Number(code)) || 0;
+                if (n !== 1000 && (n < 3000 || n > 4999)) {
+                    throw new DOMException(`Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${n} is neither.`, 'InvalidAccessError');
+                }
+            }
+            if (reason !== undefined && h.utf8Length(`${reason}`) > 123) {
+                throw new DOMException("Failed to execute 'close' on 'WebSocket': The message must not be greater than 123 bytes.", 'SyntaxError');
+            }
+            if (s.state === CLOSING || s.state === CLOSED) return;
+            const before = s.state;
+            s.state = CLOSING;
+            if (s.native) {
+                apply(nativeClose, s.native, args);
+                return;
+            }
+            // Never connected, or a script: nobody else will say it closed.
+            const failed = before === CONNECTING;
+            const timer = h.later(() => ended(s, failed ? 1006 : (code === undefined ? 1005 : Number(code)), failed ? '' : (reason === undefined ? '' : `${reason}`), !failed, failed), 0);
+            s.timers.push(timer);
+        }
+
+        // WebSocket.prototype's own members, answering for a stand-in too.
+        let hooked = false;
+        function hook() {
+            if (hooked) return;
+            hooked = true;
+            for (const name of Object.keys(members)) {
+                const original = describe(nativeProto, name);
+                if (!original || !original.get) continue;
+                const accessor = {
+                    get() {
+                        const s = standOf(this);
+                        return s ? members[name](s) : apply(original.get, this, []);
+                    },
+                    set(value) {
+                        const s = standOf(this);
+                        if (!s) apply(original.set, this, [value]);
+                        else if (value === 'blob' || value === 'arraybuffer') {
+                            s.binaryType = value;
+                            if (s.native) apply(nativeBinarySet, s.native, [value]);
+                        }
+                    }
+                };
+                h.maskNative(accessor.get, 'get ' + name);
+                if (original.set) h.maskNative(accessor.set, 'set ' + name);
+                define(nativeProto, name, { get: accessor.get, set: original.set ? accessor.set : undefined, enumerable: original.enumerable, configurable: true });
+            }
+            for (const type of HANDLERS) {
+                const original = describe(nativeProto, 'on' + type);
+                if (!original || !original.get) continue;
+                const accessor = {
+                    get() {
+                        const s = standOf(this);
+                        return s ? s.handlers[type] || null : apply(original.get, this, []);
+                    },
+                    set(value) {
+                        const s = standOf(this);
+                        if (!s) {
+                            apply(original.set, this, [value]);
+                            return;
+                        }
+                        const had = Object.prototype.hasOwnProperty.call(s.handlers, type);
+                        s.handlers[type] = typeof value === 'function' ? value : null;
+                        if (!had) apply(add, s.target, [type, (event) => { if (s.handlers[type]) apply(s.handlers[type], s.target, [event]); }]);
+                    }
+                };
+                h.maskNative(accessor.get, 'get on' + type);
+                h.maskNative(accessor.set, 'set on' + type);
+                define(nativeProto, 'on' + type, { get: accessor.get, set: accessor.set, enumerable: original.enumerable, configurable: true });
+            }
+            const methods = ({
+                send(data) {
+                    const s = standOf(this);
+                    if (!s) return apply(nativeSend, this, arguments);
+                    if (arguments.length === 0) throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+                    send(s, data);
+                    return undefined;
+                },
+                close() {
+                    const s = standOf(this);
+                    if (!s) return apply(nativeClose, this, arguments);
+                    close(s, arguments);
+                    return undefined;
+                }
+            });
+            for (const name of ['send', 'close']) {
+                h.maskNative(methods[name], name);
+                define(nativeProto, name, { value: methods[name], writable: true, enumerable: true, configurable: true });
+            }
+        }
+
+        /** Would Chrome refuse these arguments? Then Chrome is asked, and throws its own error. */
+        function refused(args) {
+            if (args.length === 0) return true;
+            let url;
+            try { url = new h.URL(`${args[0]}`, h.baseUrl()); } catch (e) { return true; }
+            if (!/^(?:wss?|https?):$/.test(url.protocol) || url.hash !== '') return true;
+            const list = args[1] === undefined ? [] : (typeof args[1] === 'string' ? [args[1]] : Array.from(args[1]));
+            return list.some((p, i) => !TOKEN.test(`${p}`) || list.indexOf(p) !== i);
+        }
+
+        const Wrapper = function WebSocket(url) {
+            if (new.target === undefined) {
+                throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+            }
+            const args = arguments;
+            const native = () => h.construct(NativeWebSocket, args, new.target);
+            if (refused(args)) return native();
+            const parsed = new h.URL(`${url}`, h.baseUrl());
+            if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+            if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+            const address = parsed.href;
+            const watched = h.seen.on();
+            if (h.known()) {
+                const rules = h.active() ? h.rules(address) : [];
+                if (rules.length === 0 && !watched) return native();
+            }
+            hook();
+            const protocols = args[1] === undefined || typeof args[1] === 'string' ? args[1] : Array.from(args[1], (p) => `${p}`);
+            const s = stand(address, protocols, new.target);
+            const go = () => {
+                const late = h.late && h.late();
+                if (h.seen.on()) s.seen = h.seen.begin(address, s.id, late ? 'Connected before the rules arrived' : undefined);
+                decide(s, h.active() && !late ? h.rules(address) : []);
+            };
+            if (h.known()) go();
+            else h.ready().then(go);
+            return s.target;
+        };
+
+        return {
+            install() {
+                h.maskNative(Wrapper, 'WebSocket');
+                define(Wrapper, 'length', { value: 1, configurable: true });
+                define(Wrapper, 'prototype', { value: nativeProto, writable: false });
+                try { define(nativeProto, 'constructor', { value: Wrapper, writable: true, enumerable: false, configurable: true }); } catch (e) { /* frozen */ }
+                try { Object.setPrototypeOf(Wrapper, Object.getPrototypeOf(NativeWebSocket)); } catch (e) { /* as it is */ }
+                ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach((name, i) => define(Wrapper, name, { value: i, writable: false, enumerable: true, configurable: false }));
+                h.window.WebSocket = Wrapper;
+            },
+            /** From a panel: send one by hand, or close with a code. */
+            hand(command) {
+                const s = byHand.get(command.id);
+                if (!s || s.state !== OPEN) return false;
+                if (command.close !== undefined) {
+                    const code = Number(command.close) || 1000;
+                    ended(s, code, command.reason || '', code !== 1006, code === 1006);
+                    if (s.native) apply(nativeClose, s.native, []);
+                } else if (command.to === 'server') {
+                    told(s, 'out', command.data, 'Sent by hand');
+                    if (s.native) apply(nativeSend, s.native, [command.data]);
+                    else if (s.answer) s.answer(command.data);
+                } else {
+                    if (s.seen) h.seen.item(s.seen, { dir: 'in', at: Date.now(), data: command.data, note: 'Sent by hand' });
+                    fire(s, new NativeMessageEvent('message', { data: command.data, origin: originOf(s.url) }));
+                }
+                return true;
+            }
+        };
+    }
+
+    const api = { createSockets, available: !!(NativeWebSocket && NativeCloseEvent && NativeMessageEvent && NativeEventTarget) };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    global.SpliceTapLive = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 ;
 
@@ -3211,6 +3660,61 @@
         if (what === 'count') tellRelay('count', { __proto__: null, n: callsMade });
         else if (what === 'again') sendAgain(ownValue(detail, 'id'), toNullProto(ownValue(detail, 'request'), true));
         else if (what === 'beacons') watchBeacons(ownValue(detail, 'on') === true);
+        else if (what === 'live') startLive();
+        else if (what === 'socket' && sockets) sockets.hand(toNullProto(ownValue(detail, 'message'), true));
+    }
+
+    // Feature 15: WebSocket, on sites where Live connections is on. The relay
+    // says so as the page starts (content/live-on.js); everywhere else
+    // window.WebSocket is never touched. The sockets are in src/live.js.
+    const liveApi = window.SpliceTapLive;
+    let sockets = null;
+    function startLive() {
+        if (sockets || !liveApi || !liveApi.available || !spliceTapGlobalsReady) return;
+        const said = new NativeMap(); // rule id + address -> told already
+        sockets = liveApi.createSockets({
+            window,
+            URL: NativeURL,
+            baseUrl,
+            construct: reflectConstruct,
+            apply: reflectApply,
+            maskNative,
+            later: holdTimeout,
+            known: () => stateApplied || !mayHold(),
+            ready: () => holdForState(),
+            late: () => !stateApplied,
+            active: () => tmState.active && !orphaned,
+            rules: (url) => {
+                const query = matchRequest({ __proto__: null, url, method: 'GET', headers: EMPTY_HEADERS, bodyText: null }, url);
+                query.kind = 'sockets';
+                const found = askRelay(query);
+                return isArray(found) && relayAlive() ? found : [];
+            },
+            log: (rule, url, note) => {
+                const key = `${rule.id} ${note} ${url}`;
+                const now = Date.now();
+                // A busy socket has thousands of messages: once a second is enough.
+                if (now - (reflectApply(mapGet, said, [key]) || 0) < 1000) return;
+                reflectApply(mapSet, said, [key, now]);
+                logInterception(rule, url, 'GET', null, { __proto__: null, note });
+            },
+            render: (text, message) => renderBody(text, { __proto__: null, url: '', method: 'GET', body: message }),
+            utf8Length: (text) => new TextEncoder().encode(text).length,
+            seen: {
+                on: () => tmState._observe > 0 && !orphaned,
+                begin: (url, socketId, note) => {
+                    const seen = beginSeen('socket');
+                    seen.socket = socketId;
+                    if (note) seen.note = note;
+                    tellRelay('seen', { __proto__: null, id: seen.id, kind: 'socket', socket: socketId, at: seen.at, url, method: 'GET', headers: {}, body: null, note });
+                    return seen;
+                },
+                rule: (seen, rule) => seenRule(seen, rule, undefined, !seen.rule),
+                item: (seen, item) => tellRelay('seen', { __proto__: null, id: seen.id, item }),
+                end: (seen, fields) => finishSeen(seen, { __proto__: null, status: 101, closed: fields })
+            }
+        });
+        sockets.install();
     }
 
     /** Feature 20, "Send again": the page's session, never the page's handlers. */
@@ -3460,6 +3964,13 @@
         }
         const processed = processDynamicResponse(body, details);
         return typeof processed === 'string' ? processed : jsonStringify(toNullProto(processed));
+    }
+
+    /** The text a body stands for, nothing filled in. */
+    function plainBody(body) {
+        if (body !== null && typeof body === 'object' && typeof body[BODY_TEXT] === 'string') return body[BODY_TEXT];
+        const text = typeof body === 'string' ? body : jsonStringify(body);
+        return text === undefined ? '' : text;
     }
 
     /** A rule's patch with its placeholders filled, as a null-prototype value. */
@@ -5056,7 +5567,7 @@
     const pipeline = spliceTapGlobalsReady && sharedPipeline ? sharedPipeline.createPipeline({
         abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, decodeUtf8, findRule,
         hasNoBody, headerValue, isJsonMime, logInterception, matches, mimeEssence, overrideResponse, patchedHeaders,
-        patchSkipReason, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
+        patchSkipReason, plainBody, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
         rewriteRequestBody, ruleMarker, runCode, runRaw, seenReal, seenRule, sleepAbortable, slice, utf8Bytes, withDefaultContentType,
         jsonMergePatchText,
         applyAnswerOps: sharedPatch.applyAnswerOps,
@@ -7431,7 +7942,7 @@
                     'this DOM object constructor cannot be called as a function.');
             }
             const args = arguments;
-            if (stateApplied && (!tmState.active || !tmState.hasRules)) {
+            if (stateApplied && (!tmState.active || !tmState.hasRules) && !(tmState._observe > 0)) {
                 return reflectConstruct(NativeEventSource, args, new.target);
             }
             return openEventSource(args, new.target);
@@ -7503,9 +8014,14 @@
         }
 
         const rule = eventSourceRule(absUrl, rawUrl);
-        if (!rule) return reflectConstruct(NativeEventSource, args, newTarget);
+        if (!rule) {
+            if (!(tmState._observe > 0)) return reflectConstruct(NativeEventSource, args, newTarget);
+            const watched = createEventSourceFacade(newTarget, absUrl, args);
+            watched.connect(absUrl);
+            return watched.target;
+        }
         const type = rule.type || 'mock';
-        if (type === 'redirect') {
+        if (type === 'redirect' && !(tmState._observe > 0) && rule.adv !== true) {
             const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
             log(`Redirecting EventSource ${absUrl} -> ${newUrl} (Rule: ${rule.name})`);
             logInterception(rule, absUrl, 'GET', null, { __proto__: null, redirectedTo: newUrl, note: ES_NOTE });
@@ -7542,8 +8058,32 @@
         facade.state = state;
         facade.args = args;
         facade.origin = origin;
+        // Someone looks at this page's calls: the stream is one of them.
+        const seen = tmState._observe > 0 && !orphaned ? beginSeen('eventsource') : null;
+        facade.seen = seen;
+        if (seen) tellRelay('seen', { __proto__: null, id: seen.id, kind: 'eventsource', at: seen.at, url: absUrl, method: 'GET', headers: { Accept: 'text/event-stream' }, body: null });
+        const endSeen = (status) => {
+            if (!seen || seen.over) return;
+            seen.over = true;
+            finishSeen(seen, { __proto__: null, status, headers: { 'content-type': 'text/event-stream' }, failed: status === 0 ? 'No answer' : undefined });
+        };
+        facade.endSeen = endSeen;
 
         function dispatch(event) {
+            if (seen && !seen.over) {
+                if (event instanceof NativeMessageEvent) {
+                    const item = objectCreate(null);
+                    item.dir = 'in';
+                    item.at = Date.now();
+                    item.data = `${messageEventData ? reflectApply(messageEventData, event, []) : event.data}`;
+                    if (event.type !== 'message') item.event = event.type;
+                    if (event.lastEventId) item.eventId = event.lastEventId;
+                    tellRelay('seen', { __proto__: null, id: seen.id, item });
+                } else if (event.type === 'open') {
+                    seen.opened = true;
+                    tellRelay('seen', { __proto__: null, id: seen.id, item: { open: true, at: Date.now() } });
+                } else if (event.type === 'error' && readyState() === ES_CLOSED) endSeen(seen.opened ? 200 : 0);
+            }
             return reflectApply(eventTargetDispatch, target, [event]);
         }
         facade.dispatch = dispatch;
@@ -7597,6 +8137,7 @@
 
         function close() {
             if (state.closed) return undefined;
+            endSeen(seen && seen.opened ? 200 : null);
             state.closed = true;
             state.readyState = ES_CLOSED;
             for (let i = 0; i < state.timers.length; i++) clearTimeout(state.timers[i]);
@@ -7826,6 +8367,28 @@
         const type = rule.type || 'mock';
         const startedAt = typeof heldSince === 'number' ? heldSince : undefined;
         const outcome = (fields) => objectAssign(objectCreate(null), { note: ES_NOTE, startedAt }, fields || EMPTY_RECORD);
+        if (facade.seen) seenRule(facade.seen, rule, undefined, true);
+
+        // Feature 7: a wait worked with whatever decides.
+        const wait = rule.also && rule.also.wait ? rule.also.wait : null;
+        if (wait && !rule.waited) {
+            facade.later(() => {
+                logInterception(wait, absUrl, 'GET', null, outcome());
+                applyEventSourceRule(facade, objectAssign(objectCreate(null), rule, { waited: true }), absUrl, rawUrl, heldSince);
+            }, wait.delayMs > 0 ? wait.delayMs : 0);
+            return;
+        }
+        const where = rule.also && rule.also.where ? rule.also.where : null;
+        if (rule.real === true) {
+            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. The real one, after its steps` }));
+            facade.connect(absUrl);
+            return;
+        }
+        if (type === 'redirect' && rule.redirect && rule.redirect.via === 'splicetap') {
+            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. A stream cannot go through SpliceTap; it went to the site` }));
+            facade.connect(absUrl);
+            return;
+        }
 
         if (type === 'redirect') {
             const newUrl = computeRedirectUrl(absUrl, rule, rawUrl);
@@ -7854,11 +8417,41 @@
         }
 
         // mock
+        const r = rule.response;
+        if (r && r.fault && (r.fault.kind === 'offline' || r.fault.kind === 'never')) {
+            logInterception(rule, absUrl, 'GET', null, outcome({ finalStatus: 'failed' }));
+            if (r.fault.kind === 'offline') facade.later(() => failEventSource(facade), r.delay > 0 ? r.delay : 0);
+            return;
+        }
+        if (r && r.stream) {
+            playEventStream(facade, rule, absUrl, outcome());
+            return;
+        }
+        if (r && r.file) {
+            askLater('body', { __proto__: null, id: r.file.id }).then((got) => {
+                if (facade.state.closed) return;
+                const text = got && got.bytes ? decodeUtf8(got.bytes) : null;
+                if (text === null) {
+                    logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE}. The file is missing; the real stream was used` }));
+                    facade.connect(absUrl);
+                    return;
+                }
+                serveEventSourceMock(facade, rule, absUrl, r.statusCode || 200, r.raw === true ? text : renderBody(text, { __proto__: null, url: absUrl, method: 'GET' }), r.delay || 0, outcome());
+            });
+            return;
+        }
         const cfg = getResponseConfig(rule);
         if (cfg.mode === 'patch') {
             // Patch mode merges into a JSON body; an event stream has none.
-            logInterception(rule, absUrl, 'GET', null, outcome({ note: `${ES_NOTE} — patch mode does not apply to an event stream` }));
-            facade.connect(absUrl);
+            const slow = r && r.delay > 0 ? r.delay : 0;
+            const why = slow > 0 ? ES_NOTE : `${ES_NOTE} — patch mode does not apply to an event stream`;
+            const go = () => {
+                logInterception(rule, absUrl, 'GET', null, outcome({ note: why }));
+                const to = where ? computeRedirectUrl(absUrl, where, rawUrl) : absUrl;
+                facade.connect(to);
+            };
+            if (slow > 0) facade.later(go, slow);
+            else go();
             return;
         }
         if (cfg.mode === 'code') {
@@ -7880,8 +8473,58 @@
             })();
             return;
         }
-        serveEventSourceMock(facade, rule, absUrl, cfg.statusCode, renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
+        serveEventSourceMock(facade, rule, absUrl, cfg.statusCode,
+            r && r.raw === true ? plainBody(cfg.body) : renderBody(cfg.body, { __proto__: null, url: absUrl, method: 'GET' }),
             cfg.delay, outcome());
+    }
+
+    /** Feature 15: a script of messages, each after its own wait, and how it ends. */
+    function playEventStream(facade, rule, absUrl, outcome) {
+        const r = rule.response;
+        const script = r.stream;
+        const items = script.items || [];
+        const rounds = script.repeat > 0 ? script.repeat : 1;
+        const status = r.statusCode || 200;
+        log(`Intercepted EventSource ${absUrl} (Rule: ${rule.name})`);
+        logInterception(rule, absUrl, 'GET', status, outcome);
+        const say = (event) => {
+            if (event.lastEventId !== null) facade.state.lastEventId = event.lastEventId;
+            facade.dispatch(new NativeMessageEvent(event.type, {
+                __proto__: null, data: event.data, origin: facade.origin, lastEventId: facade.state.lastEventId
+            }));
+        };
+        const fill = (text) => (r.raw === true ? `${text}` : renderBody(text, { __proto__: null, url: absUrl, method: 'GET' }));
+        facade.later(() => {
+            if (status !== 200) {
+                failEventSource(facade);
+                return;
+            }
+            facade.state.readyState = ES_OPEN;
+            facade.dispatch(new NativeEvent('open'));
+            const start = Date.now();
+            let due = 0;
+            let text = ''; // a script of plain pieces is read as the text of a stream
+            const run = (n) => {
+                if (n >= items.length * rounds) {
+                    if (script.kind !== 'sse') {
+                        const events = mockEvents(text);
+                        for (let i = 0; i < events.length && !facade.state.closed; i++) say(events[i]);
+                    }
+                    // A server that closes makes a page connect again; a break does too.
+                    if (script.end === 'break') facade.later(() => failEventSource(facade), 0);
+                    return;
+                }
+                const item = items[n % items.length];
+                due += item.wait > 0 ? item.wait : 0;
+                facade.later(() => {
+                    const data = fill(item.data);
+                    if (script.kind === 'sse') say({ __proto__: null, type: item.event || 'message', data, lastEventId: item.id !== undefined && item.id !== '' ? `${item.id}` : null });
+                    else text += data;
+                    run(n + 1);
+                }, Math.max(0, start + due - Date.now()));
+            };
+            run(0);
+        }, r.delay > 0 ? r.delay : 0);
     }
 
     /** The connection fails: `error`, and CLOSED with no reconnect. */

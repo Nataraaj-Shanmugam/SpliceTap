@@ -54,7 +54,7 @@ export function memoryBackend() {
         async get(kind, id) { return stores.get(kind).get(id); },
         async put(kind, value) { stores.get(kind).set(value.id, value); },
         async remove(kind, ids) { ids.forEach((id) => stores.get(kind).delete(id)); },
-        async list(kind) { return Array.from(stores.get(kind).values()); },
+        async list(kind, pick) { return Array.from(stores.get(kind).values(), (value) => (pick ? pick(value) : value)); },
         async clear() { stores.forEach((store) => store.clear()); }
     };
 }
@@ -177,8 +177,7 @@ export class BodyStore {
     /** What is stored, without the bytes: [{ id, size, at, ...shown }]. */
     async list(kind, shown) {
         const pick = (value) => Object.assign({ id: value.id, size: sizeOfThing(value), at: value.at }, shown ? shown(value) : null);
-        const out = await this.backend.list(kind, pick);
-        return out.map((value) => (value.bytes === undefined ? value : pick(value)));
+        return this.backend.list(kind, pick);
     }
 
     /** Remove every body `used` (a Set of ids) does not name and that is over a minute old. */
