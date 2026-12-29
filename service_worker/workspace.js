@@ -402,6 +402,7 @@ export class Workspace {
         delete tab.kinds;
         delete tab.totals;
         delete tab.shakable;
+        delete tab.worker;
         delete tab.needsReload;
         delete tab.paused;
         delete tab.keepGoing;

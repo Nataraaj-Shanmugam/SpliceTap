@@ -59,6 +59,7 @@
                     if (ok && !on) await chrome.permissions.remove({ permissions: ['webRequest'] }).catch(() => undefined);
                     return ok;
                 })), setting('debugMode', 'Debug messages', sw(settings.debugMode === true, (on) => save({ debugMode: on }))),
+                setting('pageTag', 'Tag in changed pages', sw(settings.pageTag === true, (on) => save({ pageTag: on }))),
                 setting('diagnostics', 'Copy diagnostics', btn('Copy', diagnostics))));
         if (focus && document.getElementById(focus)) document.getElementById(focus).focus();
     }

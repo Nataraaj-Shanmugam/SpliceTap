@@ -1598,7 +1598,7 @@
                 $, root: shadow, send, markDirty, collect,
                 fillAnswer: (r, keepName) => { fillAnswer(r, keepName); applyTypeVisibility(); more.refresh(); },
                 readAnswer: (problems, before) => readAnswer(before || {}, problems),
-                site: () => pageSite, saveAsNew: () => save({ asNew: true }), saveTemplate
+                site: () => pageSite, save: () => save(), saveAsNew: () => save({ asNew: true }), saveTemplate
             }) : null;
 
             $('tmClose').addEventListener('click', () => close(false));
@@ -2841,18 +2841,43 @@
 
         /**
          * Q-19: an edit whose rule was deleted elsewhere (another tab, the
-         * popup) must not silently resurrect it — saveRule upserts. Fails open
-         * if the check itself cannot run, rather than blocking the user on an
+         * popup) must not silently resurrect it — saveRule upserts. Gives the
+         * rule as it is stored now, null when it is gone, and undefined if the
+         * check itself cannot run, rather than blocking the user on an
          * unrelated transient error.
          */
-        async function ruleStillExistsUpstream(ruleId) {
+        async function ruleUpstream(ruleId) {
             try {
                 const state = await send({ type: 'getRules' });
-                if (!state || !Array.isArray(state.rules)) return true;
-                return state.rules.some((r) => r.id === ruleId);
+                if (!state || !Array.isArray(state.rules)) return undefined;
+                return state.rules.find((r) => r.id === ruleId) || null;
             } catch (e) {
-                return true;
+                return undefined;
             }
+        }
+
+        /** Feature 22: the same rule was changed in another place while this form was open. */
+        let keepMine = null; // the other version's time, once the person has been told of it
+        function changedElsewhere(now) {
+            showError('This rule was changed somewhere else while you had it open. Save again to keep yours; the other one stays under Earlier versions. ');
+            keepMine = now.contentModified;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.id = 'tmLoadOther';
+            button.className = 'tm-btn';
+            button.textContent = 'Load the other one';
+            button.addEventListener('click', () => {
+                editingRule = now;
+                hideDraftOffer();
+                endDraft();
+                populate(now);
+                formDirty = false;
+                closeArmed = false;
+                clearError();
+                clearWholeSite();
+                $('tmName').focus();
+            });
+            $('tmError').appendChild(button);
         }
 
         function setSaving(isSaving) {
@@ -2927,11 +2952,24 @@
             setSaving(true);
             try {
                 if (editingRule && editingRule.id && !(how && how.asNew)) {
-                    const stillExists = await ruleStillExistsUpstream(editingRule.id);
-                    if (!stillExists) {
+                    const now = await ruleUpstream(editingRule.id);
+                    if (now === null) {
                         showError('This rule was deleted elsewhere and no longer exists. Close this editor and create a new rule instead of saving this edit.');
                         setSaving(false);
                         return;
+                    }
+                    if (now) {
+                        // Switched or moved elsewhere, and not here: that stands.
+                        if ((rule.enabled !== false) === (editingRule.enabled !== false)) rule.enabled = now.enabled;
+                        if (rule.groupId === editingRule.groupId) {
+                            if (now.groupId) rule.groupId = now.groupId;
+                            else delete rule.groupId;
+                        }
+                        if (now.contentModified && editingRule.contentModified && now.contentModified !== editingRule.contentModified && now.contentModified !== keepMine) {
+                            changedElsewhere(now);
+                            setSaving(false);
+                            return;
+                        }
                     }
                 }
 
@@ -2943,7 +2981,15 @@
                 // ruleset. Keep the editor open and say so rather than closing
                 // on a false success.
                 if (response.dnrWarning) {
+                    if (editingRule && response.rule && response.rule.id === editingRule.id) editingRule = response.rule;
                     showError('Rule saved, but it could not be applied to the network layer: ' + response.dnrWarning);
+                    setSaving(false);
+                    return;
+                }
+                const late = more && !(how && how.asNew) ? await more.saved(response.rule || rule) : null;
+                if (late) {
+                    editingRule = response.rule || rule;
+                    showError(late);
                     setSaving(false);
                     return;
                 }
@@ -2979,6 +3025,7 @@
         let myTemplates = [];
         async function loadTemplates() {
             const state = await send({ type: 'getWork' }).catch(() => null);
+            if (more) more.usedBy(state && state.work);
             myTemplates = (state && state.work && Array.isArray(state.work.templates)) ? state.work.templates : [];
             const select = $('tmTemplate');
             if (!select) return;

@@ -365,6 +365,11 @@ describe('feature 24: watches', () => {
         expect(run([once], [pay(1)], { done: true }).state).toBe('ok');
         expect(run([once], [], { done: true })).toMatchObject({ state: 'bad', lines: [{ detail: '0 sent' }] });
     });
+    test('the same call again after it failed is said to be a retry; a double click is not', () => {
+        const failed = pay(1, { done: true, status: 503, ms: 10 });
+        expect(run([{ kind: 'count', op: 'atMost', n: 5 }], [failed, pay(2)]).lines[0].detail).toBe('2 so far, 1 of them a retry after a failure');
+        expect(run([once], [pay(1), pay(2)]).lines[0].detail).not.toMatch(/retry/);
+    });
     test('a double click: 2 sent, 41 ms apart', () => {
         expect(run([once], [pay(1), pay(2)])).toMatchObject({ state: 'bad', lines: [{ detail: '2 sent, 41 ms apart' }] });
     });

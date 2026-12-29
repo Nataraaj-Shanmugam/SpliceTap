@@ -235,6 +235,15 @@
             if (types(calls) && types(now) && types(calls) !== types(now)) differences.push({ path: '(content type)', kind: 'content', from: types(calls), to: types(now) });
             const [sa, sb] = [whole(calls), whole(now)];
             if (sa && sb) differences.push(...compareShapes(sa, sb));
+            if (options && options.values) {
+                // The first call before against the first after, and so on: each place once.
+                const told = new Set(differences.map((d) => d.path));
+                calls.slice(0, now.length).forEach((c, i) => {
+                    const [x, y] = [parse(c.text || ''), parse(now[i].text || '')];
+                    if (!x || !y) return;
+                    for (const d of compareValues(x.value, y.value)) if (differences.length < 200 && !told.has(d.path)) { told.add(d.path); differences.push(d); }
+                });
+            }
             const [ma, mb] = [middle(calls.map((c) => c.ms || 0)), middle(now.map((c) => c.ms || 0))];
             const slower = mb > ma * 2 && mb - ma > 300 ? { from: ma, to: mb } : null;
             if (differences.length > 0 || slower || calls.length !== now.length) {

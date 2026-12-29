@@ -181,7 +181,7 @@
         if (t.now.length > 0) {
             out.push(h('section', { class: 'card stack', id: 'now', 'aria-labelledby': 'nowTitle' }, h('h2', { id: 'nowTitle' }, 'Just for now, in this tab'),
                 h('ul', { class: 'plain' }, t.now.map((r) => h('li', { class: 'line' }, h('span', { class: 'grow' }, h('b', {}, D.does(r)), h('br', {}), h('span', { class: 'hint' }, `${r.name}, ${D.until(r.until)}`)),
-                    button('Undo', act({ type: 'undoNow', id: r.id }), { 'aria-label': `Undo: ${D.does(r)}, ${r.name}` }), button('Keep', act({ type: 'keepNow', id: r.id }, 'Kept as a rule, at the top of your list.'), { 'aria-label': `Keep as a rule: ${D.does(r)}, ${r.name}`, title: 'Keep as a rule' }))))));
+                    button('Undo', act({ type: 'undoNow', id: r.id }), { 'aria-label': `Undo: ${D.does(r)}, ${r.name}` }), button('Keep', act({ type: 'keepNow', id: r.id }, 'Kept as a rule, at the top of your list.'), { 'aria-label': `Keep as a rule: ${D.does(r)}, ${r.name}`, title: 'Keep as a rule' })))), t.worker && h('p', { class: 'hint', id: 'inPageOnly' }, 'This site has a service worker of its own. What is set for this tab changes the calls of the page, not the calls that worker makes.')));
         }
         if (t.scenario && t.changes > 0) out.push(strip('changes', `${t.scenario.name}, ${plural(t.changes, 'change')}`, button('Save to scenario', act({ type: 'saveTabChanges' }, 'Saved to the scenario.')), button('Undo', act({ type: 'undoTabChanges' }))));
         if (t.shaky) {

@@ -2002,9 +2002,24 @@
                     const value = got.value;
                     if (typeof value.url === 'string') out.url = h.resolveUrl(value.url);
                     if (typeof value.method === 'string') out.method = h.upper(value.method);
-                    if (value.headers !== null && typeof value.headers === 'object') out.headers = objectAssign(objectCreate(null), call.headers(), value.headers);
+                    let kept = '';
+                    if (value.headers !== null && typeof value.headers === 'object') {
+                        out.headers = objectAssign(objectCreate(null), call.headers());
+                        const names = objectKeys(value.headers);
+                        for (let i = 0; i < names.length; i++) {
+                            const name = h.lower(names[i]);
+                            if (name === 'cookie' || name === 'origin' || name === 'host' || name === 'referer') {
+                                kept += (kept === '' ? '' : ', ') + names[i];
+                                continue;
+                            }
+                            // One header, however either side writes its name.
+                            const had = objectKeys(out.headers);
+                            for (let j = 0; j < had.length; j++) if (h.lower(had[j]) === name) delete out.headers[had[j]];
+                            out.headers[names[i]] = `${value.headers[names[i]]}`;
+                        }
+                    }
                     if (value.body !== undefined) out.body = value.body !== null && typeof value.body === 'object' ? jsonStringify(value.body) : value.body;
-                    notes[0] = 'Request rewritten by code';
+                    notes[0] = 'Request rewritten by code' + (kept === '' ? '' : `. ${kept}: the browser's own, left as it was`);
                 }
             } else {
                 const rewritten = h.rewriteRequestBody(rule, call.bodyText, details(call, rule, notes));
@@ -3569,7 +3584,7 @@
         else if (rule.refused === true) one.by = 'refused';
         if (main) {
             seen.rule = one;
-            if (typeof notes === 'string') seen.note = notes;
+            if (typeof notes === 'string') seen.note = seen.note && notes ? `${notes}. ${seen.note}` : notes || seen.note;
         } else {
             seen.with = seen.with || [];
             seen.with[seen.with.length] = one;
@@ -5644,7 +5659,8 @@
         join: joinText,
         plainHeaders,
         plainRecord: (record) => objectAssign({}, record),
-        upper: (text) => reflectApply(stringToUpperCase, text, [])
+        upper: (text) => reflectApply(stringToUpperCase, text, []),
+        lower
     }) : null;
 
     // --- INTERCEPTOR: FETCH ---
@@ -7704,6 +7720,11 @@
                     runXhrPipeline(call, body, () => pipeline.whole(call, taken));
                     return undefined;
                 }
+            }
+
+            if (tmState._whole && pipeline && !requestIsAsync && seen !== null) {
+                const wanted = pipeline.takesWhole(xhrCall(body));
+                if (wanted && (wanted.request || wanted.reply)) seen.note = 'Not paused: a synchronous request cannot wait';
             }
 
             // F3: the request-body pass, before the main first-match below,

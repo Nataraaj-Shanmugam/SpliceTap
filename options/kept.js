@@ -25,8 +25,8 @@
                     s && btn('Open and play', async () => { await ask({ type: 'useScenario', id: s.id }); chrome.tabs.create({ url: s.start || r.url }); }), btn('See its calls', () => calls(r)), s && btn('As code or a file', () => { window.location.hash = '#export/scenarios=' + s.id; }),
                     btn('Delete', async () => { const a = await ask({ type: 'deleteRecording', id: r.id }); if (!a) return; toast(`"${r.name}" is deleted.`, { undo: () => ask({ type: 'restoreRecording', recording: a.recording, scenarios: a.scenarios }).then(async () => { await M.refresh(); fill(); }) }); await M.refresh(); fill(); }, { 'aria-label': `Delete ${r.name}` }));
             })),
-            list.length > 1 && h('section', { class: 'card stack' }, h('h3', {}, 'What changed between two'), h('p', { class: 'hint' }, 'Before and after a release, or QA and staging. Compares the shape of the answers: fields that are new, gone, of another type or newly empty. Not their values.'),
-                h('div', { class: 'bar' }, 'Before', pick('before', 0), 'After', pick('after', 1), btn('Compare', compare, { class: 'btn primary', id: 'compare' })), h('div', { id: 'compared', role: 'status' })));
+            list.length > 1 && h('section', { class: 'card stack' }, h('h3', {}, 'What changed between two'), h('p', { class: 'hint' }, 'Before and after a release, or QA and staging. Compares the shape of the answers: fields that are new, gone, of another type or newly empty. Values only if you tick it: they differ whenever the data does.'),
+                h('div', { class: 'bar' }, 'Before', pick('before', 0), 'After', pick('after', 1), h('label', {}, h('input', { type: 'checkbox', id: 'compareValues' }), ' Values too'), btn('Compare', compare, { class: 'btn primary', id: 'compare' })), h('div', { id: 'compared', role: 'status' })));
         };
         fill();
     }
@@ -48,10 +48,10 @@
         put(out, h('p', {}, 'Comparing…'));
         const [a, b] = [await whole(document.getElementById('before').value), await whole(document.getElementById('after').value)];
         if (!a || !b) return;
-        const result = window.SpliceTapShape.compareRecordings(a, b, { matcher: window.SpliceTapMatcher });
+        const result = window.SpliceTapShape.compareRecordings(a, b, { matcher: window.SpliceTapMatcher, values: document.getElementById('compareValues').checked });
         window.SpliceTapDifferences.leaveOut(result.rows, (await window.Kit.send({ type: 'getWork' })).work.ignored);
         const words = { gone: 'No longer called', new: 'New call', changed: 'Changed', slower: 'Slower', count: 'Made more or fewer times' };
-        put(out, h('p', {}, result.rows.length === 0 ? 'No difference in shape, status or number of calls.' : `${plural(result.rows.length, 'call')} with a difference, ${result.same} the same.`),
+        put(out, h('p', {}, result.rows.length === 0 ? document.getElementById('compareValues').checked ? 'No difference at all.' : 'No difference in shape, status or number of calls.' : `${plural(result.rows.length, 'call')} with a difference, ${result.same} the same.`),
             h('ul', { class: 'plain stack' }, result.rows.map((r) => h('li', { class: 'card' }, h('div', { class: 'bar' }, h('strong', { class: 'mono' }, r.name), h('span', { class: 'chip' }, words[r.kind]), r.before !== r.after && h('span', { class: 'hint' }, `${r.before} times before, ${r.after} after`)),
                 window.SpliceTapDifferences.list(r.differences, (d) => [btn('Always ignore', async () => { if (await ask({ type: 'ignoreDifference', key: r.name, path: d.path })) compare(); }, { class: 'btn quiet', 'aria-label': `Always ignore ${d.path} of ${r.name}` })],
                     r.slower && h('li', {}, `${Math.round(r.slower.from)} ms before, ${Math.round(r.slower.to)} ms after. One slow call proves nothing: record again to be sure.`))))));

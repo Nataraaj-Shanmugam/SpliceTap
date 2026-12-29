@@ -217,6 +217,14 @@ describe.each(both)('features 10 and 11 over %s', (way) => {
         expect(p.sent[0]).toMatchObject({ url: URL1 + '&x=1', method: 'PUT', body: '{"a":1,"extra":true}', headers: { 'x-old': '0', 'x-new': '1' } });
         expect(p.log[0]).toMatchObject({ ruleId: 'q', note: 'Request rewritten by code', status: 200 });
     });
+    test('code cannot change the headers the browser keeps to itself: the call goes, and the log names them; one header however it is written', async () => {
+        const rule = { id: 'q', name: 'Q', enabled: true, type: 'requestBody', match: at({ method: 'POST' }), requestBody: { mode: 'code', code: 'return { headers: { Cookie: "a=1", ORIGIN: "https://x.in", "X-OLD": "2" } };' } };
+        const p = page([rule], { settings: { allowCodeResponses: true } });
+        await p.ways[way](URL1, { method: 'POST', headers: { 'X-Old': '0' }, body: '{}' });
+        expect(p.sent[0].headers['x-old']).toBe('2');
+        expect(JSON.stringify(p.sent[0].headers)).not.toMatch(/a=1|x\.in/);
+        expect(p.log[0].note).toBe("Request rewritten by code. Cookie, ORIGIN: the browser's own, left as it was");
+    });
     test('a static request body can echo the request', async () => {
         const rule = { id: 'q', name: 'Q', enabled: true, type: 'requestBody', match: at({ method: 'POST' }), requestBody: { mode: 'static', body: { was: '{{request.body.a}}' } } };
         const p = page([rule]);

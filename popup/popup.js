@@ -74,7 +74,7 @@ class SpliceTapPopup {
             await this.checkSiteAccess();
             // What is shown above the list comes before it, so that the list
             // does not move under the pointer. A slow answer never holds it up.
-            await Promise.race([window.SpliceTapPopupHere && window.SpliceTapPopupHere.first, new Promise((done) => setTimeout(done, 250))]);
+            await Promise.race([window.SpliceTapPopupHere && window.SpliceTapPopupHere.first, new Promise((done) => setTimeout(done, 120))]);
 
             this.renderCurrentView();
             this.updateStatus();

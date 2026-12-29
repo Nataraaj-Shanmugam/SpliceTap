@@ -306,6 +306,32 @@ describe('feature 18: values per environment', () => {
     });
 });
 
+describe('the rest of a tab, and a folder put back', () => {
+    const rule = (id, more) => Object.assign({ id, name: id, enabled: true, type: 'mock', match: { url: '*/api/' + id + '*', method: '*' }, response: { mode: 'static', statusCode: 200, headers: {}, body: 1, delay: 0 } }, more);
+    test('feature 20: who answers a held call as it is edited now', async () => {
+        const { send } = await setup({ initial: { spliceTapSchemaVersion: 3, spliceTapRules: [rule('a'), rule('b', { type: 'block', response: undefined }), rule('c', { type: 'headers', response: undefined, match: { url: '*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'x', value: '1' }], response: [] } })] } });
+        const who = async (url) => (await send({ type: 'whoAnswers', tabId: 1, call: { url, method: 'GET' } })).rule;
+        expect(await who('https://shop.in/api/a?1')).toMatchObject({ name: 'a', type: 'mock', real: false });
+        expect(await who('https://shop.in/api/b')).toMatchObject({ name: 'b', type: 'block' });
+        expect(await who('https://shop.in/api/z')).toBe(null);
+    });
+    test('feature 8: a site with a service worker of its own says so', async () => {
+        const { from, send } = await setup({ initial: { spliceTapSchemaVersion: 3, spliceTapRules: [] } });
+        expect((await send({ type: 'getTab', tabId: 1 })).tab.worker).toBe(false);
+        await from(1, { type: 'tabEvents', events: [{ kind: 'worker' }] });
+        expect((await send({ type: 'getTab', tabId: 1 })).tab.worker).toBe(true);
+    });
+    test('feature 22: a deleted folder comes back with its rules in it', async () => {
+        const { send } = await setup({ initial: { spliceTapSchemaVersion: 3, spliceTapRules: [rule('a', { groupId: 'g' }), rule('b')], spliceTapGroups: [{ id: 'g', name: 'Checkout', enabled: false }, { id: 'h', name: 'Other', enabled: true }] } });
+        const answer = await send({ type: 'deleteGroup', groupId: 'g' });
+        expect(answer.groups.map((g) => g.id)).toEqual(['h']);
+        await send({ type: 'undoEdit', undo: answer.undo });
+        const now = await send({ type: 'getRules' });
+        expect(now.groups).toEqual([{ id: 'g', name: 'Checkout', enabled: false }, { id: 'h', name: 'Other', enabled: true }]);
+        expect(now.rules.map((r) => [r.id, r.groupId])).toEqual([['a', 'g'], ['b', undefined]]);
+    });
+});
+
 describe('feature 14: shaky network, only where wanted', () => {
     test('the old switch for every site shows as shaky network, with your mocks; how many calls could be shaken comes from the page', async () => {
         const { from, send } = await setup({ initial: { spliceTapRules: [], spliceTapSchemaVersion: 3, spliceTapSettings: { chaosMode: { enabled: true, failureRate: 0.2 } } } });

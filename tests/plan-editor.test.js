@@ -221,6 +221,87 @@ describe('making one', () => {
     });
 });
 
+describe('the form at work', () => {
+    const RULE = { id: 'r1', name: 'Orders', enabled: true, type: 'mock', match: { url: '*/api/orders', method: 'GET' }, response: { mode: 'static', statusCode: 200, headers: {}, body: { rows: ['one', 'two', 'One more'] }, delay: 0 }, contentModified: '2026-01-01T00:00:00.000Z' };
+    test('find in the body: next, previous, round the end, whatever the case; and what is not there', async () => {
+        const f = mount();
+        await f.editor.open({ rule: RULE });
+        const area = f.$('tmBody');
+        area.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+        expect(f.gone('tmBodyFind')).toBe(false);
+        f.$('tmBodyFind').value = 'ONE';
+        const enter = (shiftKey) => { f.$('tmBodyFind').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true, cancelable: true })); return [area.value.slice(area.selectionStart, area.selectionEnd), f.$('tmBodyNote').textContent]; };
+        area.setSelectionRange(0, 0);
+        expect(enter()).toEqual(['one', expect.stringMatching(/^1 of 2, line \d+$/)]);
+        expect(enter()).toEqual(['One', expect.stringMatching(/^2 of 2/)]);
+        expect(enter()).toEqual(['one', expect.stringMatching(/^1 of 2/)]);
+        expect(enter(true)).toEqual(['One', expect.stringMatching(/^2 of 2/)]);
+        f.$('tmBodyFind').value = 'three';
+        expect(enter()[1]).toBe('"three" is not in it.');
+        f.done();
+    });
+    test('changed somewhere else while it was open: load the other one, or keep yours; only switched or moved: that stands', async () => {
+        let there = RULE;
+        const f = mount(null, { getRules: () => ({ success: true, rules: [there], groups: [], settings: {} }), saveRule: (m) => ({ success: true, rule: m.rule }) });
+        await f.editor.open({ rule: RULE });
+        f.set('tmName', 'Mine');
+        there = Object.assign({}, RULE, { name: 'Theirs', contentModified: '2026-02-02T00:00:00.000Z' });
+        await f.editor.save();
+        await f.tick(20);
+        expect(f.sent.some((m) => m.type === 'saveRule')).toBe(false);
+        expect(f.$('tmError').textContent).toMatch(/changed somewhere else/);
+        f.$('tmLoadOther').click();
+        expect(f.$('tmName').value).toBe('Theirs');
+        f.set('tmName', 'Mine again');
+        there = Object.assign({}, RULE, { name: 'Theirs 2', contentModified: '2026-03-03T00:00:00.000Z', enabled: false });
+        await f.editor.save();
+        await f.tick(20);
+        expect(f.$('tmError').textContent).toMatch(/Save again to keep yours/);
+        const saved = await f.save();
+        expect(saved).toMatchObject({ name: 'Mine again', enabled: false });
+        f.done();
+    });
+    test('feature 19: an answer changed for one scenario only leaves the others theirs', async () => {
+        const scenarios = [{ id: 's1', name: 'Paid', rules: ['r1'], answers: {} }, { id: 's2', name: 'Expired card', rules: ['r1'], answers: { other: 'a' } }, { id: 's3', name: 'Elsewhere', rules: ['x'] }];
+        const f = mount(RULE, { getWork: () => ({ success: true, work: { templates: [], scenarios, browser: { scenario: 's2' } } }) });
+        await f.editor.open({ rule: RULE });
+        await f.tick(10);
+        expect(f.$('tmUsedSay').textContent).toMatch(/^Used by 2 scenarios: Paid, Expired card\./);
+        expect(f.$('tmUsedPick').value).toBe('s2');
+        f.set('tmStatus', '402');
+        f.$('tmForScenario').click();
+        for (let i = 0; i < 40 && !f.sent.some((m) => m.type === 'saveScenario'); i++) await f.tick(5);
+        const { rule } = f.sent.find((m) => m.type === 'saveRule');
+        expect(rule.response.statusCode).toBe(200);
+        expect(rule.response.variants.map((v) => [v.id, v.name, v.statusCode])).toEqual([['a1', 'Answer 1', 200], ['a2', 'Expired card', 402]]);
+        expect(rule.response.active).toBe('a1');
+        expect(validateRule(rule).valid).toBe(true);
+        expect(f.sent.find((m) => m.type === 'saveScenario').scenario).toMatchObject({ id: 's2', answers: { other: 'a', r1: 'a2' } });
+        f.done();
+        // Not used by any: nothing about it.
+        const g = mount(RULE);
+        await g.editor.open({ rule: RULE });
+        await g.tick(10);
+        expect(g.gone('tmUsedBy')).toBe(true);
+        g.done();
+    });
+    test('a file dropped on the answer becomes the answer', async () => {
+        const f = mount(RULE, { putBody: (m) => ({ success: true, body: { id: 'b'.repeat(64), size: atob(m.base64).length } }) });
+        await f.editor.open({ rule: RULE });
+        const file = new window.File(['%PDF-1'], 'statement.pdf', { type: 'application/pdf' });
+        if (!file.arrayBuffer) file.slice = () => ({ arrayBuffer: async () => new Uint8Array([37, 80, 68, 70, 45, 49]).buffer });
+        const drop = new Event('drop', { bubbles: true, cancelable: true });
+        drop.dataTransfer = { files: [file], types: ['Files'] };
+        f.$('tmBody').dispatchEvent(drop);
+        expect(drop.defaultPrevented).toBe(true);
+        await f.tick(30);
+        expect(f.$('tmFileSay').textContent).toMatch(/^statement\.pdf, 6 bytes/);
+        const saved = await f.save();
+        expect(saved.response.file).toMatchObject({ id: 'b'.repeat(64), name: 'statement.pdf', type: 'application/pdf' });
+        f.done();
+    });
+});
+
 describe('JSON text', () => {
     test.each([['{"a": 1,,}', 1, 9], ['{"a": 1', 1, 8], ["{'a': 1}", 1, 2], ['[1, 2,]', 1, 7], ['{"a": tru}', 1, 7], ["{\n\"a\": \"x\n\"}", 2, 6]])('%j: line %i, column %i', (text, line, column) => {
         const bad = Json.mistake(text);

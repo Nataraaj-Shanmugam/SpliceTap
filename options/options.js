@@ -123,6 +123,6 @@
         state, editor, edit, refresh, show, setStatus, start,
         section(id, section) { sections.set(id, Object.assign(section, { id })); },
         store: () => import(chrome.runtime.getURL('src/body-store.js')).then((m) => Object.assign({ put: undefined }, { store: new m.BodyStore(), fromBase64: m.fromBase64, toBase64: m.toBase64, sha256: m.sha256 })),
-        undo: (answer, text) => toast(text, { undo: () => window.Kit.ask({ type: 'undoEdit', undo: answer.undo }).then(refresh) })
+        undo: (answer, text, done) => toast(text, { undo: () => window.Kit.ask({ type: 'undoEdit', undo: answer.undo }).then(refresh).then(done) })
     };
 })();

@@ -3198,6 +3198,12 @@
         }) !== null;
     }
 
+    const failedCall = (c) => c.done === true && (!!c.failed || !(c.status > 0) || c.status === 429 || c.status >= 500);
+    /** How many of these are the same call made again after it failed. */
+    function retries(calls) {
+        return calls.filter((c, i) => calls.slice(0, i).some((p) => failedCall(p) && p.method === c.method && p.url === c.url && (p.body || '') === (c.body || '') && c.at >= p.at + (p.ms || 0))).length;
+    }
+
     function createWatches() {
         let list = [];
         let over = false;
@@ -3242,18 +3248,20 @@
                         const line = { text: describe(check), state: 'waiting', detail: '' };
                         const n = calls.length;
                         if (check.kind === 'count') {
+                            const again = retries(calls);
+                            const sent = `${n} sent${again > 0 ? `, ${again === 1 ? '1 of them a retry after a failure' : again + ' of them retries after a failure'}` : ''}`;
                             const want = Number(check.n);
                             const apart = n > 1 ? `, ${Math.max(0, calls[n - 1].at - calls[n - 2].at)} ms apart` : '';
                             if (check.op !== 'atLeast' && n > want) {
                                 line.state = 'bad';
-                                line.detail = `${n} sent${apart}`;
+                                line.detail = `${sent}${apart}`;
                             } else if (check.op === 'atLeast' && n >= want) {
                                 line.state = 'ok';
-                                line.detail = `${n} sent`;
+                                line.detail = sent;
                             } else {
                                 const holds = check.op === 'exactly' || check.op === undefined ? n === want : check.op === 'atMost';
                                 line.state = !over ? 'waiting' : holds ? 'ok' : 'bad';
-                                line.detail = over ? `${n} sent` : `${n} so far`;
+                                line.detail = over ? sent : `${sent.replace(' sent', ' so far')}`;
                             }
                             return line;
                         }
@@ -4112,8 +4120,14 @@
         applyState({ active: state.active, rules, tab, settings, version: state.version, regexVerdicts });
     }
 
+    let workerTold = false;
     /** Hand a state on: the background's, with what this frame adds (a panel looking, held calls). */
     function applyState(state) {
+        // Feature 8: calls of a site's own worker belong to no tab. Said once.
+        if (!workerTold && state.tab && Object.keys(state.tab).length > 0 && window === window.top && window.navigator.serviceWorker && window.navigator.serviceWorker.controller) {
+            workerTold = true;
+            tabEvent({ kind: 'worker' });
+        }
         appliedState = state;
         if (oracle) oracle.setTab(tools ? Object.assign({}, state.tab, tools.local()) : state.tab, state.settings);
         const summary = oracle ? oracle.setRules(state.rules, state.regexVerdicts) : { hasRules: false };

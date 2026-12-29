@@ -70,6 +70,18 @@
             if (body.value !== wasBody) out.body = body.value;
             return Object.keys(out).length > 0 ? out : undefined;
         }
+        // What a changed call meets next is said before it is sent.
+        const meets = h('p', { class: 'hint', role: 'status' });
+        let asked = 0;
+        const foretell = async () => {
+            const mine = ++asked;
+            const now = Object.assign({ url: c.url, method: c.method, headers: c.headers, body: c.body }, changes());
+            const a = await window.Kit.send({ type: 'whoAnswers', tabId: feed.tabId, call: now });
+            const r = a && a.rule;
+            if (mine === asked) meets.textContent = !r ? '' : r.type === 'block' ? `"${r.name}" will block it.` : r.type === 'redirect' ? `"${r.name}" will send it somewhere else.` : r.real ? `"${r.name}" will change the real answer.` : `"${r.name}" will answer it. It does not reach the server.`;
+        };
+        let soon = null;
+        if (!answer) { for (const i of [url, method, headers, body]) i.addEventListener('input', () => { clearTimeout(soon); soon = setTimeout(foretell, 200); }); foretell(); }
         const release = (reply) => { feed.release(c.id, reply); opened.delete(c.id); drawHeld(); };
         const send = (action) => release(answer
             ? { action: 'go', response: body.value !== wasBody || Number(status.value) !== r.status || headers.value !== wasHeaders ? { status: Number(status.value), headers: readHeaders(headers.value), body: body.value !== wasBody ? body.value : text } : undefined }
@@ -92,7 +104,7 @@
         const li = h('li', { class: 'card stack', id: 'held-' + c.id }, h('div', { class: 'bar' }, h('strong', { class: 'mono' }, `${answer ? 'Answer' : 'Request'} held: ${c.method} ${pathOf(c.url)}`), left),
             answer ? field('Status', status) : [field('Address', url), field('Method', method)],
             field('Headers', headers, answer ? undefined : 'Cookie and Origin are the browser\'s and cannot be changed.'),
-            text === null && answer ? h('p', { class: 'hint' }, 'This answer is not text, so it cannot be edited.') : field('Body', body),
+            text === null && answer ? h('p', { class: 'hint' }, 'This answer is not text, so it cannot be edited.') : field('Body', body), !answer && meets,
             h('div', { class: 'bar' }, btn(answer ? 'Give it to the page' : 'Send', () => send('go'), { class: 'btn primary' }), !answer && btn('Send twice at once', twice), !answer && btn('Answer from here', here), btn('Fail it', () => release({ action: 'fail' })), btn('Make this a rule', asRule)));
         return li;
     }
@@ -335,8 +347,8 @@
     function drawTools() {
         const box = $('tools');
         const t = P.world.tab;
-        if (box.hidden || (box.contains(document.activeElement) && box.children.length > 0 && box.dataset.for === JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, P.against.state()]))) return;
-        box.dataset.for = JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, P.against.state()]);
+        if (box.hidden || (box.contains(document.activeElement) && box.children.length > 0 && box.dataset.for === JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, t && t.inherit, P.against.state()]))) return;
+        box.dataset.for = JSON.stringify([t && t.live, t && t.ready, t && !!t.record, t && !!t.shaky, t && t.inherit, P.against.state()]);
         const host = hostOf(P.feed.url || (t && t.url) || '');
         const tool = (title, text, ...buttons) => h('section', { class: 'card stack' }, h('h2', {}, title), h('p', { class: 'hint' }, text), h('div', { class: 'bar' }, buttons));
         const site = (listName, on, name, after) => h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': `${name} on ${host}`, disabled: !host, onclick: async () => { if (await ask({ type: 'setSite', list: listName, site: host, on: !on })) { if (after) toast(after, { undoText: 'Reload', undo: () => chrome.tabs.reload(P.feed.tabId) }); P.refresh(); } } }, on ? 'On' : 'Off');
@@ -349,6 +361,7 @@
             tool('Shaky network', 'Some calls fail or slow down by chance, to see how the page copes.', btn(t && t.shaky ? 'Change or stop' : 'Set up', shaky, { id: 'shakySet' })),
             tool('Live connections', `See and change WebSocket messages on ${host || 'this site'}. While this is off, the site's WebSocket is Chrome's own.`, site('live', !!(t && t.live), 'Live connections', 'Reload the page for this to take effect.')),
             tool('Keep the last 50 calls ready', `For a bug report made after something broke on ${host || 'this site'}. Kept in the tab's memory only, and gone on the next load.`, site('ready', !!(t && t.ready), 'Keep the last 50 calls ready')),
+            tool('Windows this tab opens', 'They start clean, unless this is on: then they get what this tab has just for now, its scenario and its environment.', h('button', { type: 'button', class: 'switch', id: 'inherit', role: 'switch', 'aria-checked': String(!!(t && t.inherit)), 'aria-label': 'Windows this tab opens get the same', onclick: async () => { if (await ask({ type: 'setInherit', tabId: P.feed.tabId, on: !(t && t.inherit) })) P.refresh(); } }, t && t.inherit ? 'On' : 'Off')),
             tool('Is it SpliceTap that broke this page?', 'Load the page once without any of it, and see.', btn('Reload without SpliceTap', bare, { id: 'bare' })));
     }
 

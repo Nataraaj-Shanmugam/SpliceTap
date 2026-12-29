@@ -358,6 +358,56 @@
             answersSay);
         faultBox.before(answersBox);
 
+        // Feature 19: the content of an answer is shared by every scenario that uses the rule.
+        const usedSay = el('span', { id: 'tmUsedSay' });
+        const usedPick = el('select', { id: 'tmUsedPick', 'aria-label': 'Which scenario' });
+        const usedBox = el('div', { class: 'tm-field tm-bar tm-gone', id: 'tmUsedBy' }, usedSay, usedPick, button('Save as a new answer for this scenario only', () => saveForScenario(), { id: 'tmForScenario' }));
+        answersBox.prepend(usedBox);
+        function usedBy(work) {
+            const id = ruleId;
+            const all = ((work && work.scenarios) || []).filter((s) => id && ((s.rules || []).includes(id) || (s.answers && s.answers[id] !== undefined)));
+            scenarios = all;
+            usedBox.classList.toggle('tm-gone', all.length === 0);
+            if (all.length === 0) return;
+            usedSay.textContent = `Used by ${all.length} ${all.length === 1 ? 'scenario' : 'scenarios'}: ${all.slice(0, 3).map((s) => s.name).join(', ')}${all.length > 3 ? ' and more' : ''}. What you change here changes in ${all.length === 1 ? 'it' : 'all of them'}, and wherever else the rule is on.`;
+            usedPick.replaceChildren(...options(all.map((s) => [s.id, s.name])));
+            const now = work.browser && work.browser.scenario;
+            if (all.some((s) => s.id === now)) usedPick.value = now;
+            usedPick.classList.toggle('tm-gone', all.length === 1);
+        }
+        function saveForScenario() {
+            const scenario = scenarios.find((s) => s.id === usedPick.value) || scenarios[0];
+            if (!scenario || !leaveCurrent()) return;
+            if (state.answers.length >= ANSWERS_MAX) { say(`At most ${ANSWERS_MAX} answers in one rule.`); return; }
+            const edited = clone(state.answers[state.current]);
+            const was = state.loaded.find((a) => a.id === edited.id);
+            if (was) state.answers[state.current] = clone(was); // the shared one stays as it was
+            edited.id = newId();
+            let name = scenario.name.slice(0, 50);
+            for (let n = 2; state.answers.some((a) => a.name === name); n++) name = `${scenario.name.slice(0, 45)} ${n}`;
+            edited.name = name;
+            state.answers.push(edited);
+            state.current = state.answers.length - 1;
+            state.forScenario = { id: scenario.id, answer: edited.id };
+            drawAnswers();
+            ed.fillAnswer(edited);
+            changed();
+            ed.save();
+        }
+        /** The rule is stored: the scenario gets its own answer. Said when that fails. */
+        async function saved(rule) {
+            const mine = state.forScenario;
+            if (!mine || !rule || !((rule.response && rule.response.variants) || []).some((a) => a.id === mine.answer)) return null;
+            const got = await ed.send({ type: 'getWork' });
+            const scenario = got && got.work && got.work.scenarios.find((s) => s.id === mine.id);
+            const answer = scenario ? await ed.send({ type: 'saveScenario', scenario: Object.assign({}, scenario, { answers: Object.assign({}, scenario.answers, { [rule.id]: mine.answer }) }) }) : { error: 'That scenario no longer exists' };
+            if (!answer || answer.success === false || answer.error) return `The rule has the new answer, but the scenario does not use it yet: ${(answer && answer.error) || 'it could not be saved'}`;
+            state.forScenario = null;
+            return null;
+        }
+        let scenarios = [];
+        let ruleId = null;
+
         function newId() {
             let n = state.answers.length + 1;
             while (state.answers.some((a) => a.id === 'a' + n)) n++;
@@ -458,8 +508,38 @@
                 }
                 put(Json()[how](area.value));
             };
-            const bar = el('div', { class: 'tm-bar' }, button('Format', () => lay('format')), button('Minify', () => lay('minify')), ...(extras || []));
-            box.before(bar);
+            const wanted = el('input', { type: 'search', 'aria-label': 'Find in this text', placeholder: 'Find in this text', id: id + 'Find' });
+            const finder = el('div', { class: 'tm-bar tm-gone', role: 'search' }, wanted, button('Next', () => next(false)), button('Previous', () => next(true)));
+            /** The next place holding what is typed, whatever its case, from where the cursor is; round the end. */
+            const next = (back) => {
+                const what = wanted.value.toLowerCase();
+                if (what === '') return;
+                const text = area.value.toLowerCase();
+                let at = back ? (area.selectionStart > 0 ? text.lastIndexOf(what, area.selectionStart - 1) : -1) : text.indexOf(what, area.selectionEnd > area.selectionStart ? area.selectionStart + 1 : area.selectionStart);
+                if (at === -1) at = back ? text.lastIndexOf(what) : text.indexOf(what);
+                if (at === -1) { note.textContent = `"${wanted.value}" is not in it.`; return; }
+                let count = 0;
+                let nth = 0;
+                for (let i = text.indexOf(what); i !== -1; i = text.indexOf(what, i + what.length)) { count++; if (i <= at) nth = count; }
+                area.setSelectionRange(at, at + what.length);
+                const line = area.value.slice(0, at).split('\n').length;
+                const lines = area.value.split('\n').length;
+                area.scrollTop = Math.max(0, (area.scrollHeight / lines) * (line - 1) - area.clientHeight / 2);
+                note.textContent = `${nth} of ${count}, line ${line}`;
+            };
+            wanted.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); next(e.shiftKey); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); find(false); }
+            });
+            const findButton = button('Find', () => find(finder.classList.contains('tm-gone')), { 'aria-expanded': 'false' });
+            const find = (on) => {
+                finder.classList.toggle('tm-gone', !on);
+                findButton.setAttribute('aria-expanded', String(on));
+                (on ? wanted : area).focus();
+            };
+            const bar = el('div', { class: 'tm-bar' }, button('Format', () => lay('format')), button('Minify', () => lay('minify')), findButton, ...(extras || []));
+            area.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); find(true); } });
+            box.before(bar, finder);
             box.after(note);
             let shown = -1;
             const draw = () => {
@@ -578,7 +658,7 @@
         const kindBox = el('div', { class: 'tm-field', id: 'tmKindPart', 'data-types': 'mock' },
             field('tmKind', 'The body is', kind),
             el('div', { id: 'tmGqlPart', class: 'tm-row' }, field('tmGqlData', 'data (JSON)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false' })), field('tmGqlErrors', 'errors (JSON list)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false', placeholder: '[{"message": "Not found"}]' }))),
-            el('div', { id: 'tmFilePart' }, field('tmFile', 'File, up to 25 MB', fileInput), fileSay, el('div', { class: 'tm-row' }, field('tmFileType', 'Content type', el('input', { type: 'text', dir: 'ltr' })), field('tmFileDownload', 'Download name (optional)', el('input', { type: 'text' })))),
+            el('div', { id: 'tmFilePart' }, field('tmFile', 'File, up to 25 MB (or drop one here)', fileInput), fileSay, el('div', { class: 'tm-row' }, field('tmFileType', 'Content type', el('input', { type: 'text', dir: 'ltr' })), field('tmFileDownload', 'Download name (optional)', el('input', { type: 'text' })))),
             el('div', { id: 'tmPiecesPart' }, field('tmPieces', 'Pieces', pieces.box), el('div', { class: 'tm-row' }, field('tmPiecesEnd', 'Then', el('select', {}, ...options([['close', 'End'], ['break', 'Break off'], ['open', 'Stay open']]))), field('tmPiecesRepeat', 'Play it (times)', el('input', { type: 'number', min: 1, max: 1000, value: 1 })))));
         ($('tmRefField') || $('tmBodyField')).before(kindBox); // a captured answer stays right above the body
         const seedBox = field('tmSeed', 'Same data every time (seed)', el('input', { type: 'text', maxlength: 100 }), 'With any text here, values such as {{guid}} come out the same on every load.');
@@ -586,8 +666,20 @@
         // Asked for only where it means something.
         seedBox.classList.add('tm-gone');
 
-        fileInput.addEventListener('change', async () => {
-            const file = fileInput.files && fileInput.files[0];
+        // A file dropped anywhere on the answer is the answer.
+        for (const part of [kindBox, wholeRow('tmBody')]) {
+            part.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+            part.addEventListener('drop', (e) => {
+                const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (!file) return;
+                e.preventDefault();
+                kind.value = 'file';
+                kind.dispatchEvent(new Event('change', { bubbles: true }));
+                keepFile(file);
+            });
+        }
+        fileInput.addEventListener('change', () => keepFile(fileInput.files && fileInput.files[0]));
+        async function keepFile(file) {
             if (!file) return;
             if (file.size > 25 * 1024 * 1024) { fileSay.textContent = 'This file is larger than 25 MB.'; return; }
             fileSay.textContent = `Keeping ${file.name}…`;
@@ -610,7 +702,7 @@
             } catch (error) {
                 fileSay.textContent = `The file could not be kept: ${error.message}`;
             }
-        });
+        }
         function drawFile() {
             const f = state.file;
             fileSay.textContent = f ? `${f.name || 'A file'}, ${f.size < 1024 ? f.size + ' bytes' : f.size < 1048576 ? Math.round(f.size / 1024) + ' KB' : (f.size / 1048576).toFixed(1) + ' MB'}. SpliceTap keeps its own copy${f.date ? `, from ${new Date(f.date).toLocaleDateString()}` : ''}.` : 'No file chosen yet.';
@@ -759,6 +851,10 @@
 
             const res = r.response || {};
             state.answers = Array.isArray(res.variants) && res.variants.length > 0 ? clone(res.variants) : [Object.assign({ id: 'a1', name: 'Answer 1' }, clone(res))];
+            state.loaded = clone(state.answers);
+            state.forScenario = null;
+            ruleId = r.id || null;
+            usedBy(null);
             state.active = Math.max(0, state.answers.findIndex((a) => a.id === res.active));
             state.current = state.active;
             order.value = res.steps ? 'steps' : '';
@@ -965,7 +1061,7 @@
 
         const LISTS = Object.keys(lists);
         return {
-            fill, apply, fillAnswer, readAnswer, visibility, refresh, hold,
+            fill, apply, fillAnswer, readAnswer, visibility, refresh, hold, usedBy, saved,
             answers: () => state.answers.length,
             capture() {
                 const out = { state: clone(state), lists: {} };

@@ -994,7 +994,7 @@
         else if (rule.refused === true) one.by = 'refused';
         if (main) {
             seen.rule = one;
-            if (typeof notes === 'string') seen.note = notes;
+            if (typeof notes === 'string') seen.note = seen.note && notes ? `${notes}. ${seen.note}` : notes || seen.note;
         } else {
             seen.with = seen.with || [];
             seen.with[seen.with.length] = one;
@@ -3069,7 +3069,8 @@
         join: joinText,
         plainHeaders,
         plainRecord: (record) => objectAssign({}, record),
-        upper: (text) => reflectApply(stringToUpperCase, text, [])
+        upper: (text) => reflectApply(stringToUpperCase, text, []),
+        lower
     }) : null;
 
     // --- INTERCEPTOR: FETCH ---
@@ -5129,6 +5130,11 @@
                     runXhrPipeline(call, body, () => pipeline.whole(call, taken));
                     return undefined;
                 }
+            }
+
+            if (tmState._whole && pipeline && !requestIsAsync && seen !== null) {
+                const wanted = pipeline.takesWhole(xhrCall(body));
+                if (wanted && (wanted.request || wanted.reply)) seen.note = 'Not paused: a synchronous request cannot wait';
             }
 
             // F3: the request-body pass, before the main first-match below,

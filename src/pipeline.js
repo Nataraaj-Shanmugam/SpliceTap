@@ -705,9 +705,24 @@
                     const value = got.value;
                     if (typeof value.url === 'string') out.url = h.resolveUrl(value.url);
                     if (typeof value.method === 'string') out.method = h.upper(value.method);
-                    if (value.headers !== null && typeof value.headers === 'object') out.headers = objectAssign(objectCreate(null), call.headers(), value.headers);
+                    let kept = '';
+                    if (value.headers !== null && typeof value.headers === 'object') {
+                        out.headers = objectAssign(objectCreate(null), call.headers());
+                        const names = objectKeys(value.headers);
+                        for (let i = 0; i < names.length; i++) {
+                            const name = h.lower(names[i]);
+                            if (name === 'cookie' || name === 'origin' || name === 'host' || name === 'referer') {
+                                kept += (kept === '' ? '' : ', ') + names[i];
+                                continue;
+                            }
+                            // One header, however either side writes its name.
+                            const had = objectKeys(out.headers);
+                            for (let j = 0; j < had.length; j++) if (h.lower(had[j]) === name) delete out.headers[had[j]];
+                            out.headers[names[i]] = `${value.headers[names[i]]}`;
+                        }
+                    }
                     if (value.body !== undefined) out.body = value.body !== null && typeof value.body === 'object' ? jsonStringify(value.body) : value.body;
-                    notes[0] = 'Request rewritten by code';
+                    notes[0] = 'Request rewritten by code' + (kept === '' ? '' : `. ${kept}: the browser's own, left as it was`);
                 }
             } else {
                 const rewritten = h.rewriteRequestBody(rule, call.bodyText, details(call, rule, notes));

@@ -23,6 +23,7 @@
         allowCodeResponses: 'Rules may run JavaScript that you wrote, inside the pages they match. Code that came in a file waits until you have read it.',
         observeNetworkRules: 'Header, query and block rules are carried out by Chrome. To count them, SpliceTap needs Chrome\'s "webRequest" permission; it only reads.',
         debugMode: 'Writes what SpliceTap does into the page\'s console.',
+        pageTag: 'A small "SpliceTap" tag in the corner of a page while it is being changed, with the scenario\'s name, so that nobody mistakes a picture of it for the real thing. The page can see it.',
         diagnostics: 'Versions, how many rules of each kind, and which settings are on. No address, name, header or answer is in it.'
     };
 

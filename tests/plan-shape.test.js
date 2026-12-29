@@ -54,6 +54,11 @@ describe('two recordings', () => {
         const again = visit().map((c) => ({ ...c, url: c.url.replace('qa.', 'staging.').replace('/71', '/9071'), text: c.text.replace(/\d+/g, (n) => String(Number(n) + 1)), ms: 130 }));
         expect(compareCalls(again)).toEqual({ rows: [], same: 3 });
     });
+    test('values too, when asked: each place once', () => {
+        const after = visit().map((c) => ({ ...c, text: c.text.replace(/"total":\d+/, '"total":50').replace('"A"', '"B"') }));
+        const { rows } = S.compareRecordings({ calls: visit() }, { calls: after }, { matcher, values: true });
+        expect(rows.map((r) => [r.kind, r.name, paths(r)])).toEqual([['changed', 'GET /orders/{id}', ['value total']], ['changed', 'GET /me', ['value name']]]);
+    });
     test('new, gone, more often, changed, slower', () => {
         const after = [call('GET', '/orders/71', { id: 71, sum: 5 }), call('GET', '/orders/72', { id: 72, sum: 6 }), call('GET', '/orders/73', { id: 73, sum: 6 }), call('POST', '/graphql', { data: { cart: { n: 1 } } }, { requestBody: '{"query":"query GetCart { cart { n } }"}', ms: 900 }), call('GET', '/offers', [])];
         const { rows } = compareCalls(after);

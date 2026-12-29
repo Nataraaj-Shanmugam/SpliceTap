@@ -1314,6 +1314,7 @@ class SpliceTapBackground {
      */
     async _groupMessage(request) {
         let outcome;
+        let undo;
         if (request.type === 'saveGroup') {
             const raw = request.group;
             if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -1329,6 +1330,7 @@ class SpliceTapBackground {
             outcome = await this.storage.toggleGroup(request.groupId, request.enabled);
         } else if (request.type === 'deleteGroup') {
             if (typeof request.groupId !== 'string') return { success: false, error: 'Group id is required' };
+            undo = this._keepUndo(this.rules.filter((r) => r.groupId === request.groupId).map((r) => r.id));
             outcome = await this.storage.deleteGroup(request.groupId, request.deleteRules === true);
         } else {
             if (typeof request.ruleId !== 'string' || !request.ruleId) return { success: false, error: 'Rule ID is required' };
@@ -1345,6 +1347,7 @@ class SpliceTapBackground {
         await this.reloadRulesPreservingHits();
         const dnrWarning = await this._syncThenBroadcast();
         const answer = { success: true, groups: this.groups, dnrWarning };
+        if (undo) answer.undo = undo;
         if (outcome.group) answer.group = outcome.group;
         if (outcome.rule) answer.rule = this._ruleById(outcome.rule.id) || outcome.rule;
         if (outcome.deletedRuleIds) answer.deletedRuleIds = outcome.deletedRuleIds;

@@ -5,7 +5,7 @@
 (function () {
     'use strict';
 
-    const { h, put, ask, toast, menu, windowed, plural, prompt } = window.Kit;
+    const { h, put, ask, menu, windowed, plural, prompt } = window.Kit;
     const M = window.Manager;
     const D = window.SpliceTapDescribe;
     const DAY = 86400000;
@@ -193,7 +193,7 @@
             h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(g.enabled !== false), 'aria-label': `${g.name}: on`, onclick: async () => { await ask({ type: 'toggleGroup', groupId: g.id, enabled: g.enabled === false }); await M.refresh(); fill(); } }),
             h('span', { style: 'flex:1' }, `${g.name} (${M.state.rules.filter((r) => r.groupId === g.id).length})`),
             h('button', { type: 'button', class: 'btn', onclick: async () => { const name = await prompt('Rename the folder', 'Name', g.name); if (name && await ask({ type: 'saveGroup', group: Object.assign({}, g, { name: name.trim() }) })) { await M.refresh(); fill(); } } }, 'Rename'),
-            h('button', { type: 'button', class: 'btn', onclick: async () => { if (await ask({ type: 'deleteGroup', groupId: g.id })) { toast(`The folder "${g.name}" is gone. Its rules stay.`); await M.refresh(); fill(); } } }, 'Remove'))));
+            h('button', { type: 'button', class: 'btn', onclick: async () => { const answer = await ask({ type: 'deleteGroup', groupId: g.id }); if (answer) { M.undo(answer, `The folder "${g.name}" is gone. Its rules stay.`, fill); await M.refresh(); fill(); } } }, 'Remove'))));
         fill();
         await window.Kit.dialog({ title: 'Folders', body: [h('p', { class: 'hint' }, 'A folder that is off switches off every rule in it.'), body, h('button', { type: 'button', class: 'btn', onclick: async () => { await newGroup(); fill(); } }, 'New folder')] });
     }

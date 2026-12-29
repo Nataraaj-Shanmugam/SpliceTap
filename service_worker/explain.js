@@ -145,6 +145,16 @@ export const EXPLAIN_MESSAGES = {
         return { layer, message, closest: result.closest, general, scenario: setup.scenario ? setup.scenario.name : null };
     },
 
+    /** Feature 20: what a held call, as it is edited now, will meet when it is let go. */
+    whoAnswers(request) {
+        const call = request.call || {};
+        let pageHost = '';
+        try { pageHost = new URL(this._tabUrls.get(request.tabId) || '').hostname; } catch (e) { /* no page */ }
+        const rules = this.isActive ? this._tabSetup(request.tabId).rules.filter((r) => ['mock', 'block', 'redirect'].includes(r.type || 'mock')) : [];
+        const rule = Matcher.findMatchingRule(rules, { url: String(call.url), method: String(call.method || 'GET').toUpperCase(), headers: call.headers || {}, bodyText: typeof call.body === 'string' ? call.body : undefined, pageHost, resourceType: 'fetch-xhr' });
+        return { rule: rule ? { id: rule.id, name: rule.name, type: rule.type || 'mock', real: !!rule.response && rule.response.mode === 'patch' } : null };
+    },
+
     /** "Calls that nearly matched": the panel sends the calls it holds. */
     nearMisses(request) {
         const rule = this._ruleById(request.ruleId);

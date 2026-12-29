@@ -111,7 +111,7 @@ export const workspaceMethods = {
                 const from = isTab(tab && tab.openerTabId) ? this.work.tab(tab.openerTabId) : null;
                 if (!from || from.inherit !== true || !isTab(tab.id)) return;
                 const copy = JSON.parse(JSON.stringify(from));
-                for (const field of ['documentId', 'url', 'changed', 'kinds', 'totals', 'shakable', 'kept', 'off', 'bareLoads']) delete copy[field];
+                for (const field of ['documentId', 'url', 'changed', 'kinds', 'totals', 'shakable', 'worker', 'kept', 'off', 'bareLoads']) delete copy[field];
                 this.work.tabs[String(tab.id)] = copy;
                 return this._tabChanged(tab.id);
             }));
@@ -467,6 +467,7 @@ export const workspaceMethods = {
             problems: setup.problems,
             now: tab.now || [],
             inherit: tab.inherit === true,
+            worker: tab.worker === true,
             changed: tab.changed || 0,
             kinds: tab.kinds || {},
             total: Math.max(totals, tab.changed || 0),
@@ -531,6 +532,8 @@ export const workspaceMethods = {
             } else if (event.kind === 'paused' && ruleId) {
                 tab.paused = Array.from(new Set((tab.paused || []).concat(ruleId))).slice(0, 100);
                 badge = true;
+            } else if (event.kind === 'worker') {
+                tab.worker = true;
             } else if (event.kind === 'reload') {
                 tab.needsReload = true;
             } else if (event.kind === 'coverage' && Number.isInteger(event.used) && Number.isInteger(event.total)) {

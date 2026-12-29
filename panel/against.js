@@ -60,6 +60,7 @@
         let line = Promise.resolve();
         const box = h('div', { class: 'stack' });
         let showing = false;
+        let values = false;
 
         const ruleOf = (id) => world.rules.find((r) => r.id === id);
         const wanted = (c) => c.done && !c.failed && c.left === false && c.rule && c.rule.type === 'mock' && !c.rule.by
@@ -94,7 +95,7 @@
                 if (real.failed || (real.status && real.text === undefined && c.method !== 'HEAD')) Object.assign(row, { state: 'could-not', note: real.failed || 'The real answer is not text, or is too large.' });
                 else {
                     row.real = { status: real.status, type, text: real.text || '' };
-                    const result = Shape.compareAnswers({ status: c.status, type: (c.headers2 || {})['content-type'], text: c.text || '' }, row.real, { ignore: (world.work && world.work.ignored && world.work.ignored[c.rule.id]) || [] });
+                    const result = Shape.compareAnswers({ status: c.status, type: (c.headers2 || {})['content-type'], text: c.text || '' }, row.real, { values, ignore: (world.work && world.work.ignored && world.work.ignored[c.rule.id]) || [] });
                     Object.assign(row, { state: !result.could ? 'could-not' : result.differences.length > 0 ? 'differs' : 'same', note: result.note, differences: result.differences, ms: real.ms });
                 }
             }
@@ -127,7 +128,7 @@
             if (!showing) return;
             const order = ['differs', 'could-not', 'skipped', 'same'];
             const all = Array.from(rows.values()).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
-            put(box, h('p', { role: 'status', id: 'againstSaid' }, summary()), h('ul', { class: 'plain stack' }, all.map((r) => h('li', { class: `card stack${r.state === 'differs' ? ' caution' : ''}` },
+            put(box, h('p', { role: 'status', id: 'againstSaid' }, summary()), h('label', {}, h('input', { type: 'checkbox', id: 'againstValues', checked: values, onchange: (e) => { values = e.target.checked; asked = new Set(); rows.clear(); look(); draw(); changed(); } }), ' Compare the values too, not only the shape'), h('ul', { class: 'plain stack' }, all.map((r) => h('li', { class: `card stack${r.state === 'differs' ? ' caution' : ''}` },
                 h('div', { class: 'bar' }, h('strong', {}, r.name, r.answer ? `, ${r.answer}` : ''), h('span', { class: 'chip' }, { same: 'Same shape', differs: plural(r.differences.length, 'difference'), 'could-not': 'Could not compare', skipped: 'Not asked' }[r.state])),
                 h('p', { class: 'mono hint' }, r.call), r.note && h('p', {}, r.note),
                 r.differences.length > 0 && list(r.differences, (d) => [
