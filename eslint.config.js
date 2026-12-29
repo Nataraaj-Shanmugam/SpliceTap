@@ -9,7 +9,7 @@
 
 module.exports = [
     {
-        ignores: ['node_modules/**', 'dist/**', 'docs/**', '.claude/**', 'content/*.bundle.js']
+        ignores: ['node_modules/**', 'dist/**', 'docs/**', 'vendor/**', '.claude/**', 'content/*.bundle.js']
     },
     {
         files: ['**/*.js'],

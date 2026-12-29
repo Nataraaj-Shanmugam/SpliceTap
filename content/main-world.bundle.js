@@ -2142,6 +2142,7 @@
      */
     function createSockets(h) {
         const apply = h.apply;
+        const later = h.later; // the page's own setTimeout, called plainly
         const define = Object.defineProperty;
         const describe = Object.getOwnPropertyDescriptor;
         const stands = new WeakMap();
@@ -2173,7 +2174,7 @@
 
         const fire = (s, event) => apply(dispatchEvent, s.target, [event]);
         const clock = (s, fn, ms) => {
-            const timer = h.later(() => { if (s.state !== CLOSED) fn(); }, ms);
+            const timer = later(() => { if (s.state !== CLOSED) fn(); }, ms);
             s.timers.push(timer);
         };
         const sizeOf = (data) => (typeof data === 'string' ? data.length : data && (data.byteLength || data.size) || 0);
@@ -2390,7 +2391,7 @@
             }
             // Never connected, or a script: nobody else will say it closed.
             const failed = before === CONNECTING;
-            const timer = h.later(() => ended(s, failed ? 1006 : (code === undefined ? 1005 : Number(code)), failed ? '' : (reason === undefined ? '' : `${reason}`), !failed, failed), 0);
+            const timer = later(() => ended(s, failed ? 1006 : (code === undefined ? 1005 : Number(code)), failed ? '' : (reason === undefined ? '' : `${reason}`), !failed, failed), 0);
             s.timers.push(timer);
         }
 

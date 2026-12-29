@@ -70,7 +70,7 @@ describe('live connections', () => {
                 class Mine extends WebSocket { hello() { return this.readyState; } }
                 const mine = new Mine(url);
                 const errors = [
-                    err(() => WebSocket(url)), err(() => new WebSocket()), err(() => new WebSocket('ws://foo bar.com/')), err(() => new WebSocket('mailto:a@b.c')),
+                    err(() => WebSocket(url)), err(() => new WebSocket()), err(() => new WebSocket('ws://[bad/')), err(() => new WebSocket('mailto:a@b.c')),
                     err(() => new WebSocket(url + '/#test')), err(() => new WebSocket(url, 'a b')), err(() => new WebSocket(url, ['x', 'x'])), err(() => s.send('early')),
                     err(() => s.close(999)), err(() => s.close(1000, 'x'.repeat(124)))
                 ];
@@ -196,7 +196,7 @@ async function startShop() {
         if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return; }
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end(`<!doctype html><meta charset="utf-8"><title>Shop</title><ul id="list"></ul><p id="order"></p><p id="big"></p><script>
-            const API = 'http://127.0.0.1:${api.address().port}';
+            const API = 'http://127.0.0.1:${apiPort}';
             const xhr = (u) => new Promise((ok, no) => { const x = new XMLHttpRequest(); x.open('GET', API + u); x.onload = () => ok(JSON.parse(x.responseText)); x.onerror = no; x.send(); });
             (async () => {
                 try {
@@ -214,6 +214,7 @@ async function startShop() {
         </script>`);
     });
     await new Promise((r) => api.listen(0, '127.0.0.1', r));
+    const apiPort = api.address().port;
     await new Promise((r) => app.listen(0, '127.0.0.1', r));
     return {
         url: `http://127.0.0.1:${app.address().port}/`,
