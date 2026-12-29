@@ -118,27 +118,300 @@
      * {{randomString:20}} returned 11 characters, and {{randomString}} was
      * occasionally shorter than 10 when the float had trailing zeros.
      */
-    function randomString(length) {
+    function randomString(length, random) {
         const n = mathMin(mathMax(0, length || 0), MAX_RANDOM_STRING);
         let out = '';
-        for (let i = 0; i < n; i++) out += ALPHANUMERIC[Math.floor(Math.random() * ALPHANUMERIC.length)];
+        for (let i = 0; i < n; i++) out += ALPHANUMERIC[Math.floor(random() * ALPHANUMERIC.length)];
         return out;
     }
 
     // 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx' with each x and y a random hex digit.
-    function randomGuid() {
+    function randomGuid(random) {
         const template = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx';
         let out = '';
         for (let i = 0; i < template.length; i++) {
             const c = template[i];
             if (c === 'x' || c === 'y') {
-                const r = Math.random() * 16 | 0;
+                const r = random() * 16 | 0;
                 const v = c === 'x' ? r : (r & 0x3 | 0x8);
                 out += v.toString(16);
             } else {
                 out += c;
             }
         }
+        return out;
+    }
+
+    // --- Feature 10: answers that fill themselves in ---------------------------
+    //
+    // {{request.query.page}}  {{request.body.user.id}}  {{request.header.x-id}}
+    // {{request.path}}  {{date:+30d}}  {{date:+30d|DD MMM YYYY}}  {{timestamp:-2h}}
+    // {{counter}}  {{counter:100}}  {{in.name}}  {{us.phone}}  {{amount}}
+    // {{#repeat 200}} ... {{index}} ... {{/repeat}}
+    //
+    // A quoted value that is one token and nothing else keeps the type of what
+    // it stands for: "id": "{{request.body.user.id}}" becomes "id": 7. There
+    // are no conditions and no arithmetic, on purpose; code answers do those.
+
+    const REPEAT_MAX = 10000;
+    const REPEAT_BYTES_MAX = 10 * 1024 * 1024;
+    const HAS_NEW_TOKEN = /{{(?:#repeat|index}}|number}}|counter|amount}}|in\.|us\.|request\.(?:query|body|header|path)|(?:date|timestamp):)/;
+    const RE_REPEAT_OPEN = /("?){{#repeat (\d+)}}\1/g;
+    const RE_NEW_TOKEN = /("?){{(index|number|counter(?::\d+)?|amount|(?:in|us)\.[A-Za-z]+|request\.path|request\.(?:query|header|body)(?:\.[^{}"\\]+|\[[^{}"\\]+)?|(?:date|timestamp):[^{}"\\]+)}}("?)/g;
+
+    // Every list is made up. US phones use the 555-0100 to 555-0199 block kept
+    // for fiction; Indian ones start with 5, which no Indian mobile does; mail
+    // goes to example.com, which nobody can own.
+    const PEOPLE = {
+        __proto__: null,
+        in: {
+            __proto__: null,
+            first: ['Aarav', 'Ananya', 'Arjun', 'Diya', 'Farhan', 'Gurpreet', 'Ishita', 'Karthik', 'Kavya', 'Lakshmi', 'Meera', 'Nikhil', 'Priya', 'Rahul', 'Rohan', 'Sana', 'Sneha', 'Suresh', 'Vikram', 'Zoya'],
+            last: ['Banerjee', 'Das', 'Desai', 'Fernandes', 'Gupta', 'Iyer', 'Joshi', 'Khan', 'Kumar', 'Menon', 'Mishra', 'Nair', 'Patel', 'Pillai', 'Rao', 'Reddy', 'Shah', 'Sharma', 'Singh', 'Verma'],
+            street: ['MG Road', 'Station Road', 'Lake View Road', 'Temple Street', 'Market Road', 'Park Street', 'Ring Road', 'Gandhi Nagar', 'Nehru Marg', 'Hill Road'],
+            city: [['Bengaluru', 'Karnataka', '560'], ['Chennai', 'Tamil Nadu', '600'], ['Mumbai', 'Maharashtra', '400'], ['Pune', 'Maharashtra', '411'], ['Hyderabad', 'Telangana', '500'], ['Kolkata', 'West Bengal', '700'], ['Delhi', 'Delhi', '110'], ['Jaipur', 'Rajasthan', '302'], ['Kochi', 'Kerala', '682'], ['Ahmedabad', 'Gujarat', '380']],
+            company: ['Sunrise Traders', 'Blue Lotus Foods', 'Deccan Textiles', 'Coastal Spices', 'Monsoon Labs', 'Banyan Stores']
+        },
+        us: {
+            __proto__: null,
+            first: ['Aiden', 'Alice', 'Ben', 'Carla', 'David', 'Ella', 'Ethan', 'Grace', 'Henry', 'Isabel', 'Jack', 'Kate', 'Liam', 'Maria', 'Noah', 'Olivia', 'Paul', 'Rosa', 'Sam', 'Tessa'],
+            last: ['Adams', 'Baker', 'Brooks', 'Carter', 'Cruz', 'Davis', 'Evans', 'Garcia', 'Hill', 'Johnson', 'Kelly', 'Lee', 'Lopez', 'Miller', 'Nguyen', 'Parker', 'Reed', 'Smith', 'Turner', 'Young'],
+            street: ['Maple Street', 'Oak Avenue', 'Main Street', 'Cedar Lane', 'Lake Drive', 'Hill Road', 'Park Avenue', 'River Road', 'Elm Street', 'Sunset Boulevard'],
+            city: [['Austin', 'TX', '787'], ['Boston', 'MA', '021'], ['Chicago', 'IL', '606'], ['Denver', 'CO', '802'], ['Portland', 'OR', '972'], ['Seattle', 'WA', '981'], ['Atlanta', 'GA', '303'], ['Phoenix', 'AZ', '850'], ['Miami', 'FL', '331'], ['Columbus', 'OH', '432']],
+            company: ['Northwind Goods', 'Harbor Foods', 'Summit Supply', 'Blue Door Books', 'Prairie Tools', 'Maple Works']
+        }
+    };
+    const PERSON_FIELDS = ['name', 'firstName', 'lastName', 'phone', 'email', 'amount', 'address', 'city', 'state', 'postcode', 'company'];
+    const stringLower = uncurryThis(String.prototype.toLowerCase);
+    const NativeDate = Date;
+    const NativeURLClass = typeof URL === 'function' ? URL : null;
+
+    function digits(count, random) {
+        let out = '';
+        for (let i = 0; i < count; i++) out += Math.floor(random() * 10);
+        return out;
+    }
+    function pick(list, random) {
+        return list[Math.floor(random() * list.length)];
+    }
+    function money(random) {
+        return Math.floor(random() * 9999900 + 100) / 100;
+    }
+    // 1234567.5 as 12,34,567.50 (India) or 1,234,567.50 (US).
+    function grouped(value, set) {
+        const text = value.toFixed(2);
+        const whole = stringSlice(text, 0, -3);
+        let out = stringSlice(whole, -3);
+        const step = set === 'in' ? 2 : 3;
+        for (let rest = stringSlice(whole, 0, -3); rest !== ''; rest = stringSlice(rest, 0, -step)) {
+            out = stringSlice(rest, -step) + ',' + out;
+        }
+        return out + stringSlice(text, -3);
+    }
+    function person(set, field, random) {
+        const from = PEOPLE[set];
+        if (field === 'name') return pick(from.first, random) + ' ' + pick(from.last, random);
+        if (field === 'firstName') return pick(from.first, random);
+        if (field === 'lastName') return pick(from.last, random);
+        if (field === 'email') return stringLower(pick(from.first, random)) + '.' + stringLower(pick(from.last, random)) + digits(2, random) + '@example.com';
+        if (field === 'phone') return set === 'in' ? '+91 5' + digits(4, random) + ' ' + digits(5, random) : '+1 ' + (200 + Math.floor(random() * 700)) + '-555-01' + digits(2, random);
+        if (field === 'amount') return (set === 'in' ? '\u20b9' : '$') + grouped(money(random), set);
+        if (field === 'company') return pick(from.company, random);
+        const city = pick(from.city, random);
+        if (field === 'city') return city[0];
+        if (field === 'state') return city[1];
+        const postcode = city[2] + digits(set === 'in' ? 3 : 2, random);
+        if (field === 'postcode') return postcode;
+        return (1 + Math.floor(random() * 400)) + ' ' + pick(from.street, random) + ', ' + city[0] + ', ' + city[1] + ' ' + postcode;
+    }
+
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const RE_OFFSET = /^([+-]\d+)(min|h|d|w|mo|y)$/;
+    const RE_DATE_PART = /YYYY|YY|MMMM|MMM|MM|DD|HH|mm|ss/g;
+    const two = (n) => (n < 10 ? '0' : '') + n;
+
+    /** "+30d" or "+30d|DD MMM YYYY" as text, or null when it cannot be read. Days are the person's own (local time). */
+    function shiftedDate(kind, spec) {
+        const bar = stringIndexOf(spec, '|');
+        const offset = regexExec(RE_OFFSET, bar === -1 ? spec : stringSlice(spec, 0, bar));
+        if (offset === null) return null;
+        const n = nativeParseInt(offset[1], 10);
+        const unit = offset[2];
+        const at = new NativeDate(Date.now());
+        if (unit === 'min') at.setMinutes(at.getMinutes() + n);
+        else if (unit === 'h') at.setHours(at.getHours() + n);
+        else if (unit === 'd') at.setDate(at.getDate() + n);
+        else if (unit === 'w') at.setDate(at.getDate() + 7 * n);
+        else {
+            // 31 January plus one month is the last day of February.
+            const day = at.getDate();
+            at.setDate(1);
+            at.setMonth(at.getMonth() + (unit === 'y' ? 12 * n : n));
+            at.setDate(mathMin(day, new NativeDate(at.getFullYear(), at.getMonth() + 1, 0).getDate()));
+        }
+        if (NativeString(at.getTime()) === 'NaN') return null;
+        if (bar === -1) return kind === 'timestamp' ? at.toISOString() : at.getFullYear() + '-' + two(at.getMonth() + 1) + '-' + two(at.getDate());
+        return replaceAll(stringSlice(spec, bar + 1), RE_DATE_PART, (part) => {
+            if (part === 'YYYY') return NativeString(at.getFullYear());
+            if (part === 'YY') return stringSlice(NativeString(at.getFullYear()), -2);
+            if (part === 'MMMM') return MONTHS[at.getMonth()];
+            if (part === 'MMM') return stringSlice(MONTHS[at.getMonth()], 0, 3);
+            if (part === 'MM') return two(at.getMonth() + 1);
+            if (part === 'DD') return two(at.getDate());
+            if (part === 'HH') return two(at.getHours());
+            return two(part === 'mm' ? at.getMinutes() : at.getSeconds());
+        });
+    }
+
+    const hasOwnKey = uncurryThis(Object.prototype.hasOwnProperty);
+    /** A part of a value: ".user.id", ".items[0].sku". Undefined when it is not there. */
+    function readPart(value, path) {
+        const re = /\.([^.[\]]+)|\[(\d+)\]/g;
+        let at = value;
+        let end = 0;
+        for (let m = regexExec(re, path); m !== null; m = regexExec(re, path)) {
+            if (m.index !== end || at === null || typeof at !== 'object') return undefined;
+            const key = m[1] !== undefined ? m[1] : m[2];
+            if (!hasOwnKey(at, key)) return undefined;
+            at = at[key];
+            end = m.index + m[0].length;
+        }
+        return end === path.length ? at : undefined;
+    }
+
+    function requestPart(token, own) {
+        if (token === 'request.path') {
+            try { return new NativeURLClass(own.url).pathname; } catch (e) { return undefined; }
+        }
+        if (stringIndexOf(token, 'request.query') === 0) {
+            try {
+                const found = new NativeURLClass(own.url).searchParams.get(stringSlice(token, 14));
+                return found === null ? undefined : found;
+            } catch (e) { return undefined; }
+        }
+        if (stringIndexOf(token, 'request.header') === 0) {
+            const wanted = stringLower(stringSlice(token, 15));
+            const headers = own.headers;
+            const names = headers && typeof headers === 'object' ? Object.keys(headers) : [];
+            for (let i = 0; i < names.length; i++) if (stringLower(names[i]) === wanted) return NativeString(headers[names[i]]);
+            return undefined;
+        }
+        if (typeof own.bodyText !== 'string') return undefined;
+        const path = stringSlice(token, 12);
+        try {
+            const json = jsonParse(own.bodyText);
+            return path === '' ? json : readPart(json, path);
+        } catch (e) {
+            if (path === '') return own.bodyText;
+            try { // a form: name=value&...
+                const found = new URLSearchParams(own.bodyText).get(stringSlice(path, 1));
+                return found === null ? undefined : found;
+            } catch (e2) { return undefined; }
+        }
+    }
+
+    function fillRow(text, own, json, random, index) {
+        return replaceTokens(text, (token) => {
+            if (token === 'index') return index === null ? undefined : index;
+            if (token === 'number') return index === null ? undefined : index + 1;
+            if (token === 'amount') return money(random);
+            if (stringIndexOf(token, 'counter') === 0) {
+                const from = token.length > 8 ? nativeParseInt(stringSlice(token, 8), 10) : 1;
+                return typeof own.counter === 'function' ? from + own.counter() : from;
+            }
+            if (stringIndexOf(token, 'request.') === 0) {
+                const value = requestPart(token, own);
+                if (value === undefined && typeof own.onMissing === 'function') own.onMissing(token);
+                return value === undefined ? '' : value;
+            }
+            const colon = stringIndexOf(token, ':');
+            if (colon !== -1) {
+                const shifted = shiftedDate(stringSlice(token, 0, colon), stringSlice(token, colon + 1));
+                return shifted === null ? undefined : shifted;
+            }
+            const set = stringSlice(token, 0, 2);
+            const field = stringSlice(token, 3);
+            for (let i = 0; i < PERSON_FIELDS.length; i++) if (PERSON_FIELDS[i] === field) return person(set, field, random);
+            return undefined;
+        }, json);
+    }
+
+    // Each new token replaced by what valueOf(token) gives; undefined leaves it as written.
+    function replaceTokens(text, valueOf, json) {
+        let out = '';
+        let last = 0;
+        RE_NEW_TOKEN.lastIndex = 0;
+        for (let m = regexExec(RE_NEW_TOKEN, text); m !== null; m = regexExec(RE_NEW_TOKEN, text)) {
+            const at = m.index;
+            const resume = RE_NEW_TOKEN.lastIndex;
+            const value = valueOf(m[2]);
+            RE_NEW_TOKEN.lastIndex = resume;
+            if (value === undefined) continue;
+            const whole = json && m[1] === '"' && m[3] === '"';
+            let put;
+            if (whole && typeof value !== 'string') put = jsonStringify(value);
+            else {
+                const plain = value !== null && typeof value === 'object' ? jsonStringify(value) : NativeString(value);
+                put = m[1] + (json ? stringSlice(jsonStringify(plain), 1, -1) : plain) + m[3];
+            }
+            out += stringSlice(text, last, at) + put;
+            last = resume;
+            // A closing quote of one token may open nothing else: look again from it.
+            if (m[3] === '"' && !whole) { last--; out = stringSlice(out, 0, -1); RE_NEW_TOKEN.lastIndex = last; }
+        }
+        RE_NEW_TOKEN.lastIndex = 0;
+        return out + stringSlice(text, last);
+    }
+
+    const RE_CLOSE = /("?){{\/repeat}}\1/g;
+    function fillNewTokens(text, own, jsonContext, random) {
+        const first = regexExec(/^\s*[[{]/, text) !== null;
+        const json = jsonContext || first;
+        let out = '';
+        let from = 0;
+        for (;;) {
+            RE_REPEAT_OPEN.lastIndex = from;
+            const open = regexExec(RE_REPEAT_OPEN, text);
+            RE_REPEAT_OPEN.lastIndex = 0;
+            if (open === null) break;
+            const start = open.index + open[0].length;
+            RE_CLOSE.lastIndex = start;
+            const close = regexExec(RE_CLOSE, text);
+            RE_CLOSE.lastIndex = 0;
+            if (close === null) break;
+            let row = stringSlice(text, start, close.index);
+            // The quoted form, ["{{#repeat 3}}", {...}, "{{/repeat}}"], has a
+            // comma on each side of the row that belongs to the markers.
+            if (open[1] === '"') row = replaceAll(replaceAll(row, /^\s*,/g, () => ''), /,\s*$/g, () => '');
+            const commas = json && regexExec(/,\s*$/, row) === null && regexExec(/^\s*[[{"\d]/, row) !== null;
+            const count = nativeParseInt(open[2], 10);
+            if (count > REPEAT_MAX) throw new RangeError(`"repeat ${count}" is more than ${REPEAT_MAX} rows`);
+            out += fillRow(stringSlice(text, from, open.index), own, json, random, null);
+            let size = 0;
+            for (let i = 0; i < count; i++) {
+                const filled = fillRow(row, own, json, random, i);
+                size += filled.length;
+                if (size > REPEAT_BYTES_MAX) throw new RangeError('The repeated rows come to more than 10 MB');
+                out += (i > 0 && commas ? ',' : '') + filled;
+            }
+            from = close.index + close[0].length;
+        }
+        return out + fillRow(stringSlice(text, from), own, json, random, null);
+    }
+
+    const KNOWN = /^(?:timestamp|timestamp_ms|date|time|guid|randomInt(?::\d+)?|randomFloat|randomString(?::\d+)?|randomEmail|randomBool|request\.url|request\.method|index|number|counter(?::\d+)?|amount|request\.path|request\.(?:query|header)\.[^{}]+|request\.body(?:[.[][^{}]*)?|#repeat \d+|\/repeat|env\.[A-Za-z_][\w-]*)$/;
+    /** What is written like a placeholder but is none ("{{randmInt}}"): told before saving. */
+    function unknownPlaceholders(text) {
+        const out = [];
+        replaceAll(NativeString(text), /{{([^{}]*)}}/g, (whole, token) => {
+            const set = regexExec(/^(?:in|us)\.(\w+)$/, token);
+            const dated = regexExec(/^(date|timestamp):(.+)$/, token);
+            const known = regexExec(KNOWN, token) !== null
+                || (set !== null && PERSON_FIELDS.indexOf(set[1]) !== -1)
+                || (dated !== null && shiftedDate(dated[1], dated[2]) !== null);
+            if (!known && out.indexOf(whole) === -1) out[out.length] = whole;
+            return whole;
+        });
         return out;
     }
 
@@ -156,6 +429,11 @@
             const s = NativeString(value);
             return jsonContext ? stringSlice(jsonStringify(s), 1, -1) : s;
         };
+        // Feature 10: "Same data every time" brings its own seeded numbers.
+        const own = requestDetails && typeof requestDetails === 'object' ? requestDetails : {};
+        const random = typeof own.random === 'function' ? own.random : Math.random;
+        if (regexExec(HAS_NEW_TOKEN, bodyStr) !== null) bodyStr = fillNewTokens(bodyStr, own, jsonContext, random);
+
         // Date/time placeholders — the replacer callbacks only run (and Date()
         // is only constructed) when the token is actually present (P-7 #2).
         bodyStr = replaceAll(bodyStr, RE_TIMESTAMP, () => new Date().toISOString());
@@ -164,37 +442,37 @@
         bodyStr = replaceAll(bodyStr, RE_TIME, () => beforeFirst(new Date().toTimeString(), ' '));
 
         // GUID/UUID
-        bodyStr = replaceAll(bodyStr, RE_GUID, randomGuid);
+        bodyStr = replaceAll(bodyStr, RE_GUID, () => randomGuid(random));
 
         // Random values
         bodyStr = replaceAll(bodyStr, RE_RANDOM_INT, () =>
-            Math.floor(Math.random() * 1000).toString()
+            Math.floor(random() * 1000).toString()
         );
         // Inclusive of max, as documented — and consistent with {{randomInt}},
         // which is 0–999 inclusive. This returned 0..max-1.
         bodyStr = replaceAll(bodyStr, RE_RANDOM_INT_MAX, (match, max) =>
-            Math.floor(Math.random() * (nativeParseInt(max, 10) + 1)).toString()
+            Math.floor(random() * (nativeParseInt(max, 10) + 1)).toString()
         );
         bodyStr = replaceAll(bodyStr, RE_RANDOM_FLOAT, () =>
-            (Math.random() * 100).toFixed(2)
+            (random() * 100).toFixed(2)
         );
-        bodyStr = replaceAll(bodyStr, RE_RANDOM_STRING, () => randomString(10));
+        bodyStr = replaceAll(bodyStr, RE_RANDOM_STRING, () => randomString(10, random));
         bodyStr = replaceAll(bodyStr, RE_RANDOM_STRING_LEN, (match, length) =>
-            randomString(nativeParseInt(length, 10))
+            randomString(nativeParseInt(length, 10), random)
         );
 
         // Random email
         bodyStr = replaceAll(bodyStr, RE_RANDOM_EMAIL, () => {
             const names = ['john', 'jane', 'bob', 'alice', 'charlie', 'david', 'emma'];
             const domains = ['example.com', 'test.com', 'demo.com', 'mail.com'];
-            const name = names[Math.floor(Math.random() * names.length)];
-            const domain = domains[Math.floor(Math.random() * domains.length)];
-            return `${name}${Math.floor(Math.random() * 1000)}@${domain}`;
+            const name = names[Math.floor(random() * names.length)];
+            const domain = domains[Math.floor(random() * domains.length)];
+            return `${name}${Math.floor(random() * 1000)}@${domain}`;
         });
 
         // Random boolean
         bodyStr = replaceAll(bodyStr, RE_RANDOM_BOOL, () =>
-            Math.random() > 0.5 ? 'true' : 'false'
+            random() > 0.5 ? 'true' : 'false'
         );
 
         // Request details (if provided). The replacer form avoids treating '$'
@@ -244,7 +522,7 @@
         return processedStr;
     }
 
-    const api = { processDynamicResponse, processDynamicResponseToString };
+    const api = { processDynamicResponse, processDynamicResponseToString, unknownPlaceholders, REPEAT_MAX };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;
@@ -617,7 +895,363 @@
         return subtype.length > 5 && stringSlice(subtype, -5) === '+json';
     }
 
-    const api = { jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase };
+    // --- Feature 11: point at a part of the answer and change it ---------------
+    //
+    // A list of operations on JSON text. The text is read into a tree whose
+    // scalars keep their source text, so 12345678901234567890 and 1e400 come
+    // out as they went in; only the parts an operation names are made anew.
+
+    const NativeString = String;
+    const mathImul = Math.imul;
+
+    function rawNode(raw) {
+        return { __proto__: null, kind: 'raw', raw };
+    }
+
+    function readNode(text, i) {
+        const first = stringCharCodeAt(text, i);
+        const node = objectCreate(null);
+        if (first === OPEN_BRACE) {
+            const scanned = scanObject(text, i);
+            node.kind = 'object';
+            node.members = bareArray();
+            for (let m = 0; m < scanned.members.length; m++) {
+                const member = scanned.members[m];
+                node.members[m] = { __proto__: null, key: member.key, node: readNode(text, member.valueStart) };
+            }
+            return node;
+        }
+        if (first === OPEN_BRACKET) {
+            node.kind = 'array';
+            node.items = bareArray();
+            let k = skipSpace(text, i + 1);
+            while (stringCharCodeAt(text, k) !== CLOSE_BRACKET) {
+                node.items[node.items.length] = readNode(text, k);
+                k = skipSpace(text, skipValue(text, k));
+                if (stringCharCodeAt(text, k) === COMMA) k = skipSpace(text, k + 1);
+            }
+            return node;
+        }
+        return rawNode(stringSlice(text, i, skipValue(text, i)));
+    }
+
+    function nodeText(node) {
+        if (node.kind === 'raw') return node.raw;
+        let out = node.kind === 'object' ? '{' : '[';
+        const list = node.kind === 'object' ? node.members : node.items;
+        for (let i = 0; i < list.length; i++) {
+            if (i > 0) out += ',';
+            out += node.kind === 'object' ? jsonStringify(list[i].key) + ':' + nodeText(list[i].node) : nodeText(list[i]);
+        }
+        return out + (node.kind === 'object' ? '}' : ']');
+    }
+
+    /**
+     * "orders[2].status", "orders[*].price", "[0].id", 'a["b.c"]' as steps:
+     * a string (a member), a number (an item) or true (every item). Null when
+     * it cannot be read.
+     */
+    function parsePath(path) {
+        if (typeof path !== 'string' || path === '') return null;
+        const steps = bareArray();
+        let i = 0;
+        while (i < path.length) {
+            const c = path[i];
+            if (c === '[') {
+                if (path[i + 1] === '"') {
+                    const end = skipString(path, i + 1);
+                    if (path[end] !== ']') return null;
+                    try { steps[steps.length] = jsonParse(stringSlice(path, i + 1, end)); } catch (e) { return null; }
+                    i = end + 1;
+                    continue;
+                }
+                const close = stringIndexOf(path, ']', i);
+                const inner = close === -1 ? '' : stringSlice(path, i + 1, close);
+                if (inner === '*') steps[steps.length] = true;
+                else if (inner !== '' && regexpExec(/^[0-9]+$/, inner) !== null) steps[steps.length] = Number(inner);
+                else return null;
+                i = close + 1;
+                continue;
+            }
+            if (c === '.') {
+                if (i === 0) return null;
+                i++;
+            }
+            let end = i;
+            while (end < path.length && path[end] !== '.' && path[end] !== '[') end++;
+            if (end === i) return null;
+            steps[steps.length] = stringSlice(path, i, end);
+            i = end;
+        }
+        return steps;
+    }
+
+    function pathText(steps) {
+        let out = '';
+        for (let i = 0; i < steps.length; i++) {
+            const step = steps[i];
+            if (step === true) out += '[*]';
+            else if (typeof step === 'number') out += '[' + step + ']';
+            else if (regexpExec(/[.[\]"]/, step) !== null || step === '') out += '[' + jsonStringify(step) + ']';
+            else out += (out === '' ? '' : '.') + step;
+        }
+        return out;
+    }
+
+    // Every place `steps` leads to: { list, index } where list is a node's
+    // members or items (the root is the only item of a list of its own).
+    function places(rootList, steps) {
+        let at = bareArray();
+        at[0] = { __proto__: null, list: rootList, index: 0, owner: null };
+        for (let s = 0; s < steps.length; s++) {
+            const step = steps[s];
+            const next = bareArray();
+            for (let p = 0; p < at.length; p++) {
+                const node = nodeAt(at[p]);
+                if (typeof step === 'string') {
+                    if (node.kind !== 'object') continue;
+                    let last = -1;
+                    for (let m = 0; m < node.members.length; m++) if (node.members[m].key === step) last = m;
+                    if (last !== -1) next[next.length] = { __proto__: null, list: node.members, index: last, owner: node };
+                    else if (s === steps.length - 1) next[next.length] = { __proto__: null, list: node.members, index: -1, owner: node, key: step };
+                } else {
+                    if (node.kind !== 'array') continue;
+                    for (let i = step === true ? 0 : step; i < node.items.length; i++) {
+                        next[next.length] = { __proto__: null, list: node.items, index: i, owner: node };
+                        if (step !== true) break;
+                    }
+                }
+            }
+            at = next;
+        }
+        return at;
+    }
+    function nodeAt(place) {
+        const held = place.list[place.index];
+        return place.owner !== null && place.owner.kind === 'object' ? held.node : held;
+    }
+    function putNode(place, node) {
+        if (place.owner !== null && place.owner.kind === 'object') place.list[place.index].node = node;
+        else place.list[place.index] = node;
+    }
+    function dropAt(place) {
+        const list = place.list;
+        for (let i = place.index; i < list.length - 1; i++) list[i] = list[i + 1];
+        list.length = list.length - 1;
+    }
+
+    /** The first plain value of the answer, in reading order: what "a field" means with nobody to ask. */
+    function firstLeaf(node, steps) {
+        if (node.kind === 'object') {
+            for (let m = 0; m < node.members.length; m++) {
+                steps[steps.length] = node.members[m].key;
+                if (node.members[m].node.kind === 'raw' || firstLeaf(node.members[m].node, steps)) return true;
+                steps.length = steps.length - 1;
+            }
+            return false;
+        }
+        if (node.kind === 'array' && node.items.length > 0) {
+            steps[steps.length] = true;
+            if (node.items[0].kind !== 'raw' && firstLeaf(node.items[0], steps)) return true;
+            steps.length = steps.length - 1;
+        }
+        return false;
+    }
+
+    /** A small seeded generator (mulberry32 over an FNV-1a hash): the same seed gives the same numbers everywhere. */
+    function seeded(seed) {
+        let state = 0x811c9dc5;
+        const text = NativeString(seed);
+        for (let i = 0; i < text.length; i++) state = mathImul(state ^ stringCharCodeAt(text, i), 0x01000193);
+        return function next() {
+            state = (state + 0x6d2b79f5) | 0;
+            let t = mathImul(state ^ (state >>> 15), 1 | state);
+            t = (t + mathImul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    function otherType(node) {
+        if (node.kind === 'array') return { __proto__: null, kind: 'object', members: bareArray() };
+        if (node.kind === 'object') return { __proto__: null, kind: 'array', items: bareArray() };
+        const c = stringCharCodeAt(node.raw, 0);
+        if (c === QUOTE) return rawNode('0');
+        if (node.raw === 'null') return rawNode('0');
+        return rawNode(jsonStringify(node.raw)); // a number, true or false, as text
+    }
+
+    function emptyTopLists(root, emptied) {
+        if (root.kind === 'array') {
+            root.items = bareArray();
+            emptied[emptied.length] = 'the whole list';
+            return;
+        }
+        if (root.kind !== 'object') return;
+        for (let m = 0; m < root.members.length; m++) {
+            const member = root.members[m];
+            if (member.node.kind === 'array') {
+                member.node.items = bareArray();
+                emptied[emptied.length] = member.key;
+            } else if (member.node.kind === 'object') {
+                for (let n = 0; n < member.node.members.length; n++) {
+                    const inner = member.node.members[n];
+                    if (inner.node.kind !== 'array') continue;
+                    inner.node.items = bareArray();
+                    emptied[emptied.length] = member.key + '.' + inner.key;
+                }
+            }
+        }
+    }
+
+    // One operation at one place. False when there is nothing there for it.
+    function applyAt(op, place, seedText) {
+        const name = op.op;
+        if (place.index === -1) {
+            if (name !== 'set') return false;
+            place.list[place.list.length] = { __proto__: null, key: place.key, node: rawNode(jsonStringify(op.value)) };
+            return true;
+        }
+        const node = nodeAt(place);
+        if (name === 'set') {
+            putNode(place, rawNode(jsonStringify(op.value)));
+        } else if (name === 'remove') {
+            if (place.owner === null) return false;
+            dropAt(place);
+        } else if (name === 'rename') {
+            if (place.owner === null || place.owner.kind !== 'object') return false;
+            place.list[place.index].key = NativeString(op.to);
+        } else if (name === 'null') {
+            putNode(place, rawNode('null'));
+        } else if (name === 'type') {
+            putNode(place, otherType(node));
+        } else if (name === 'negate') {
+            if (node.kind !== 'raw' || regexpExec(/^-?[0-9]/, node.raw) === null) return false;
+            const raw = node.raw;
+            if (regexpExec(/^-?0(\.0+)?$/, raw) !== null) return true;
+            putNode(place, rawNode(raw[0] === '-' ? stringSlice(raw, 1) : '-' + raw));
+        } else if (node.kind !== 'array') {
+            return false;
+        } else if (name === 'first') {
+            if (node.items.length > op.n) node.items.length = op.n;
+        } else if (name === 'repeat') {
+            const had = node.items.length;
+            if (had === 0) return false;
+            for (let i = had; i < op.n; i++) node.items[i] = node.items[i % had];
+        } else if (name === 'shuffle') {
+            const random = seeded(op.seed === undefined || op.seed === '' ? seedText : op.seed);
+            for (let i = node.items.length - 1; i > 0; i--) {
+                const j = Math.floor(random() * (i + 1));
+                const held = node.items[i];
+                node.items[i] = node.items[j];
+                node.items[j] = held;
+            }
+        } else if (name === 'emptyLists') {
+            node.items = bareArray();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Apply `ops` (see docs/format/splicetap-3.md) to a JSON text. Returns
+     * { text, changed, missing, emptied }: `missing` lists the paths that led
+     * nowhere, `emptied` the lists that emptyLists emptied. Throws a
+     * SyntaxError when the text is not JSON.
+     */
+    function applyAnswerOps(text, ops) {
+        jsonParse(text);
+        const start = skipSpace(text, 0);
+        const roots = bareArray();
+        roots[0] = readNode(text, start);
+        const missing = bareArray();
+        const emptied = bareArray();
+        let changed = false;
+        for (let i = 0; i < ops.length; i++) {
+            const op = ops[i];
+            if (op.op === 'emptyLists' && op.path === undefined) {
+                const before = emptied.length;
+                emptyTopLists(roots[0], emptied);
+                if (emptied.length > before) changed = true;
+                else missing[missing.length] = 'a list';
+                continue;
+            }
+            let steps;
+            if (op.path === '$first') {
+                steps = bareArray();
+                if (!firstLeaf(roots[0], steps)) steps = null;
+            } else {
+                steps = parsePath(op.path);
+            }
+            const at = steps === null ? bareArray() : places(roots, steps);
+            let hit = false;
+            // From the last to the first, so a removal moves nothing still to visit.
+            for (let p = at.length - 1; p >= 0; p--) if (applyAt(op, at[p], text)) hit = true;
+            if (hit) {
+                changed = true;
+                if (op.op === 'emptyLists') emptied[emptied.length] = op.path;
+            } else {
+                missing[missing.length] = NativeString(op.path);
+            }
+        }
+        return { __proto__: null, text: changed ? nodeText(roots[0]) : text, changed, missing, emptied };
+    }
+
+    /**
+     * Feature 11: find and replace in any text. `pairs`: { find, with, regex }.
+     * A regex is compiled only when `regexSafe` allows it (its form was
+     * checked when the rule was saved). Returns { text, count }.
+     */
+    const NativeRegExp = RegExp;
+    function replaceText(text, pairs) {
+        let out = NativeString(text);
+        let count = 0;
+        for (let i = 0; i < pairs.length; i++) {
+            const pair = pairs[i];
+            const put = NativeString(pair.with);
+            let built = '';
+            let from = 0;
+            if (pair.regex === true) {
+                let regex;
+                try { regex = new NativeRegExp(pair.find, 'g'); } catch (e) { continue; }
+                for (let found = regexpExec(regex, out); found !== null; found = regexpExec(regex, out)) {
+                    built += stringSlice(out, from, found.index) + substitute(put, found);
+                    from = found.index + found[0].length;
+                    count++;
+                    if (found[0].length === 0) regex.lastIndex = found.index + 1;
+                }
+            } else {
+                if (pair.find === '') continue;
+                for (let at = stringIndexOf(out, pair.find); at !== -1; at = stringIndexOf(out, pair.find, from)) {
+                    built += stringSlice(out, from, at) + put;
+                    from = at + pair.find.length;
+                    count++;
+                }
+            }
+            out = built + stringSlice(out, from);
+        }
+        return { __proto__: null, text: out, count };
+    }
+    /** $1 to $9 in a replacement, from a match. */
+    function substitute(text, found) {
+        if (stringIndexOf(text, '$') === -1) return text;
+        let out = '';
+        for (let i = 0; i < text.length; i++) {
+            const digit = text[i] === '$' ? text[i + 1] : undefined;
+            if (digit !== undefined && digit >= '1' && digit <= '9' && Number(digit) < found.length) {
+                out += found[Number(digit)] === undefined ? '' : found[Number(digit)];
+                i++;
+            } else {
+                out += text[i];
+            }
+        }
+        return out;
+    }
+
+    const api = {
+        jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase,
+        applyAnswerOps, parsePath, pathText, replaceText, seeded
+    };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

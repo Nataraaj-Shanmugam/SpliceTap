@@ -361,7 +361,363 @@
         return subtype.length > 5 && stringSlice(subtype, -5) === '+json';
     }
 
-    const api = { jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase };
+    // --- Feature 11: point at a part of the answer and change it ---------------
+    //
+    // A list of operations on JSON text. The text is read into a tree whose
+    // scalars keep their source text, so 12345678901234567890 and 1e400 come
+    // out as they went in; only the parts an operation names are made anew.
+
+    const NativeString = String;
+    const mathImul = Math.imul;
+
+    function rawNode(raw) {
+        return { __proto__: null, kind: 'raw', raw };
+    }
+
+    function readNode(text, i) {
+        const first = stringCharCodeAt(text, i);
+        const node = objectCreate(null);
+        if (first === OPEN_BRACE) {
+            const scanned = scanObject(text, i);
+            node.kind = 'object';
+            node.members = bareArray();
+            for (let m = 0; m < scanned.members.length; m++) {
+                const member = scanned.members[m];
+                node.members[m] = { __proto__: null, key: member.key, node: readNode(text, member.valueStart) };
+            }
+            return node;
+        }
+        if (first === OPEN_BRACKET) {
+            node.kind = 'array';
+            node.items = bareArray();
+            let k = skipSpace(text, i + 1);
+            while (stringCharCodeAt(text, k) !== CLOSE_BRACKET) {
+                node.items[node.items.length] = readNode(text, k);
+                k = skipSpace(text, skipValue(text, k));
+                if (stringCharCodeAt(text, k) === COMMA) k = skipSpace(text, k + 1);
+            }
+            return node;
+        }
+        return rawNode(stringSlice(text, i, skipValue(text, i)));
+    }
+
+    function nodeText(node) {
+        if (node.kind === 'raw') return node.raw;
+        let out = node.kind === 'object' ? '{' : '[';
+        const list = node.kind === 'object' ? node.members : node.items;
+        for (let i = 0; i < list.length; i++) {
+            if (i > 0) out += ',';
+            out += node.kind === 'object' ? jsonStringify(list[i].key) + ':' + nodeText(list[i].node) : nodeText(list[i]);
+        }
+        return out + (node.kind === 'object' ? '}' : ']');
+    }
+
+    /**
+     * "orders[2].status", "orders[*].price", "[0].id", 'a["b.c"]' as steps:
+     * a string (a member), a number (an item) or true (every item). Null when
+     * it cannot be read.
+     */
+    function parsePath(path) {
+        if (typeof path !== 'string' || path === '') return null;
+        const steps = bareArray();
+        let i = 0;
+        while (i < path.length) {
+            const c = path[i];
+            if (c === '[') {
+                if (path[i + 1] === '"') {
+                    const end = skipString(path, i + 1);
+                    if (path[end] !== ']') return null;
+                    try { steps[steps.length] = jsonParse(stringSlice(path, i + 1, end)); } catch (e) { return null; }
+                    i = end + 1;
+                    continue;
+                }
+                const close = stringIndexOf(path, ']', i);
+                const inner = close === -1 ? '' : stringSlice(path, i + 1, close);
+                if (inner === '*') steps[steps.length] = true;
+                else if (inner !== '' && regexpExec(/^[0-9]+$/, inner) !== null) steps[steps.length] = Number(inner);
+                else return null;
+                i = close + 1;
+                continue;
+            }
+            if (c === '.') {
+                if (i === 0) return null;
+                i++;
+            }
+            let end = i;
+            while (end < path.length && path[end] !== '.' && path[end] !== '[') end++;
+            if (end === i) return null;
+            steps[steps.length] = stringSlice(path, i, end);
+            i = end;
+        }
+        return steps;
+    }
+
+    function pathText(steps) {
+        let out = '';
+        for (let i = 0; i < steps.length; i++) {
+            const step = steps[i];
+            if (step === true) out += '[*]';
+            else if (typeof step === 'number') out += '[' + step + ']';
+            else if (regexpExec(/[.[\]"]/, step) !== null || step === '') out += '[' + jsonStringify(step) + ']';
+            else out += (out === '' ? '' : '.') + step;
+        }
+        return out;
+    }
+
+    // Every place `steps` leads to: { list, index } where list is a node's
+    // members or items (the root is the only item of a list of its own).
+    function places(rootList, steps) {
+        let at = bareArray();
+        at[0] = { __proto__: null, list: rootList, index: 0, owner: null };
+        for (let s = 0; s < steps.length; s++) {
+            const step = steps[s];
+            const next = bareArray();
+            for (let p = 0; p < at.length; p++) {
+                const node = nodeAt(at[p]);
+                if (typeof step === 'string') {
+                    if (node.kind !== 'object') continue;
+                    let last = -1;
+                    for (let m = 0; m < node.members.length; m++) if (node.members[m].key === step) last = m;
+                    if (last !== -1) next[next.length] = { __proto__: null, list: node.members, index: last, owner: node };
+                    else if (s === steps.length - 1) next[next.length] = { __proto__: null, list: node.members, index: -1, owner: node, key: step };
+                } else {
+                    if (node.kind !== 'array') continue;
+                    for (let i = step === true ? 0 : step; i < node.items.length; i++) {
+                        next[next.length] = { __proto__: null, list: node.items, index: i, owner: node };
+                        if (step !== true) break;
+                    }
+                }
+            }
+            at = next;
+        }
+        return at;
+    }
+    function nodeAt(place) {
+        const held = place.list[place.index];
+        return place.owner !== null && place.owner.kind === 'object' ? held.node : held;
+    }
+    function putNode(place, node) {
+        if (place.owner !== null && place.owner.kind === 'object') place.list[place.index].node = node;
+        else place.list[place.index] = node;
+    }
+    function dropAt(place) {
+        const list = place.list;
+        for (let i = place.index; i < list.length - 1; i++) list[i] = list[i + 1];
+        list.length = list.length - 1;
+    }
+
+    /** The first plain value of the answer, in reading order: what "a field" means with nobody to ask. */
+    function firstLeaf(node, steps) {
+        if (node.kind === 'object') {
+            for (let m = 0; m < node.members.length; m++) {
+                steps[steps.length] = node.members[m].key;
+                if (node.members[m].node.kind === 'raw' || firstLeaf(node.members[m].node, steps)) return true;
+                steps.length = steps.length - 1;
+            }
+            return false;
+        }
+        if (node.kind === 'array' && node.items.length > 0) {
+            steps[steps.length] = true;
+            if (node.items[0].kind !== 'raw' && firstLeaf(node.items[0], steps)) return true;
+            steps.length = steps.length - 1;
+        }
+        return false;
+    }
+
+    /** A small seeded generator (mulberry32 over an FNV-1a hash): the same seed gives the same numbers everywhere. */
+    function seeded(seed) {
+        let state = 0x811c9dc5;
+        const text = NativeString(seed);
+        for (let i = 0; i < text.length; i++) state = mathImul(state ^ stringCharCodeAt(text, i), 0x01000193);
+        return function next() {
+            state = (state + 0x6d2b79f5) | 0;
+            let t = mathImul(state ^ (state >>> 15), 1 | state);
+            t = (t + mathImul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    function otherType(node) {
+        if (node.kind === 'array') return { __proto__: null, kind: 'object', members: bareArray() };
+        if (node.kind === 'object') return { __proto__: null, kind: 'array', items: bareArray() };
+        const c = stringCharCodeAt(node.raw, 0);
+        if (c === QUOTE) return rawNode('0');
+        if (node.raw === 'null') return rawNode('0');
+        return rawNode(jsonStringify(node.raw)); // a number, true or false, as text
+    }
+
+    function emptyTopLists(root, emptied) {
+        if (root.kind === 'array') {
+            root.items = bareArray();
+            emptied[emptied.length] = 'the whole list';
+            return;
+        }
+        if (root.kind !== 'object') return;
+        for (let m = 0; m < root.members.length; m++) {
+            const member = root.members[m];
+            if (member.node.kind === 'array') {
+                member.node.items = bareArray();
+                emptied[emptied.length] = member.key;
+            } else if (member.node.kind === 'object') {
+                for (let n = 0; n < member.node.members.length; n++) {
+                    const inner = member.node.members[n];
+                    if (inner.node.kind !== 'array') continue;
+                    inner.node.items = bareArray();
+                    emptied[emptied.length] = member.key + '.' + inner.key;
+                }
+            }
+        }
+    }
+
+    // One operation at one place. False when there is nothing there for it.
+    function applyAt(op, place, seedText) {
+        const name = op.op;
+        if (place.index === -1) {
+            if (name !== 'set') return false;
+            place.list[place.list.length] = { __proto__: null, key: place.key, node: rawNode(jsonStringify(op.value)) };
+            return true;
+        }
+        const node = nodeAt(place);
+        if (name === 'set') {
+            putNode(place, rawNode(jsonStringify(op.value)));
+        } else if (name === 'remove') {
+            if (place.owner === null) return false;
+            dropAt(place);
+        } else if (name === 'rename') {
+            if (place.owner === null || place.owner.kind !== 'object') return false;
+            place.list[place.index].key = NativeString(op.to);
+        } else if (name === 'null') {
+            putNode(place, rawNode('null'));
+        } else if (name === 'type') {
+            putNode(place, otherType(node));
+        } else if (name === 'negate') {
+            if (node.kind !== 'raw' || regexpExec(/^-?[0-9]/, node.raw) === null) return false;
+            const raw = node.raw;
+            if (regexpExec(/^-?0(\.0+)?$/, raw) !== null) return true;
+            putNode(place, rawNode(raw[0] === '-' ? stringSlice(raw, 1) : '-' + raw));
+        } else if (node.kind !== 'array') {
+            return false;
+        } else if (name === 'first') {
+            if (node.items.length > op.n) node.items.length = op.n;
+        } else if (name === 'repeat') {
+            const had = node.items.length;
+            if (had === 0) return false;
+            for (let i = had; i < op.n; i++) node.items[i] = node.items[i % had];
+        } else if (name === 'shuffle') {
+            const random = seeded(op.seed === undefined || op.seed === '' ? seedText : op.seed);
+            for (let i = node.items.length - 1; i > 0; i--) {
+                const j = Math.floor(random() * (i + 1));
+                const held = node.items[i];
+                node.items[i] = node.items[j];
+                node.items[j] = held;
+            }
+        } else if (name === 'emptyLists') {
+            node.items = bareArray();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Apply `ops` (see docs/format/splicetap-3.md) to a JSON text. Returns
+     * { text, changed, missing, emptied }: `missing` lists the paths that led
+     * nowhere, `emptied` the lists that emptyLists emptied. Throws a
+     * SyntaxError when the text is not JSON.
+     */
+    function applyAnswerOps(text, ops) {
+        jsonParse(text);
+        const start = skipSpace(text, 0);
+        const roots = bareArray();
+        roots[0] = readNode(text, start);
+        const missing = bareArray();
+        const emptied = bareArray();
+        let changed = false;
+        for (let i = 0; i < ops.length; i++) {
+            const op = ops[i];
+            if (op.op === 'emptyLists' && op.path === undefined) {
+                const before = emptied.length;
+                emptyTopLists(roots[0], emptied);
+                if (emptied.length > before) changed = true;
+                else missing[missing.length] = 'a list';
+                continue;
+            }
+            let steps;
+            if (op.path === '$first') {
+                steps = bareArray();
+                if (!firstLeaf(roots[0], steps)) steps = null;
+            } else {
+                steps = parsePath(op.path);
+            }
+            const at = steps === null ? bareArray() : places(roots, steps);
+            let hit = false;
+            // From the last to the first, so a removal moves nothing still to visit.
+            for (let p = at.length - 1; p >= 0; p--) if (applyAt(op, at[p], text)) hit = true;
+            if (hit) {
+                changed = true;
+                if (op.op === 'emptyLists') emptied[emptied.length] = op.path;
+            } else {
+                missing[missing.length] = NativeString(op.path);
+            }
+        }
+        return { __proto__: null, text: changed ? nodeText(roots[0]) : text, changed, missing, emptied };
+    }
+
+    /**
+     * Feature 11: find and replace in any text. `pairs`: { find, with, regex }.
+     * A regex is compiled only when `regexSafe` allows it (its form was
+     * checked when the rule was saved). Returns { text, count }.
+     */
+    const NativeRegExp = RegExp;
+    function replaceText(text, pairs) {
+        let out = NativeString(text);
+        let count = 0;
+        for (let i = 0; i < pairs.length; i++) {
+            const pair = pairs[i];
+            const put = NativeString(pair.with);
+            let built = '';
+            let from = 0;
+            if (pair.regex === true) {
+                let regex;
+                try { regex = new NativeRegExp(pair.find, 'g'); } catch (e) { continue; }
+                for (let found = regexpExec(regex, out); found !== null; found = regexpExec(regex, out)) {
+                    built += stringSlice(out, from, found.index) + substitute(put, found);
+                    from = found.index + found[0].length;
+                    count++;
+                    if (found[0].length === 0) regex.lastIndex = found.index + 1;
+                }
+            } else {
+                if (pair.find === '') continue;
+                for (let at = stringIndexOf(out, pair.find); at !== -1; at = stringIndexOf(out, pair.find, from)) {
+                    built += stringSlice(out, from, at) + put;
+                    from = at + pair.find.length;
+                    count++;
+                }
+            }
+            out = built + stringSlice(out, from);
+        }
+        return { __proto__: null, text: out, count };
+    }
+    /** $1 to $9 in a replacement, from a match. */
+    function substitute(text, found) {
+        if (stringIndexOf(text, '$') === -1) return text;
+        let out = '';
+        for (let i = 0; i < text.length; i++) {
+            const digit = text[i] === '$' ? text[i + 1] : undefined;
+            if (digit !== undefined && digit >= '1' && digit <= '9' && Number(digit) < found.length) {
+                out += found[Number(digit)] === undefined ? '' : found[Number(digit)];
+                i++;
+            } else {
+                out += text[i];
+            }
+        }
+        return out;
+    }
+
+    const api = {
+        jsonMergePatch, jsonMergePatchText, isPatchApplicable, isJsonMimeEssence, reasonPhrase,
+        applyAnswerOps, parsePath, pathText, replaceText, seeded
+    };
 
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = api;

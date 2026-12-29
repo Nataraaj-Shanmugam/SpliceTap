@@ -902,7 +902,8 @@
         }
     }
 
-    const PATH_RE = /^[^.[\]]+(?:\[(?:\d+|\*)\])*(?:\.[^.[\]]+(?:\[(?:\d+|\*)\])*)*$|^(?:\[(?:\d+|\*)\])+(?:\.[^.[\]]+(?:\[(?:\d+|\*)\])*)*$/;
+    // "orders[2].status", "[*].id", 'a["b.c"]', or "$first" (the first plain value).
+    const PATH_RE = /^(?:\$first|(?:[^.[\]]+|\[(?:\d+|\*|"(?:[^"\\]|\\.)+")\])(?:\.[^.[\]]+|\[(?:\d+|\*|"(?:[^"\\]|\\.)+")\])*)$/;
 
     /** Features 9 to 16: what an answer can carry beside version 2's fields. */
     function validateAnswerExtras(r, prefix, errors) {
