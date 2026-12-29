@@ -615,7 +615,7 @@ export const workspaceMethods = {
 function serverError(to, error) {
     const https = to.startsWith('https:');
     const local = /^https?:\/\/(?:localhost|127\.|\[::1\]|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(to);
-    const version = Number((/Chrome\/(\d+)/.exec(globalThis.navigator && navigator.userAgent) || [])[1]);
+    const version = Number((/Chrome\/(\d+)/.exec(globalThis.navigator && globalThis.navigator.userAgent) || [])[1]);
     if (local && (version === 142 || version === 143)) return 'Your server could not be reached. Chrome 142 and 143 can stop extensions from reaching this computer: update Chrome to 144 or later.';
     return https
         ? 'Your server could not be reached: it is not running, or its certificate is not trusted. Open the address in a tab to see which.'

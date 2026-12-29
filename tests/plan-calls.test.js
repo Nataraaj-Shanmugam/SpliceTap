@@ -1,3 +1,4 @@
+/* global ReadableStream */
 /**
  * Seeing a page's calls, holding them, sending them again and checking them
  * (features 2, 4, 20, 24, 25, 27, 35): the page side through the shipped

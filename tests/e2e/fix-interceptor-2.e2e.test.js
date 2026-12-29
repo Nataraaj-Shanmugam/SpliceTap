@@ -439,7 +439,7 @@ describe('fix-interceptor-2: XHR and fetch fidelity in a real browser', () => {
             }, { label: 'two chaos entries' });
             for (const path of ['/api/chaos-fetch', '/api/chaos-xhr']) {
                 const entry = entries.find((e) => e.url.endsWith(path));
-                expect(entry).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Chaos mode', status: 'failed' });
+                expect(entry).toMatchObject({ kind: 'chaos', ruleId: null, ruleName: 'Shaky network', status: 'failed' });
                 expect(entry.elapsedMs).toBeGreaterThanOrEqual(0);
             }
         } finally {

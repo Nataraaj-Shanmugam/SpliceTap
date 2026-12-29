@@ -1,0 +1,40 @@
+# The browser tests of the planned features alone, for a quick answer while
+# they are being built. The whole suite is ci.yml's.
+name: Plan features
+
+on:
+  push:
+    branches: ['claude/all-planned-features']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan on Chrome ${{ matrix.chrome.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        chrome:
+          - { label: '120', version: '120.0.6099.109', headful: true }
+          - { label: 'stable', version: 'stable' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install Chrome for Testing ${{ matrix.chrome.label }}
+        id: chrome
+        run: |
+          out="$(npx puppeteer browsers install chrome@${{ matrix.chrome.version }})"
+          echo "path=$(echo "$out" | awk 'END {print $2}')" >> "$GITHUB_OUTPUT"
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Browser tests of the planned features
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.chrome.outputs.path }}
+          SPLICETAP_E2E_HEADFUL: ${{ matrix.chrome.headful && '1' || '' }}
+        run: ${{ matrix.chrome.headful && 'xvfb-run -a ' || '' }}npm run test:e2e -- plan-

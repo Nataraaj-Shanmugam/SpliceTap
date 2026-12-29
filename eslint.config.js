@@ -53,7 +53,6 @@ module.exports = [
                 FileReader: 'readonly',
                 btoa: 'readonly',
                 atob: 'readonly',
-                navigator: 'readonly',
                 indexedDB: 'readonly',
                 crypto: 'readonly'
             }

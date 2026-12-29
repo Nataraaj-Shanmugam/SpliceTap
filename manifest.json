@@ -7,7 +7,11 @@
     "storage",
     "contextMenus",
     "declarativeNetRequestWithHostAccess",
-    "userScripts"
+    "userScripts",
+    "alarms",
+    "sidePanel",
+    "scripting",
+    "unlimitedStorage"
   ],
   "optional_permissions": [
     "webRequest"
@@ -101,7 +105,10 @@
         "default": "Alt+Shift+E",
         "mac": "Alt+Shift+E"
       },
-      "description": "Create new mock rule"
+      "description": "New rule"
+    },
+    "next-scenario": {
+      "description": "Turn on the next scenario"
     }
   },
   "minimum_chrome_version": "120"
