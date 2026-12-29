@@ -27,6 +27,7 @@ describe('the side panel', () => {
     test('features 2 and 8: a call becomes the same answer in one press; undo; keep as a rule', async () => {
         const real = await inPage('/api/orders?page=2');
         await sees(panel, '.call-list', '/api/orders?page=2');
+        await sees(panel, '.call-list', '200');
         await press(panel, 'Mock', '.call-list');
         await sees(panel, '#now', 'Answers 200');
         h.requests.length = 0;

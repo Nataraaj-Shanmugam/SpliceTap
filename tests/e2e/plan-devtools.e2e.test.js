@@ -40,6 +40,7 @@ describe('the DevTools panel', () => {
         const frame = await openDevtools();
         await pageFetch(page, '/api/orders?page=2');
         await sees(frame, '.call-list', '/api/orders?page=2');
+        await sees(frame, '.call-list', '200'); // its answer is kept a moment after the page has it
         await press(frame, 'Mock', '.call-list');
         await sees(frame, '#now', 'Answers 200');
         h.requests.length = 0;
@@ -83,7 +84,7 @@ describe('the DevTools panel', () => {
         try {
             const site = await own.openPage();
             await pageFetch(site, '/api/first');
-            const target = await own.browser.waitForTarget((t) => t.url().startsWith('devtools://') && t.url().includes('inspector'), { timeout: 15000 });
+            const target = await own.browser.waitForTarget((t) => t.url().startsWith('devtools://'), { timeout: 15000 }).catch((e) => { throw new Error(`${e.message}; there are ${own.browser.targets().map((t) => `${t.type()} ${t.url()}`).join(', ')}`); });
             const tools = await target.asPage();
             // Its panels are pages of the extension inside DevTools; showing ours by DevTools' own means.
             const show = () => tools.evaluate(async () => {

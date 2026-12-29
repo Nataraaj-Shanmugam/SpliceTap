@@ -101,7 +101,7 @@ async function pressAt(page, selector) {
 const textOf = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.innerText : null; }, sel);
 async function sees(page, sel, test) {
     let last = null;
-    const has = async () => { last = await textOf(page, sel); return last !== null && (test instanceof RegExp ? test.test(last) : last.includes(test)) ? last : null; };
+    const has = async () => { last = await textOf(page, sel); return last !== null && (test instanceof RegExp ? test.test(last) : last.includes(test)) ? last || true : null; };
     try { return await waitFor(has, { label: `${test} in ${sel}` }); } catch (error) { return failed(page, new Error(`${error.message}; it says ${JSON.stringify(last && last.slice(0, 600))}`)); }
 }
 /** The page as it is when a test gives up on it, for whoever reads the log. */
