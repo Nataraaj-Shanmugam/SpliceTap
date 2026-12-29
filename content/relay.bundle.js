@@ -3711,7 +3711,7 @@
         // --- Errors on the page, while someone looks (features 23 and 27) ----------------------
 
         function onError(event) {
-            if (local().observe === undefined) return;
+            if (local().observe === undefined && !tab.ready) return;
             const reason = event.reason;
             errors.push({
                 at: Date.now(),

@@ -151,19 +151,36 @@
     function menu(label, items, options) {
         const o = options || {};
         const button = h('button', { type: 'button', class: o.class || 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': o.name }, label);
-        const list = h('div', { role: 'menu', class: o.left ? 'left' : '', hidden: true });
+        // In the top layer, so that no list or dialog it is in cuts it off.
+        const list = h('div', { role: 'menu', popover: 'manual', hidden: true });
         list.setAttribute('aria-label', o.name || (typeof label === 'string' ? label : 'Menu'));
         const wrap = h('span', { class: 'menu' }, button, list);
         const all = () => Array.from(list.querySelectorAll('[role^="menuitem"]:not(:disabled)'));
         function close(focus) {
             if (list.hidden) return;
+            if (list.hidePopover && list.isConnected) list.hidePopover();
             list.hidden = true;
             button.setAttribute('aria-expanded', 'false');
             document.removeEventListener('pointerdown', outside, true);
+            document.removeEventListener('scroll', moved, true);
+            global.removeEventListener('resize', moved);
             if (focus) button.focus();
             settle();
         }
         const outside = (e) => { if (!wrap.contains(e.target)) close(false); };
+        // What it hangs on has moved away from under it.
+        const moved = (e) => { if (!list.contains(e.target)) close(list.contains(document.activeElement)); };
+        /** Under its button, or over it where there is more room; always whole on the screen. */
+        function place() {
+            const b = button.getBoundingClientRect();
+            const under = global.innerHeight - b.bottom - 8;
+            const over = b.top - 8;
+            const up = list.scrollHeight > under && over > under;
+            list.style.maxHeight = `${Math.max(120, Math.min(up ? over : under, 520))}px`;
+            const { width, height } = list.getBoundingClientRect();
+            list.style.top = `${Math.max(4, up ? b.top - height - 2 : b.bottom + 2)}px`;
+            list.style.left = `${Math.max(4, Math.min(o.left ? b.left : b.right - width, global.innerWidth - width - 4))}px`;
+        }
         function open() {
             const rows = [];
             let group = null;
@@ -179,11 +196,11 @@
             list.hidden = false;
             button.setAttribute('aria-expanded', 'true');
             document.addEventListener('pointerdown', outside, true);
-            const r = list.getBoundingClientRect();
-            if (r.left < 0) list.classList.add('left');
-            else if (r.right > global.innerWidth) list.classList.remove('left');
-            if (r.bottom > global.innerHeight && button.getBoundingClientRect().top > r.height) { list.style.bottom = '100%'; list.style.top = 'auto'; } else { list.style.bottom = ''; list.style.top = ''; }
-            if (all()[0]) all()[0].focus();
+            if (list.showPopover) list.showPopover();
+            place();
+            document.addEventListener('scroll', moved, true);
+            global.addEventListener('resize', moved);
+            if (all()[0]) all()[0].focus({ preventScroll: true });
         }
         button.addEventListener('click', () => (list.hidden ? open() : close(true)));
         wrap.addEventListener('keydown', (e) => {

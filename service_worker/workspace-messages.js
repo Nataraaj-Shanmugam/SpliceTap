@@ -33,6 +33,7 @@ export const UPLOAD_MAX = 10 * 1024 * 1024;
 const PIECE = 4 * 1024 * 1024;
 const LINK_FIRST_BYTE_MS = 30000;
 const ENDS_ALARM = 'splicetap-ends';
+const FOR_NOW = 'spliceTapForNow'; // sites kept ready for one open report: { tabId: site }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTab = (id) => Number.isInteger(id) && id >= 0;
@@ -95,7 +96,11 @@ export const workspaceMethods = {
         }
         if (chrome.tabs && chrome.tabs.onRemoved) {
             chrome.tabs.onRemoved.addListener((tabId) => {
-                this.ready.then(() => this._end({ kind: 'closed', tabId }));
+                this.ready.then(async () => {
+                    await this._end({ kind: 'closed', tabId });
+                    const { [FOR_NOW]: held = {} } = await chrome.storage.session.get(FOR_NOW);
+                    if (held[tabId]) await this._workMessage({ type: 'setSite', list: 'ready', site: held[tabId], on: false });
+                });
                 this._tabUrls.delete(tabId);
             });
         }
@@ -973,13 +978,18 @@ export const PAGE_MESSAGES = {
     },
 
     /** Live connections (15) and "keep the last 50 calls ready" (27), per site. */
-    async setSite(request) {
+    async setSite(request, sender) {
         if (request.list !== 'live' && request.list !== 'ready') return { error: 'Unknown setting' };
         const host = siteOf(String(request.site || '').includes('://') ? request.site : 'https://' + request.site);
         if (!host) return { error: 'That is not a site' };
         this.work[request.list] = this.work[request.list].filter((h) => h !== host);
         if (request.on === true) this.work[request.list].push(host);
         await this.work.save([request.list]);
+        const { [FOR_NOW]: held = {} } = await chrome.storage.session.get(FOR_NOW);
+        // Only while the page that asked is open: a closing page cannot be relied on to say so.
+        if (request.on === true && request.whileOpen === true && sender && sender.tab) held[sender.tab.id] = host;
+        else for (const [id, h] of Object.entries(held)) if (h === host) delete held[id];
+        await chrome.storage.session.set({ [FOR_NOW]: held });
         if (request.list === 'live') await this._syncSocketScript();
         return { sites: this.work[request.list], dnrWarning: await this._workChanged() };
     },

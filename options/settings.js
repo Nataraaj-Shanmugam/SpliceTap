@@ -14,7 +14,7 @@
     /** One setting: what it is, its sentence, and what changes it. */
     const setting = (id, name, control, ...more) => {
         const label = h('div', { class: 'grow' }, h('span', { id: `set-${id}`, class: 'label' }, h('b', {}, name)), h('p', { class: 'hint', id: `help-${id}` }, Help.SETTINGS[id]), more);
-        if (control) { const c = control; c.setAttribute('aria-labelledby', `set-${id}`); c.setAttribute('aria-describedby', `help-${id}`); c.id = c.id || id; }
+        if (control) { const c = control; c.id = c.id || id; c.setAttribute('aria-labelledby', `set-${id}${/^(?:BUTTON|A)$/.test(c.tagName) && c.textContent ? ` ${c.id}` : ''}`); c.setAttribute('aria-describedby', `help-${id}`); }
         return h('div', { class: 'line setting', 'data-setting': id }, label, control);
     };
     const sw = (on, change) => {

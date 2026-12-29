@@ -9,7 +9,7 @@ const { launch, pageFetch, waitFor } = require('./harness');
 const ed = require('./editor-driver');
 const {
     openPopup, textOf, shown, untilToast, clickAndClose, editorOpen, editorClosed,
-    storedRules, storedGroups, openManager, readIn, bringIn, download, mock
+    storedRules, storedGroups, openManager, readIn, bringIn, exportFile, mock
 } = require('./journeys-driver');
 
 describe('journeys: the Data tab', () => {
@@ -147,7 +147,7 @@ describe('journeys: the Data tab', () => {
         await popup.click('#tabData');
         expect(await textOf(popup, '#exportCount')).toBe('3');
         manager = await openManager(h, 'export');
-        const file = await download(h, manager, '#exportGo');
+        const file = await exportFile(h, manager);
         expect(file.name).toBe('splicetap.splice.json');
 
         await popup.click('#resetAllBtn');

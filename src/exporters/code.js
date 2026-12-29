@@ -337,7 +337,12 @@ function setUp() {
             return req.continue((res) => {
                 for (const [name, value] of Object.entries(back)) { if (value === null) delete res.headers[name]; else res.headers[name] = value; }
                 if (change && change.status) res.statusCode = change.status;
-                if (change && (change.value || change.text)) res.body = changed(typeof res.body === 'string' ? res.body : JSON.stringify(res.body), change);
+                if (change && (change.value || change.text)) {
+                    // Cypress gives JSON already read, and writes it again itself.
+                    const read = typeof res.body !== 'string';
+                    const text = changed(read ? JSON.stringify(res.body) : res.body, change);
+                    res.body = read && json(text) !== undefined ? json(text) : text;
+                }
                 if (ms > 0) res.setDelay(ms);
             });
         };

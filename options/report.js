@@ -208,7 +208,7 @@
         const host = hostOf(state.taken.url);
         if (!await confirm('Do it again with recording on?', `The page reloads and SpliceTap keeps its calls and answers in the tab's memory. Do the steps again, then press Report a bug once more: this report is filled in, and what you typed stays.`, 'Reload the page')) return;
         const on = ((state.world.work || {}).ready || []).includes(host);
-        if (!on && !await ask({ type: 'setSite', list: 'ready', site: host, on: true })) return;
+        if (!on && !await ask({ type: 'setSite', list: 'ready', site: host, on: true, whileOpen: true })) return;
         state.readyByMe = state.readyByMe || !on;
         await chrome.tabs.update(tabId, { active: true }).catch(() => toast('That tab is closed', { bad: true }));
         await chrome.tabs.reload(tabId).catch(() => undefined);
@@ -243,7 +243,6 @@
         theme(state.world.settings.theme);
     }
     chrome.storage.onChanged.addListener((changes, area) => { if (area === 'session' && changes[KEY] && changes[KEY].newValue) take(); });
-    window.addEventListener('pagehide', () => { calm(); });
     send({ type: 'getRules' }).then((r) => theme(r && r.settings && r.settings.theme));
     take();
     window.SpliceTapReportPage = { state, marks, collect };

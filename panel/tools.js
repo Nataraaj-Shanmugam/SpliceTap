@@ -28,6 +28,7 @@
         const hold = { id: window.Kit.uid('hold'), phase: detail.phase || 'request', match: detail.match || { url: '*', method: '*' }, name: detail.name || window.SpliceTapDescribe.calls(detail.match || {}) };
         feed.setHolds(feed.holds.concat(hold));
         drawHeld();
+        window.scrollTo(0, 0); // where held calls show
         toast(`Pausing ${hold.phase === 'answer' ? 'the answer of' : ''} ${hold.name}. Use the page now.`);
     }
 
@@ -88,8 +89,8 @@
                 : { name: P.actions.nameOf(c), type: 'requestBody', match, requestBody: { mode: 'static', body: body.value } };
             P.openEditor({ rule });
         }
-        const li = h('li', { class: 'card stack', id: 'held-' + c.id }, h('div', { class: 'bar' }, h('strong', {}, answer ? 'Answer held' : 'Request held'), left),
-            answer ? [h('p', { class: 'mono' }, `${c.method} ${pathOf(c.url)}`), field('Status', status)] : [field('Address', url), field('Method', method)],
+        const li = h('li', { class: 'card stack', id: 'held-' + c.id }, h('div', { class: 'bar' }, h('strong', { class: 'mono' }, `${answer ? 'Answer' : 'Request'} held: ${c.method} ${pathOf(c.url)}`), left),
+            answer ? field('Status', status) : [field('Address', url), field('Method', method)],
             field('Headers', headers, answer ? undefined : 'Cookie and Origin are the browser\'s and cannot be changed.'),
             text === null && answer ? h('p', { class: 'hint' }, 'This answer is not text, so it cannot be edited.') : field('Body', body),
             h('div', { class: 'bar' }, btn(answer ? 'Give it to the page' : 'Send', () => send('go'), { class: 'btn primary' }), !answer && btn('Send twice at once', twice), !answer && btn('Answer from here', here), btn('Fail it', () => release({ action: 'fail' })), btn('Make this a rule', asRule)));

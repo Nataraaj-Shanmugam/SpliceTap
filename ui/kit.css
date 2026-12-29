@@ -38,6 +38,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-
 .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .bar .push { margin-left: auto; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.stack > * { min-width: 0; }
+fieldset { min-width: 0; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field > label, .field > .label { font-weight: 600; font-size: 0.8125rem; }
 .hint { color: var(--text-muted); font-size: 0.8125rem; }
@@ -61,8 +63,7 @@ dialog h2 { margin-bottom: 10px; }
 dialog .foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 
 .menu { position: relative; display: inline-block; }
-.menu [role="menu"] { position: absolute; z-index: 30; min-width: 200px; max-width: min(320px, 92vw); max-height: 60vh; overflow: auto; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; right: 0; }
-.menu [role="menu"].left { right: auto; left: 0; }
+.menu [role="menu"] { position: fixed; inset: auto; margin: 0; color: var(--text-main); min-width: 200px; max-width: min(320px, 92vw); overflow: auto; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
 .menu [role^="menuitem"] { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
 .menu [role^="menuitem"]:hover, .menu [role^="menuitem"]:focus { background: var(--accent-soft); outline: none; }
 .menu [role^="menuitem"]:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }

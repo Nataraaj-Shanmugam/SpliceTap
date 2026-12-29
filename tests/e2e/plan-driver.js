@@ -81,7 +81,7 @@ async function press(page, text, where = 'body') {
             const all = Array.from(document.querySelectorAll(sel)).filter(visible).flatMap((root) => Array.from(root.querySelectorAll('button, [role="menuitem"], a, summary'))).filter((b) => visible(b) && !b.disabled);
             const words = (b) => [b.textContent.trim(), b.getAttribute('aria-label') || ''];
             return all.find((b) => words(b).includes(t)) || all.find((b) => words(b).some((w) => w.startsWith(t))) || null;
-        }, text, where).then((x) => (x.asElement() ? x : null)), { label: `a button "${text}" in ${where}` });
+        }, text, where).then((x) => (x.asElement() ? x : null)), { label: `a button "${text}" in ${where}` }).catch((error) => failed(page, error));
         try {
             await handle.asElement().evaluate((el) => el.scrollIntoView({ block: 'center' }));
             await handle.asElement().click();
@@ -99,7 +99,17 @@ async function pressAt(page, selector) {
     }
 }
 const textOf = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.innerText : null; }, sel);
-const sees = (page, sel, test) => waitFor(async () => { const t = await textOf(page, sel); return t !== null && (test instanceof RegExp ? test.test(t) : t.includes(test)) ? t : null; }, { label: `${test} in ${sel}` });
+async function sees(page, sel, test) {
+    let last = null;
+    const has = async () => { last = await textOf(page, sel); return last !== null && (test instanceof RegExp ? test.test(last) : last.includes(test)) ? last : null; };
+    try { return await waitFor(has, { label: `${test} in ${sel}` }); } catch (error) { return failed(page, new Error(`${error.message}; it says ${JSON.stringify(last && last.slice(0, 600))}`)); }
+}
+/** The page as it is when a test gives up on it, for whoever reads the log. */
+let failures = 0;
+async function failed(page, error) {
+    if (++failures <= 6) await shot(page, `failed-${failures}`).catch(() => {});
+    throw error;
+}
 /** A picture for people to look at, kept by the "Plan features" job. */
 async function shot(page, name) {
     if (!process.env.SPLICETAP_SHOTS) return;

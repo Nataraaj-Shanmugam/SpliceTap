@@ -31,8 +31,10 @@ test('the page is right', async ({ page }) => {
     await setUp(page);
     await page.goto('${BASE}/');${TITLE.replace(/\\n/, '\n')}
 });`);
-    // Not the Sync kind: the site they talk to runs in this process.
-    const { stdout: out } = await execFile('npx', ['playwright', 'test', '--config', path.join(folder, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8' }).catch((e) => ({ stdout: e.stdout + e.stderr }));
+    // Not the Sync kind: the site they talk to runs in this process. Playwright
+    // refuses to run where it sees Jest's own mark.
+    const { JEST_WORKER_ID: _jest, ...env } = process.env;
+    const { stdout: out } = await execFile('npx', ['playwright', 'test', '--config', path.join(folder, 'playwright.config.js'), '--reporter', 'line'], { cwd: ROOT, encoding: 'utf8', env }).catch((e) => ({ stdout: e.stdout + e.stderr }));
     expect(out).toMatch(/2 passed/);
 });
 

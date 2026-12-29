@@ -53,7 +53,7 @@ describe('the table', () => {
         const calls = s.calls('/api/c1/list');
         expect(calls).toMatchObject([{ method: 'GET', status: 400, rule: 'c1-0' }]);
         const { used, unused } = s.rulesUsed();
-        console.log('unused:', unused.map((u) => u.name).join());
+        console.log('unused:', unused.join());
         expect(used.length).toBeGreaterThan(90);
         expect(used.map((u) => u.name)).toEqual(expect.arrayContaining(['c1-0']));
     });
@@ -94,13 +94,13 @@ test('the very first call of a page, scenarios, steps across a reload, two pages
     }
 });
 
-test('a link to a server that is not running fails and names the address', async () => {
+test('a link to a server that is not running fails, and the call says why', async () => {
     const page = await browser.newPage();
     const s = await splice(page, { format: 'splicetap', version: 3, needs: { app: '0.2.0' }, rules: [{ id: 'l', name: 'l', enabled: true, type: 'redirect', match: { url: '*/api/*', method: '*' }, redirect: { destination: 'http://localhost:9', via: 'splicetap' } }] });
     await page.goto(sites.base);
     expect(await page.evaluate(() => fetch('/api/x/list').then(() => 'answered', (e) => e.name))).toBe('TypeError');
     await page.waitForTimeout(200);
-    expect(JSON.stringify(s.calls('/api/x/list'))).toMatch(/localhost:9/);
+    expect(JSON.stringify(s.calls('/api/x/list'))).toMatch(/nothing is running at this address/);
     await page.close();
 });
 

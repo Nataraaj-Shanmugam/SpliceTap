@@ -87,7 +87,7 @@
     function drawImport(main) {
         area = h('div', { class: 'stack' });
         const paste = h('textarea', { rows: 5, id: 'paste', 'aria-label': 'Or paste it here', placeholder: 'Or paste it here: a file\'s text, or a cURL command', dir: 'ltr', spellcheck: 'false' });
-        const file = h('input', { type: 'file', id: 'importFile', class: 'sr', accept: '.json,.har,.yaml,.yml,.xml,.txt', onchange: () => { if (file.files[0]) readFile(file.files[0]); } });
+        const file = h('input', { type: 'file', id: 'importFile', class: 'sr', tabindex: '-1', 'aria-label': 'The file to bring in', accept: '.json,.har,.yaml,.yml,.xml,.txt', onchange: () => { if (file.files[0]) readFile(file.files[0]); } });
         const drop = h('div', { class: 'drop stack' }, h('p', {}, 'Drop a file here'), h('div', {}, h('button', { type: 'button', class: 'btn primary', id: 'choose', onclick: () => file.click() }, 'Choose a file')), file,
             h('p', { class: 'hint' }, 'SpliceTap reads its own files and packs, HAR, cURL, OpenAPI and Swagger (JSON or YAML), Postman 2.1, Requestly, ModHeader, Resource Override and Charles. From Mockoon, export OpenAPI there first. From tweak, bring in a HAR file.'));
         for (const type of ['dragover', 'dragenter']) drop.addEventListener(type, (e) => { e.preventDefault(); drop.classList.add('over'); });

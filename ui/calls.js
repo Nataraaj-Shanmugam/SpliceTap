@@ -121,7 +121,7 @@
         let open = new Set(); // groups shown whole
         let rows = [];
         const ticked = new Set();
-        const search = h('input', { type: 'search', placeholder: 'Address, method, status or text in it', 'aria-label': 'Search the calls', style: 'flex:1;min-width:120px' });
+        const search = h('input', { type: 'search', placeholder: 'Address, method, status or text in it', 'aria-label': 'Search the calls' });
         const pick = (id, label) => h('button', { type: 'button', class: 'btn', 'aria-pressed': String(only === id), id: 'show-' + id, onclick: () => { only = id; draw(); } }, label);
         const bar = h('div', { class: 'bar' });
         const many = h('div', { class: 'bar card', hidden: true });

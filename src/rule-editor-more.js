@@ -347,7 +347,7 @@
             field('tmStepsEnd', 'At the end', el('select', {}, ...options([['stay', 'Stay on the last one'], ['again', 'Start again'], ['real', 'The real server'], ['next', 'The next rule that matches']]))),
             tick('tmStepsKeep', 'Keep counting after a reload'));
         const answersBox = el('div', { class: 'tm-field', id: 'tmAnswersBox', 'data-types': 'mock' },
-            el('div', { class: 'tm-bar' }, tabs, button('Add an answer', () => addAnswer(), { id: 'tmAnswerAdd' })),
+            el('div', { class: 'tm-bar', style: 'margin:8px 0 12px' }, tabs, button('Add an answer', () => addAnswer(), { id: 'tmAnswerAdd' })),
             el('div', { id: 'tmAnswersMore' },
                 el('div', { class: 'tm-row' }, field('tmAnswerName', 'Name of this answer', answerName), el('div', { class: 'tm-field tm-bar' }, useThis, removeAnswer)),
                 field('tmOrder', 'Which one?', order), stepsBox),

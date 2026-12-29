@@ -132,6 +132,13 @@ async function bringIn(manager, text, { keep = true } = {}) {
     return review;
 }
 
+/** Export what is chosen: through the one screen that everything passes on its way out. */
+async function exportFile(h, manager) {
+    await manager.click('#exportGo');
+    await manager.waitForSelector('dialog[open] .primary');
+    return download(h, manager, 'dialog[open] .primary');
+}
+
 /** Save the file a click downloads, and return its name and text. */
 async function download(h, page, selector) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'splicetap-download-'));
@@ -211,5 +218,5 @@ const mock = (id, over = {}) => ({
 
 module.exports = {
     tabAt, openPopup, textOf, shown, toasts, untilToast, cardNames, actionOn, clickAndClose, editorOpen, editorClosed, press,
-    storedRules, storedGroups, openManager, readIn, bringIn, download, openUnreachable, fireInWorker, copyWithWebRequest, mock
+    storedRules, storedGroups, openManager, readIn, bringIn, exportFile, download, openUnreachable, fireInWorker, copyWithWebRequest, mock
 };

@@ -150,7 +150,10 @@ describe('reports', () => {
         await screen.type('#note', 'SHOP-7');
         await press(screen, 'Bug', 'dialog');
         await waitFor(async () => (await h.bg({ type: 'getCheck' })).check.marks && Object.keys((await h.bg({ type: 'getCheck' })).check.marks).length === 1, { label: 'the mark' });
+        // The next case to look at opens by itself.
+        await sees(screen, 'dialog h2', 'Empty');
         await screen.keyboard.press('Escape');
+        await waitFor(async () => !(await screen.$('dialog')), { label: 'the case to close' });
         await pressAt(screen, '#export');
         await press(screen, 'Save the file');
         const html = fs.readFileSync(await saved(/^page-check/), 'utf8');

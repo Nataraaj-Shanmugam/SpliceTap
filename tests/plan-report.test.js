@@ -4,6 +4,8 @@ const R = require('../src/report');
 const Mask = require('../src/mask');
 const { openExtensionPage } = require('./helpers/extension-page');
 
+if (!globalThis.TextEncoder) Object.assign(globalThis, { TextEncoder: require('util').TextEncoder }); // jsdom has none
+
 const call = (id, more) => ({ id, method: 'GET', url: `https://api.shop.in/${id}`, status: 200, ms: 12, at: 1, done: true, kind: 'fetch', headers: { Accept: '*/*' }, headers2: { 'content-type': 'application/json' }, text: `{"id":"${id}"}`, changed: false, ...more });
 const report = (more) => ({
     title: 'Total is wrong', steps: '1. Open cart', expected: '499', actual: 'NaN', picture: 'data:image/jpeg;base64,AAAA', at: 1767225600000, page: { url: 'https://www.shop.in/cart', title: 'Cart' }, about: [['Browser', 'Chrome']],

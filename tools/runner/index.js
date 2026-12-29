@@ -137,13 +137,20 @@ class Splice {
             }
         };
         await this.target.route('**/*', this.handler);
-        const socketRules = all.filter((r) => r.action.type === 'block' && r.condition.resourceTypes && r.condition.resourceTypes.includes('websocket'));
-        if (socketRules.length > 0 && this.target.routeWebSocket) {
-            const { decide } = require('./network');
-            // Playwright's stand-in for sockets needs URL.parse, which Chrome has from 126.
-            await this.target.addInitScript(() => { if (!URL.parse) Object.defineProperty(URL, 'parse', { value: (url, base) => { try { return new URL(url, base); } catch (e) { return null; } }, configurable: true, writable: true }); });
-            await this.target.routeWebSocket((url) => decide(this.rules.dynamic.concat(this.rules.session), { url: String(url), method: 'GET', type: 'websocket', tabId: 1, initiator: '' }).block === true, (ws) => ws.close({ code: 1001 }));
-        }
+    }
+
+    /**
+     * A rule that blocks sockets. Playwright puts a WebSocket of its own in the
+     * page for this, so it has to be there before SpliceTap's script, which
+     * then works on top of it.
+     */
+    async _routeSockets(rules) {
+        const blocks = rules.some((r) => r.type === 'block' && (r.appliesTo === 'all' || ((r.match && r.match.resourceTypes) || []).includes('websocket')));
+        if (!blocks || !this.target.routeWebSocket) return;
+        const { decide } = require('./network');
+        // It needs URL.parse, which Chrome has from 126.
+        await this.target.addInitScript(() => { if (!URL.parse) Object.defineProperty(URL, 'parse', { value: (url, base) => { try { return new URL(url, base); } catch (e) { return null; } }, configurable: true, writable: true }); });
+        await this.target.routeWebSocket((url) => !this.stopped && decide(this.rules.dynamic.concat(this.rules.session), { url: String(url), method: 'GET', type: 'websocket', tabId: 1, initiator: '' }).block === true, (ws) => ws.close({ code: 1001 }));
     }
 
     // --- Loading ---------------------------------------------------------------------------------
@@ -203,6 +210,7 @@ class Splice {
 
         const live = world.rules.some((r) => r.type === 'socket') || world.recordings.some((r) => (r.sockets || []).length > 0);
         await this.target.exposeBinding(this.binding, (source, text) => this._fromPage(source, text));
+        await this._routeSockets(world.rules);
         await this.target.addInitScript({ content: engine.pageScript({ key: this.key, binding: this.binding, live, code: this._code(code) }) });
         await this._route();
         return this;

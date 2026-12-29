@@ -1090,7 +1090,7 @@
             </div>
 
             <div class="tm-hintbar" id="tmHintBar" hidden>
-              <span class="tm-hintbar-text">SpliceTap opens this editor over your current page. Press Esc or click outside to close it.</span>
+              <span class="tm-hintbar-text">Press Esc to close this form. What you typed and did not save is offered again when you come back.</span>
               <button type="button" class="tm-hintbar-x" id="tmHintClose" aria-label="Dismiss tip">&times;</button>
             </div>
 

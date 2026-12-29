@@ -557,13 +557,13 @@ describe('fix: popup', () => {
     // ---- PER-62: what leaves --------------------------------------------------------------------------------------
 
     test('PER-62: an export carries no runtime fields (hitCount, dnrRuleId)', async () => {
-        const { openManager, download } = require('./journeys-driver');
+        const { openManager, exportFile } = require('./journeys-driver');
         await openPopup([
             rule('a', { hitCount: 41 }),
             { id: 'h', name: 'Headers', enabled: true, type: 'headers', match: { url: '*/echo*', method: '*' }, headersMod: { request: [{ op: 'set', name: 'X-A', value: '1' }], response: [] } }
         ]);
         const manager = await openManager(h, 'export');
-        const exported = JSON.parse((await download(h, manager, '#exportGo')).text);
+        const exported = JSON.parse((await exportFile(h, manager)).text);
         await manager.close();
         expect(exported.rules.map((r) => r.id)).toEqual(['a', 'h']);
         for (const r of exported.rules) {
