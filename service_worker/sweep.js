@@ -336,6 +336,7 @@ export const sweepMethods = {
         if (!first) throw new Error('The page could not be read');
         if (first.probe.worker) throw new Error('A service worker of this site still answers for the page, so the check cannot keep its calls away from your server');
         const draft = await this._draftOf(step.tabId);
+        if (!draft) throw new Error('The recording of this page ended early: it is larger than a check can hold');
         await (this._recordTurn || Promise.resolve());
         delete tab.record;
         if (this._drafts) this._drafts.delete(draft.id);
@@ -449,11 +450,12 @@ export const sweepMethods = {
         if (run.stopped) return;
         run.stopped = true;
         const { step, check } = run;
-        if (check.runs && check.runs[0]) {
+        const cases = step.phase === 'cases' && check.runs && check.runs[0]; // else runs[0] is an earlier run, and stays
+        if (cases) {
             check.runs[0].ended = why || 'done';
             for (const cell of check.runs[0].cells) if (!cell.word) Object.assign(cell, { word: Clues.WORDS.NOT, clues: [why || 'The run was stopped'], notes: [] });
         }
-        if (why && !(check.runs && check.runs[0])) check.problem = why;
+        if (why && !cases) check.problem = why;
         this._check = null;
         this._lastCheck = { id: check.id, why: why || null };
         const tab = this.work.tab(step.tabId);
@@ -500,6 +502,7 @@ export const SWEEP_MESSAGES = {
         if (await this._checkRun()) return { error: 'A check is running already' };
         const tab = await chrome.tabs.get(request.tabId).catch(() => null);
         if (!tab || !/^https?:/i.test(tab.url || '')) return { error: 'This page cannot be checked' };
+        if ((this.work.tab(request.tabId) || {}).record) return { error: 'This tab is being recorded. Stop the recording first.' };
         let check = null;
         if (request.check) {
             check = await this.bodies.load('checks', String(request.check));

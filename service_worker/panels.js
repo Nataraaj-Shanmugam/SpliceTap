@@ -109,7 +109,8 @@ export const panelMethods = {
      */
     _openPanel(tab, ask, already) {
         const opened = already !== undefined ? Promise.resolve(already) : chrome.sidePanel && chrome.sidePanel.open && tab && Number.isInteger(tab.windowId)
-            ? Promise.resolve(chrome.sidePanel.open({ windowId: tab.windowId })).then(() => true, () => false)
+            // (An async function: a refusal that is thrown becomes one that is answered.)
+            ? (async () => chrome.sidePanel.open({ windowId: tab.windowId }))().then(() => true, () => false)
             : Promise.resolve(false);
         return (async () => {
             const tabId = tab && isTab(tab.id) ? tab.id : undefined;
@@ -125,6 +126,8 @@ export const panelMethods = {
 
     /** "New rule here" from the menu or the shortcut. */
     _newRuleHere(tab) {
+        // Chrome names the tab; a browser that does not is asked, and gets the page in a tab.
+        if (!tab) return chrome.tabs.query({ active: true, currentWindow: true }).then(([found]) => (found ? this._newRuleHere(found) : undefined));
         let prefillUrl;
         try {
             if (/^https?:/i.test(tab.url)) prefillUrl = `*${new URL(tab.url).host}*`;

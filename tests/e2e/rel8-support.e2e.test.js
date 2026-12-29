@@ -102,7 +102,7 @@ describe('REL-8: about and support', () => {
     test('both controls are reachable by keyboard and show a focus ring; no WCAG A/AA violations', async () => {
         await openSettings();
         // Tab from the control above, so :focus-visible applies as it does for a keyboard user.
-        await popup.focus('#debugMode');
+        await popup.focus('#setupCheckBtn');
         for (const id of ['copyDiagBtn', 'reportBugLink']) {
             await popup.keyboard.press('Tab');
             const ring = await popup.evaluate((i) => {
@@ -119,7 +119,7 @@ describe('REL-8: about and support', () => {
 
     test('in forced colours the buttons keep a system-colour edge and focus ring', async () => {
         await openSettings({ forcedColors: true });
-        await popup.focus('#debugMode');
+        await popup.focus('#setupCheckBtn');
         await popup.keyboard.press('Tab');
         const style = await popup.evaluate(() => {
             const cs = window.getComputedStyle(document.getElementById('copyDiagBtn'));

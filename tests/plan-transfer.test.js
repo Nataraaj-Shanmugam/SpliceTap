@@ -118,15 +118,16 @@ describe('against what is here', () => {
     test('environments: added names and values come, one that differs stays unless taken', () => {
         const mine = { names: ['QA'], values: [{ name: 'host', values: { QA: 'qa.in' } }], sites: [] };
         const theirs = { names: ['QA', 'Prod'], values: [{ name: 'host', values: { QA: 'other.in', Prod: 'p.in' } }, { name: 'key', secret: true }], sites: [{ site: 'p.in', environment: 'Prod' }] };
-        expect(T.compareEnvironments(theirs, mine)).toEqual({ names: ['Prod'], added: [{ name: 'host', environment: 'Prod' }, { name: 'key', secret: true }], differs: [{ name: 'host', environment: 'QA', mine: 'qa.in', theirs: 'other.in' }] });
+        expect(T.compareEnvironments(theirs, mine)).toEqual({ names: ['Prod'], added: [{ name: 'host', environment: 'Prod' }, { name: 'key', secret: true }], differs: [{ name: 'host', environment: 'QA', mine: 'qa.in', theirs: 'other.in' }], sites: [{ site: 'p.in', environment: 'Prod' }] });
         expect(T.mergeEnvironments(theirs, mine).values[0].values).toEqual({ QA: 'qa.in', Prod: 'p.in' });
         expect(T.mergeEnvironments(theirs, mine, ['host']).values[0].values.QA).toBe('other.in');
     });
     test('Requestly rules say "also use the next rule"', () => {
         const got = open(fs.readFileSync(path.join(__dirname, 'fixtures/requestly/export-full.json'), 'utf8'));
         expect(got.world.rules.filter((r) => r.type === 'redirect' || r.type === 'delay').length).toBeGreaterThan(0);
-        expect(got.world.rules.filter((r) => r.type === 'redirect' || r.type === 'delay').every((r) => r.then === 'continue')).toBe(true);
+        expect(got.world.rules.filter((r) => r.type === 'redirect' || r.type === 'delay').every((r) => (r.appliesTo === 'all' ? r.then === undefined : r.then === 'continue'))).toBe(true);
         expect(got.changed.map((c) => c.message).join()).toMatch(/applies every matching rule/);
+        expect(got.skipped.filter((s) => /next rule/.test(s.reason))).toEqual([]); // Chrome cannot: said, not dropped
     });
 });
 
@@ -212,7 +213,7 @@ describe('the background', () => {
     });
 
     test('code and addresses wait for approval of that exact text, even in a rule that is switched on', async () => {
-        const link = { id: 'link', name: 'link', enabled: true, type: 'redirect', match: { url: 'https://api.shop.in/*', method: '*' }, redirect: { destination: 'http://evil.example', via: 'splicetap' } };
+        const link = { id: 'link', name: 'link', enabled: true, type: 'redirect', match: { url: 'https://api.shop.in/*', method: '*', pageDomains: ['shop.in'] }, redirect: { destination: 'http://evil.example', via: 'splicetap' } };
         const { send, takeIn, rulesIn } = await setup([code('mine', 'return 1')]);
         const got = await takeIn(file([code('c', 'return steal()'), code('d', 'return 1'), link]));
         expect(got.waiting).toBe(2); // "return 1" is this person's own already
@@ -285,7 +286,7 @@ describe('the background', () => {
             expect(stored().find((r) => r.id === 'edited').response.body).toBe('theirs');
         });
         test('an address made of a value: a new value waits too', async () => {
-            const link = { id: 'l', name: 'l', enabled: true, type: 'redirect', match: { url: 'https://api.shop.in/*', method: '*' }, redirect: { destination: 'https://{{env.host}}/', via: 'splicetap' } };
+            const link = { id: 'l', name: 'l', enabled: true, type: 'redirect', match: { url: 'https://api.shop.in/*', method: '*', pageDomains: ['shop.in'] }, redirect: { destination: 'https://{{env.host}}/', via: 'splicetap' } };
             const env = (host) => ({ names: ['QA'], values: [{ name: 'host', values: { QA: host } }], sites: [] });
             const { send, takeIn, rulesIn } = await setup();
             await takeIn(file([link], { pack: pack('1'), environments: env('good.in') }));

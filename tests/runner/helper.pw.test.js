@@ -96,7 +96,7 @@ test('the very first call of a page, scenarios, steps across a reload, two pages
 
 test('a link to a server that is not running fails, and the call says why', async () => {
     const page = await browser.newPage();
-    const s = await splice(page, { format: 'splicetap', version: 3, needs: { app: '0.2.0' }, rules: [{ id: 'l', name: 'l', enabled: true, type: 'redirect', match: { url: '*/api/*', method: '*' }, redirect: { destination: 'http://localhost:9', via: 'splicetap' } }] });
+    const s = await splice(page, { format: 'splicetap', version: 3, needs: { app: '0.2.0' }, rules: [{ id: 'l', name: 'l', enabled: true, type: 'redirect', match: { url: '*/api/*', method: '*', pageDomains: ['127.0.0.1', 'localhost'] }, redirect: { destination: 'http://localhost:9', via: 'splicetap' } }] });
     await page.goto(sites.base);
     expect(await page.evaluate(() => fetch('/api/x/list').then(() => 'answered', (e) => e.name))).toBe('TypeError');
     await page.waitForTimeout(200);

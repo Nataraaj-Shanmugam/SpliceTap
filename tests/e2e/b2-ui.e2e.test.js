@@ -303,7 +303,7 @@ describe('batch 2: popup and DevTools panel', () => {
             await pageWithCapture();
             const other = await h.browser.newPage();
             await other.goto('chrome://version/');
-            const tabId = await h.control.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url === 'chrome://version/').id);
+            const tabId = await h.control.evaluate(async () => (await chrome.tabs.query({ active: true })).find((t) => !t.url).id);
             await openPopup([], { reset: false, beforeLoad: handOffEnv, beforeLoadArg: { tab: { id: tabId, url: 'chrome://version/', active: true } } });
             await clickCapture('mock');
             const stored = await waitFor(async () => (await storedRules())[0], { label: 'the new rule' });

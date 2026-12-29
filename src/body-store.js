@@ -116,6 +116,7 @@ export function indexedDbBackend(factory) {
     };
 }
 
+const YOUNG = 60 * 60 * 1000;
 const sizeOfThing = (value) => (typeof value.size === 'number' ? value.size : JSON.stringify(value).length);
 
 export class BodyStore {
@@ -133,7 +134,7 @@ export class BodyStore {
             await this.backend.put('bodies', {
                 id, size: bytes.length, at: Date.now(), bytes: bytes.slice().buffer
             });
-        }
+        } else if (Date.now() - (had.at || 0) > 60000) await this.backend.put('bodies', Object.assign(had, { at: Date.now() })); // picked again: young again
         return { id, size: bytes.length };
     }
 
@@ -180,10 +181,10 @@ export class BodyStore {
         return this.backend.list(kind, pick);
     }
 
-    /** Remove every body `used` (a Set of ids) does not name and that is over a minute old. */
+    /** Remove every body `used` (a Set of ids) does not name and that is over an hour old: a file is picked before its rule is saved. */
     async sweep(used) {
         const all = await this.list('bodies');
-        const gone = all.filter((b) => !used.has(b.id) && Date.now() - (b.at || 0) > 60000).map((b) => b.id);
+        const gone = all.filter((b) => !used.has(b.id) && Date.now() - (b.at || 0) > YOUNG).map((b) => b.id);
         if (gone.length > 0) await this.remove('bodies', gone);
         return gone.length;
     }

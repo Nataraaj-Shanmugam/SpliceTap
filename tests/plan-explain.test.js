@@ -72,7 +72,7 @@ describe('the right cause first', () => {
         await send({ type: 'setNever', site: 'shop.in', on: true });
         expect(await why(send)).toMatchObject({ layer: 'never' });
         await send({ type: 'setNever', site: 'shop.in', on: false });
-        await send({ type: 'toggleExtension', enabled: false });
+        await send({ type: 'toggleExtension', active: false });
         expect(await why(send)).toMatchObject({ layer: 'off' });
     });
 });

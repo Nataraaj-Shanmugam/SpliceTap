@@ -650,6 +650,7 @@ class SpliceTapBackground {
                 case 'toggleExtension': {
                     // PER-31: every mutation persists, syncs the network layer
                     // and answers without waiting on tabs; see broadcastState.
+                    if (typeof request.active !== 'boolean') return { success: false, error: 'Say on or off' };
                     this.isActive = request.active;
                     await this.storage.saveActiveState(this.isActive);
                     const dnrWarning = await this._syncThenBroadcast();
@@ -1769,7 +1770,7 @@ class SpliceTapBackground {
         if (tabId === null) return this._stateMessage();
         const url = tab.url || (sender.frameId ? undefined : sender.url) || this._tabUrls.get(tabId);
         const shown = sender.documentLifecycle !== 'prerender';
-        if (url && shown) this._tabUrls.set(tabId, url);
+        if (url && shown) this._tabMoved(tabId, url);
         if (!sender.frameId && shown && sender.documentId) {
             const had = this.work.tab(tabId);
             const off = had && had.off;
@@ -2002,6 +2003,7 @@ class SpliceTapBackground {
 
         // Handle tab updates - broadcast state to newly loaded pages
         chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+            if (changeInfo.url && /^https?:/i.test(changeInfo.url)) this.ready.then(() => this._tabMoved(tabId, changeInfo.url));
             if (changeInfo.status === 'complete' && tab.url && !tab.url.startsWith('chrome://')) {
                 // C-7: on a cold SW start, this event can fire before
                 // loadStoredData() resolves — at that point this.rules is

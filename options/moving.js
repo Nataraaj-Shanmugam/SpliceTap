@@ -54,9 +54,11 @@
     async function settleFiles(world) {
         const { fromBase64, sha256 } = await M.store();
         const pending = new Map();
+        const damaged = [];
         const ids = new Map();
         for (const f of world.files || []) {
-            const bytes = fromBase64(f.base64 || '');
+            let bytes;
+            try { bytes = fromBase64(f.base64 || ''); } catch (e) { damaged.push(f.name || 'a file'); continue; }
             const id = await sha256(bytes);
             pending.set(id, bytes);
             ids.set(f.id, { id, size: bytes.length });
@@ -77,7 +79,7 @@
         }
         for (const rule of world.rules) await fix(rule.response);
         for (const rec of world.recordings) for (const call of rec.calls) await fix(call.response);
-        return pending;
+        return { pending, damaged };
     }
 
     // --- Coming in: one screen, four parts --------------------------------------------------------------
@@ -143,7 +145,8 @@
     async function review(made, { name, title, handle }) {
         if (!made.ok) { put(area, h('p', { class: 'card bad', role: 'alert', id: 'importError' }, made.error)); return; }
         const world = made.world;
-        const files = await settleFiles(world);
+        const { pending: files, damaged } = await settleFiles(world);
+        for (const file of damaged) made.skipped.push({ name: file, reason: 'This file in it is damaged, so answers that use it have no body' });
         const all = await ask({ type: 'getEverything' });
         if (!all) return;
         const compared = T.compare(world, all);
@@ -169,8 +172,10 @@
                 h('div', { class: 'scroll-x', style: 'max-height:55vh;overflow:auto' }, h('table', { class: 'review', id: 'review' }, h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr' }, 'Bring in')), h('th', {}, 'Name'), h('th', {}, 'Here'), h('th', {}, 'What it can do'))), table)),
                 sorted.length > 200 && btn(`Show the other ${sorted.length - 200}`, (e) => { table.append(...sorted.slice(200).map(row)); e.target.remove(); }),
                 removed.length > 0 && h('fieldset', { class: 'card' }, h('legend', {}, 'No longer in the file'), removed.map((r) => h('label', { style: 'display:block' }, h('input', { type: 'checkbox', checked: r.tick, onchange: (e) => { r.tick = e.target.checked; said(); } }), ` Take out "${r.item.name}"${r.edited ? ' (you changed it)' : ''}`)))),
-            environments.names.length + environments.added.length + environments.differs.length > 0 && section('Environments', environments.names.length > 0 && h('p', {}, `New: ${environments.names.join(', ')}`), environments.added.length > 0 && h('p', {}, `Values added: ${Array.from(new Set(environments.added.map((a) => a.name))).join(', ')}${environments.added.some((a) => a.secret) ? '. Secret ones come without their value' : ''}`),
-                environments.differs.map((d) => h('label', { style: 'display:block' }, h('input', { type: 'checkbox', 'data-take': d.name }), ` Take ${d.name} in ${d.environment}: ${d.theirs} (yours: ${d.mine})`))),
+            environments.names.length + environments.added.length + environments.differs.length + environments.sites.length > 0 && section('Environments', environments.names.length > 0 && h('p', {}, `New: ${environments.names.join(', ')}`), environments.added.length > 0 && h('p', {}, `Values added: ${Array.from(new Set(environments.added.map((a) => a.name))).join(', ')}${environments.added.some((a) => a.secret) ? '. Secret ones come without their value' : ''}`),
+                environments.differs.map((d) => h('label', { style: 'display:block' }, h('input', { type: 'checkbox', 'data-take': d.name }), ` Take ${d.name} in ${d.environment}: ${d.theirs} (yours: ${d.mine})`)),
+                environments.sites.map((s) => h('label', { style: 'display:block' }, h('input', { type: 'checkbox', 'data-site': s.site, checked: true }), ` Use ${s.environment} on ${s.site}`)),
+                h('p', { class: 'hint' }, 'A rule here that sends calls to an address made of one of these waits for your approval again.')),
             world.recordings.length > 0 && section('Recordings', h('p', {}, world.recordings.map((r) => `${r.name}, ${plural(r.calls.length, 'call')}`).join('; '))),
             made.changed.length > 0 && section('Changed on the way', h('ul', { class: 'plain', id: 'changedOnTheWay' }, made.changed.slice(0, 200).map((c) => h('li', {}, c.name ? `${c.name}: ` : '', c.message)))),
             made.skipped.length > 0 && section('Skipped', h('ul', { class: 'plain', id: 'skipped' }, made.skipped.slice(0, 200).map((c) => h('li', {}, c.name ? `${c.name}: ` : '', c.reason)), made.skipped.length > 200 && h('li', {}, `and ${made.skipped.length - 200} more`))),
@@ -192,11 +197,11 @@
             const mint = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
             const chosen = T.choose(world, compared, { folder: { id: update && all.groups.find((g) => g.packId === update.id) ? all.groups.find((g) => g.packId === update.id).id : mint('group'), name: world.pack ? world.pack.name : label }, mint, keep: canKeep && keep.checked ? all.groups : null });
             const taken = Array.from(area.querySelectorAll('input[data-take]')).filter((i) => i.checked).map((i) => i.dataset.take);
-            const answer = await ask({ type: 'takeIn', chosen, environments: T.mergeEnvironments(world.environments, all.environments, taken), recordings: world.recordings, watches: world.watches, label });
+            const answer = await ask({ type: 'takeIn', chosen, environments: T.mergeEnvironments(world.environments, all.environments, taken, Array.from(area.querySelectorAll('input[data-site]')).filter((i) => i.checked).map((i) => i.dataset.site)), recordings: world.recordings, watches: world.watches, label });
             if (!answer) { bring.disabled = false; return; }
             if (handle && world.pack) await link(world.pack.id, handle);
             await M.refresh();
-            const undo = async () => { if (await ask({ type: 'undoTakeIn', undo: answer.undo })) { await M.refresh(); put(area, h('p', { role: 'status' }, 'Taken out again. Everything is as it was.')); } };
+            const undo = async () => { if (await ask({ type: 'undoTakeIn', undo: answer.undo, recordings: answer.recordings })) { await M.refresh(); put(area, h('p', { role: 'status' }, 'Taken out again. Everything is as it was.')); } };
             put(area, h('div', { class: 'card stack', role: 'status', id: 'broughtIn' }, h('p', { class: 'ok' }, `${plural(answer.added, 'rule')} brought in${Object.keys(chosen.replace).length ? `, ${plural(Object.keys(chosen.replace).length, 'rule')} updated` : ''}${chosen.remove.length ? `, ${plural(chosen.remove.length, 'rule')} taken out` : ''}.${chosen.keep ? '' : ' New ones are switched off.'}`),
                 (answer.problems || []).map((p) => h('p', { class: 'bad-text' }, p)), h('div', { class: 'bar' }, btn('Undo', undo, { id: 'undoImport' }), btn('See them', () => { window.SpliceTapManagerRules.view.group = chosen.keep ? '' : chosen.folder.id; window.location.hash = '#rules'; }))));
             const main = area.parentNode;
@@ -344,7 +349,7 @@
             const { packs } = M.state.work;
             put(box, packs.length === 0 ? h('p', {}, 'No packs yet.') : h('ul', { class: 'plain stack', id: 'packs' }, packs.map((p) => {
                 const mine = M.state.rules.filter((r) => r.packId === p.id);
-                const edited = mine.filter((r) => p.rules[r.id] !== T.contentOf(r)).length;
+                const edited = mine.filter((r) => Object.keys(p.rules).length > 0 && p.rules[r.id] !== T.contentOf(r)).length;
                 const l = linked.get(p.id);
                 return h('li', { class: 'card stack' }, h('div', { class: 'bar' }, h('strong', {}, p.name), h('span', { class: 'chip' }, `version ${p.version}`), h('span', { class: 'hint' }, `${plural(mine.length, 'rule')}${edited ? `, ${edited} changed here` : ''}`)), p.notes && h('p', { class: 'hint' }, p.notes),
                     l && h('p', { class: 'hint' }, l.state === 'changed' ? 'The linked file has changed.' : l.state === 'ask' ? `Linked to a file, last checked ${day(l.at)}. Chrome asks again after a restart.` : l.state === 'gone' ? 'The linked file is no longer there.' : `Linked to ${l.name}. The same as here, checked ${day(l.at)}.`),
@@ -383,9 +388,8 @@
         } else window.location.hash = '#import';
     }
     async function savePack(p, toLinked) {
-        // What it holds now becomes what everyone's copy is compared with.
-        const now = await ask({ type: 'savePack', pack: { id: p.id, name: p.name, version: p.version, notes: p.notes }, rules: M.state.rules.filter((r) => r.packId === p.id).map((r) => r.id), scenarios: M.state.work.scenarios.filter((s) => s.packId === p.id).map((s) => s.id) });
-        if (!now) return;
+        // Once the file is written, what it holds is what a newer version is compared with.
+        const written = () => ask({ type: 'savePack', written: true, pack: { id: p.id, name: p.name, version: p.version, notes: p.notes } });
         const world = await worldOf({ packId: p.id }, true);
         if (!world) return;
         let handle = null;
@@ -399,12 +403,13 @@
         }
         const made = await maskAndWrite(world, false);
         if (!made) return;
-        if (!handle) { save(`${p.name} ${p.version}`.replace(/[^\w.-]+/g, '-').toLowerCase() + '.splice.json', made.text); return; }
+        if (!handle) { save(`${p.name} ${p.version}`.replace(/[^\w.-]+/g, '-').toLowerCase() + '.splice.json', made.text); await written(); await M.refresh(); drawPacks.fill(); return; }
         const stream = await handle.createWritable();
         await stream.write(made.text);
         await stream.close();
         const { store, sha256 } = await M.store();
         await store.save('handles', { id: p.id, handle, at: Date.now(), size: 0, hash: await sha256(made.text) });
+        await written();
         await checkLinks();
         toast(`Saved to ${handle.name}.`);
         await M.refresh();

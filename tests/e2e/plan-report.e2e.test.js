@@ -43,7 +43,8 @@ describe('reports', () => {
         await h.saveRule(mock('Orders are odd', '*/api/orders*', { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: '{"total":"NaN","email":"priya@shop.in","card":"4111111111111111"}' }));
         await page.reload({ waitUntil: 'load' });
         await sleep(300);
-        await page.evaluate(() => fetch('/api/orders', { headers: { Authorization: 'Bearer very-secret-token-123456' } }).then((r) => r.text()).then((t) => { document.title = 'Shop'; document.body.append('Total ' + JSON.parse(t).total); setTimeout(() => { throw new Error('total is not a number'); }, 0); }));
+        await page.evaluate(() => fetch('/api/orders', { headers: { Authorization: 'Bearer very-secret-token-123456' } }).then((r) => r.text()).then((t) => { document.title = 'Shop'; document.body.append('Total ' + JSON.parse(t).total); }));
+        await page.addScriptTag({ content: "throw new Error('total is not a number')" }); // (Chrome says only "Script error." of what a test evaluates)
         await sleep(200);
         await page.bringToFront();
         await ok(h, { type: 'startReport', tabId: await tabId(h, page) });

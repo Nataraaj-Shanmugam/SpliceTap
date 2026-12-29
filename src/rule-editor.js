@@ -1598,7 +1598,7 @@
                 $, root: shadow, send, markDirty, collect,
                 fillAnswer: (r, keepName) => { fillAnswer(r, keepName); applyTypeVisibility(); more.refresh(); },
                 readAnswer: (problems, before) => readAnswer(before || {}, problems),
-                saveAsNew: () => save({ asNew: true }), saveTemplate
+                site: () => pageSite, saveAsNew: () => save({ asNew: true }), saveTemplate
             }) : null;
 
             $('tmClose').addEventListener('click', () => close(false));
@@ -3325,6 +3325,8 @@
         /** Shown beside a list, which stays usable? */
         const beside = () => options.side === true && global.matchMedia('(min-width: 1180px)').matches;
 
+        let pageSite = ''; // the host of the page the editor is beside, when there is one
+
         function open(request = {}) {
             const isFreshOpen = !(hostEl && hostEl.isConnected);
 
@@ -3345,6 +3347,7 @@
             knownGroups = null;
             clearWholeSite();
             resetVersions(editingRule); // PER-65
+            pageSite = typeof request.site === 'string' ? request.site : '';
             populate(editingRule, request.prefillUrl);
             // RD-1: a rule made from a capture is saved off so nothing
             // intercepts before the user has seen it; they are looking at it

@@ -384,8 +384,10 @@
         const tools = maker(doc, notes);
         const two = versionOf(doc) === '2.0';
         const title = String((isObject(doc.info) && doc.info.title) || 'API').slice(0, 60);
-        const packId = 'openapi_' + FromCalls.fingerprint(title).slice(0, 16);
         const base = baseOf(doc, notes);
+        // Two APIs can have the same title; the address tells them apart.
+        const packId = 'openapi_' + FromCalls.fingerprint(title + '\n' + base).slice(0, 16);
+        const idOf = (o) => 'openapi_' + FromCalls.fingerprint(packId + ' ' + o.key);
         const everything = list(doc);
         const wanted = Array.isArray(opts.pick) ? new Set(opts.pick) : null;
         const picked = everything.filter((o) => !wanted || wanted.has(o.key));
@@ -429,7 +431,7 @@
             const { id: active, name: _name, ...use } = first;
             const path = FromCalls.escapeRegex(o.path).replace(/\\{[^{}]*?\\}/g, '[^\\/?#]+');
             rules.push({
-                id: 'openapi_' + FromCalls.fingerprint(packId + ' ' + o.key), name: (o.name ? `${o.name} (${o.key})` : o.key).slice(0, 120), enabled: true, type: 'mock', packId,
+                id: idOf(o), name: (o.name ? `${o.name} (${o.key})` : o.key).slice(0, 120), enabled: true, type: 'mock', packId,
                 match: { url: `/^{{env.apiBase}}${path}\\/?(?:[?#].*)?$/`, method: o.method },
                 response: answers.length === 1 ? use : Object.assign({}, use, { variants: answers, active })
             });
@@ -437,7 +439,7 @@
         const environments = { names: [title], values: [{ name: 'apiBase', values: { [title]: base } }], sites: [] };
         if (!/^https?:\/\//i.test(base)) notes.push(`The file does not say where the API is${base ? ' (only "' + base + '")' : ''}: give the value apiBase its address, like https://api.example.com${base || '/v1'}`);
         return {
-            rules, skipped, environments,
+            rules, skipped, environments, left: everything.filter((o) => !picked.includes(o)).map(idOf),
             warnings: Array.from(new Set(notes)).slice(0, 50).map((message) => ({ name: title, message })),
             pack: { id: packId, name: title, version: String((isObject(doc.info) && doc.info.version) || '1').slice(0, 40) }
         };

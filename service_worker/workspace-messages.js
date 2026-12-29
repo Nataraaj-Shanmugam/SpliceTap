@@ -33,6 +33,7 @@ export const UPLOAD_MAX = 10 * 1024 * 1024;
 const PIECE = 4 * 1024 * 1024;
 const LINK_FIRST_BYTE_MS = 30000;
 const ENDS_ALARM = 'splicetap-ends';
+const JUST_USED_MS = 60000;
 const FOR_NOW = 'spliceTapForNow'; // sites kept ready for one open report: { tabId: site }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -213,6 +214,14 @@ export const workspaceMethods = {
 
     // --- Chrome's network rules for single tabs ------------------------------------
 
+    /** The tab shows this address now: another site can mean another environment. */
+    _tabMoved(tabId, url) {
+        const before = this._tabUrls.get(tabId);
+        this._tabUrls.set(tabId, url);
+        if (this.work.environments.sites.length > 0 && siteOf(before || '') !== siteOf(url)) return this._syncTabNetwork();
+        return undefined;
+    },
+
     async _syncTabNetwork() {
         const wanted = [];
         for (const entries of this._sessionRuleSources.values()) wanted.push(...entries);
@@ -302,6 +311,12 @@ export const workspaceMethods = {
     /** Take away what `event` ended, and tell whoever used it. */
     async _end(event) {
         if (this._loadError) return;
+        if (event.kind === 'used') {
+            const rule = this._tabSetup(event.tabId).rules.find((r) => r.id === event.ruleId);
+            const had = (this._used1 || []).filter((u) => Date.now() - u.at < JUST_USED_MS);
+            if (rule) had.push({ tabId: event.tabId, rule, at: Date.now() });
+            this._used1 = had;
+        }
         const { off, changed } = this.work.end(event);
         this._scheduleEnd();
         if (!changed && off.length === 0) return;
@@ -313,6 +328,12 @@ export const workspaceMethods = {
         await this.work.save(['runs', 'browser']);
         await this.work.saveTabs();
         await this._syncThenBroadcast();
+    },
+
+    /** A rule for one use whose call is still under way: its file or your server is asked for after the use. */
+    _justUsed(tabId, ruleId) {
+        const list = (this._used1 || []).filter((u) => u.tabId === tabId && Date.now() - u.at < JUST_USED_MS).map((u) => u.rule);
+        return ruleId === undefined ? list : list.find((r) => r.id === ruleId);
     },
 
     _scheduleEnd() {
@@ -539,7 +560,7 @@ export const workspaceMethods = {
     /** Feature 16: part of a file, for a tab one of whose answers uses it. */
     async _bodyPiece(tabId, url, request) {
         const setup = this._tabSetup(tabId, url);
-        const allowed = bodiesOf(setup.rules.map((r) => r.response));
+        const allowed = bodiesOf(setup.rules.concat(this._justUsed(tabId)).map((r) => r.response));
         const part = this._tabPart(tabId, url, setup);
         if (part && part.playback) bodiesOf(part.playback.calls, allowed);
         if (part && part.check) bodiesOf(part.check, allowed);
@@ -557,8 +578,9 @@ export const workspaceMethods = {
      */
     async _linkFetch(tabId, url, sender, request) {
         const setup = this._tabSetup(tabId, url);
-        const rule = setup.rules.find((r) => r.id === request.ruleId);
+        const rule = setup.rules.find((r) => r.id === request.ruleId) || this._justUsed(tabId, request.ruleId);
         if (!rule || rule.type !== 'redirect' || !rule.redirect || rule.redirect.via !== 'splicetap') return { success: false, error: 'This link to your server is not on' };
+        if (!isObject(rule.match) || !Array.isArray(rule.match.pageDomains) || rule.match.pageDomains.length === 0) return { success: false, error: 'The rule does not say which sites may use your server' };
         if (this.work.waiting[linkWait(rule.redirect.destination)] !== undefined) return { success: false, error: 'This address came in a file and is not approved yet' };
         const method = String(request.method || 'GET').toUpperCase();
         const headers = {};

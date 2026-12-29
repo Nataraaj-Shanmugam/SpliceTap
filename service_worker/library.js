@@ -31,14 +31,15 @@ const PARTS = ['scenarios', 'environments', 'packs', 'watches', 'templates', 'ru
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+const OURS = ['$text', '$json', '$own'];
+
 /** `value` with every long text, and every large JSON answer, moved to `put` and named instead. */
 export async function deflate(value, put, key) {
     if (typeof value === 'string') return value.length > SHARED ? { $text: await put(value) } : value;
     if (value === null || typeof value !== 'object') return value;
     if (key === 'body' || key === 'patch' || key === 'data') {
         const text = JSON.stringify(value);
-        if (text.length > SHARED) return { $json: await put(text) };
-        return value;
+        return text.length > SHARED ? { $json: await put(text) } : /^\{"\$(?:text|json|own)"|[[:,]\{"\$(?:text|json|own)"/.test(text) ? { $json: await put(text) } : value;
     }
     if (Array.isArray(value)) {
         const out = [];
@@ -47,7 +48,9 @@ export async function deflate(value, put, key) {
     }
     const out = {};
     for (const [k, v] of Object.entries(value)) out[k] = await deflate(v, put, k);
-    return out;
+    // Someone's own { "$text": … } is not one of ours.
+    const keys = Object.keys(out);
+    return keys.length === 1 && OURS.includes(keys[0]) ? { $own: out } : out;
 }
 
 export async function inflate(value, get) {
@@ -58,6 +61,11 @@ export async function inflate(value, get) {
         return out;
     }
     const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === '$own') {
+        const own = {};
+        for (const [k, v] of Object.entries(value.$own)) own[k] = await inflate(v, get);
+        return own;
+    }
     if (keys.length === 1 && (keys[0] === '$text' || keys[0] === '$json')) {
         const text = await get(value[keys[0]]);
         if (text === null) throw new Error('An answer in this backup is missing');
@@ -109,7 +117,7 @@ export const libraryMethods = {
     },
     async _makeBackup(why) {
         const whole = this._whole();
-        const mark = Transfer.contentOf({ response: whole });
+        const mark = Transfer.contentOf({ all: whole });
         const list = await this._backupIndex();
         // Nothing changed since the last one: that one is this one.
         if (list.length > 0 && list[0].mark === mark) return list[0];
@@ -144,7 +152,9 @@ export const libraryMethods = {
 
     /** Every body anything here names: rules, changes just for now, templates, recordings, checks, backups. */
     async _usedBodies() {
-        const used = this._bodiesOf([this.rules, this.work.templates, Object.values(this.work.tabs)]);
+        let forms = {}; // unsaved forms
+        await this._updateDrafts((drafts) => { forms = drafts; });
+        const used = this._bodiesOf([this.rules, this.work.templates, Object.values(this.work.tabs), Object.values(forms)]);
         for (const backup of await this._backupIndex()) for (const id of backup.bodies || []) used.add(id);
         for (const kind of ['recordings', 'checks']) {
             const rows = await this.bodies.list(kind, (value) => ({ bodies: Array.from(this._bodiesOf(value)) }));
@@ -159,7 +169,7 @@ export const libraryMethods = {
             try {
                 await this.bodies.sweep(await this._usedBodies());
             } catch (e) { /* tried again after the next change */ }
-        }, 90000); // a body is a minute old before it can go
+        }, 90000);
         if (this._sweepTimer && this._sweepTimer.unref) this._sweepTimer.unref();
     },
 
@@ -178,6 +188,10 @@ export const libraryMethods = {
         if (Array.isArray(ruleIds)) {
             const wanted = new Set(ruleIds);
             const chosen = whole.rules.filter((r) => wanted.has(r.id));
+            // What was waiting for approval then waits again.
+            const then = isObject(whole.waiting) ? whole.waiting : {};
+            for (const key of new Set([].concat(...chosen.map((r) => Review.waitKeys(r))))) if (then[key] !== undefined && this.work.waiting[key] === undefined) this.work.waiting[key] = Date.now();
+            await this.work.save(['waiting']);
             const result = await this._changeRules((stored) => {
                 const left = stored.map((r) => chosen.find((c) => c.id === r.id) || r);
                 return chosen.filter((c) => !stored.some((r) => r.id === c.id)).concat(left);
@@ -203,11 +217,13 @@ export const libraryMethods = {
     _makeWait(rules, changedValues) {
         const known = new Set([].concat(...this.rules.map((r) => Review.waitKeys(r))).filter((k) => this.work.waiting[k] === undefined));
         let n = 0;
-        for (const rule of rules) {
+        // An address made of a value that came in is a new address too, also in
+        // a rule that was here already.
+        const moved = (key) => (changedValues || []).some((name) => key.startsWith('link:') && key.includes(`{{env.${name}}}`.toLowerCase()));
+        const mine = changedValues && changedValues.length > 0 ? this.rules : [];
+        for (const rule of rules.concat(mine)) {
             for (const key of Review.waitKeys(rule)) {
-                // An address made of a value that came in is a new address too.
-                const moved = (changedValues || []).some((name) => key.includes(`{{env.${name}}}`.toLowerCase()) || key.includes(`{{env.${name}}}`));
-                if (known.has(key) && !moved) continue;
+                if ((known.has(key) && !moved(key)) || this.work.waiting[key] !== undefined) continue;
                 this.work.waiting[key] = Date.now();
                 n++;
             }
@@ -243,6 +259,20 @@ export const LIBRARY_MESSAGES = {
             const errors = environmentErrors(environments);
             if (errors.length > 0) return { error: errors.join('. ') };
         }
+        // A recording of the same id is here: the same one stays, another gets an id of its own.
+        const recordings = [];
+        const renamed = new Map();
+        for (const recording of request.recordings || []) {
+            const here = await this.bodies.load('recordings', recording.id);
+            if (!here) { recordings.push(recording); continue; }
+            const heart = (r) => JSON.stringify([r.calls, r.sockets || []]);
+            if (heart(here) === heart(recording)) continue;
+            renamed.set(recording.id, generateId('rec'));
+            recordings.push(Object.assign({}, recording, { id: renamed.get(recording.id) }));
+        }
+        const own = (s) => (s && renamed.has(s.recordingId) ? Object.assign({}, s, { recordingId: renamed.get(s.recordingId) }) : s);
+        chosen.scenarios = (chosen.scenarios || []).map(own);
+        chosen.replaceScenarios = (chosen.replaceScenarios || []).map(own);
         const backup = await this._backup(`Before "${String(request.label || 'a file').slice(0, 80)}" came in`);
         const before = this.work.environments;
         const changedValues = environments ? environments.values.filter((v) => JSON.stringify(v) !== JSON.stringify(before.values.find((x) => x.name === v.name))).map((v) => v.name) : [];
@@ -275,7 +305,7 @@ export const LIBRARY_MESSAGES = {
             const { error } = work.saveScenario(scenario);
             if (error) problems.push(`${scenario.name}: ${error}`);
         }
-        for (const recording of request.recordings || []) await this.bodies.save('recordings', recording);
+        for (const recording of recordings) await this.bodies.save('recordings', recording);
         for (const watch of request.watches || []) if (isObject(watch) && !work.watches.some((w) => w.id === watch.id)) work.watches.push(watch);
         if (isObject(chosen.pack)) {
             const pack = Object.assign({}, chosen.pack, { at: Date.now() });
@@ -286,10 +316,14 @@ export const LIBRARY_MESSAGES = {
         await work.save(['environments', 'scenarios', 'watches', 'packs', 'browser']);
         const dnrWarning = await this._workChanged();
         this._sweepSoon();
-        return { undo: backup.id, added: incoming.length, rejected: result.rejected, problems, waiting: waits, dnrWarning };
+        return { undo: backup.id, recordings: recordings.map((r) => r.id), added: incoming.length, rejected: result.rejected, problems, waiting: waits, dnrWarning };
     },
     /** Undo what came in: everything as it was just before. */
-    async undoTakeIn(request) { return this._restore(String(request.undo)); },
+    async undoTakeIn(request) {
+        const result = await this._restore(String(request.undo));
+        if (!result.error) for (const id of request.recordings || []) if (!this.work.scenarios.some((s) => s.recordingId === id)) await this._forgetRecording(String(id));
+        return result;
+    },
 
     /** This exact code, or this exact address, may be used. */
     async approve(request) {
@@ -321,9 +355,12 @@ export const LIBRARY_MESSAGES = {
             if (!result.success) return result;
             for (const s of this.work.scenarios) if (scenarioIds.has(s.id)) s.packId = pack.id; else if (s.packId === pack.id) delete s.packId;
         }
-        // What it holds now is what the file about to be written holds.
-        pack.rules = Object.fromEntries(this.rules.filter((r) => r.packId === pack.id).map((r) => [r.id, Transfer.contentOf(r)]));
-        pack.scenarios = Object.fromEntries(this.work.scenarios.filter((s) => s.packId === pack.id).map((s) => [s.id, Transfer.scenarioContent(s)]));
+        // What a newer version is compared with is what the file holds: it
+        // changes only when a file was written, or edits here would look like the file's.
+        if (request.written === true || !old) {
+            pack.rules = Object.fromEntries(this.rules.filter((r) => r.packId === pack.id).map((r) => [r.id, Transfer.contentOf(r)]));
+            pack.scenarios = Object.fromEntries(this.work.scenarios.filter((s) => s.packId === pack.id).map((s) => [s.id, Transfer.scenarioContent(s)]));
+        }
         if (old) this.work.packs[this.work.packs.indexOf(old)] = pack;
         else this.work.packs.push(pack);
         await this.work.save(['packs', 'scenarios']);

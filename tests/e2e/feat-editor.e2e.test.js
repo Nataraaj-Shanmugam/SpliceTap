@@ -194,7 +194,7 @@ describe.each(HOSTS)('editor features — %s host', (hostKind) => {
         test('the mode select swaps the body for the patch, and the hint on placeholders is linked to the body', async () => {
             await pickType();
             expect(await ed.inShadow(page, (root) => Array.from(root.getElementById('tmReqMode').options).map((o) => [o.value, o.textContent])))
-                .toEqual([['static', 'Replace body'], ['patch', 'JSON patch']]);
+                .toEqual([['static', 'Replace body'], ['patch', 'JSON patch'], ['code', 'Code (JavaScript)']]);
 
             const wiring = await ed.inShadow(page, (root) => {
                 const hint = root.getElementById(root.getElementById('tmReqBody').getAttribute('aria-describedby'));

@@ -2370,6 +2370,34 @@ class SpliceTapPopup {
     }
 
     /**
+     * Refresh the Data/Stored-data rows. Storage size is read straight from
+     * chrome.storage rather than measured off `this.rules`, so it reflects
+     * settings, stats and backups too — not just the rule list.
+     */
+    async renderDataSection() {
+        const count = (this.rules || []).length;
+        const countEl = document.getElementById('exportCount');
+        if (countEl) countEl.textContent = String(count);
+        // B3-GROUPS: the export carries the groups too.
+        const groupsEl = document.getElementById('exportGroups');
+        if (groupsEl) {
+            const g = (this.groups || []).length;
+            groupsEl.textContent = g ? ` and ${this.helpers.plural(g, 'group')}` : '';
+        }
+
+        const infoEl = document.getElementById('storageInfo');
+        if (!infoEl) return;
+        try {
+            const bytes = await chrome.storage.local.getBytesInUse(null);
+            const kb = bytes / 1024;
+            const size = kb < 1 ? `${bytes} B` : (kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(1)} MB`);
+            infoEl.textContent = `${size} · ${count} rule${count === 1 ? '' : 's'}`;
+        } catch (error) {
+            infoEl.textContent = `${count} rule${count === 1 ? '' : 's'}`;
+        }
+    }
+
+    /**
      * Populate the Settings controls from this.settings. Called after
      * loadData() and whenever the Settings tab is opened, so the controls
      * always reflect what the background actually holds.
@@ -2981,7 +3009,6 @@ class SpliceTapPopup {
             this.updateStats();
             this.updateTabCount();
             this.renderSettings();
-            this.updateImportMode();
             this.renderDataSection();
             this.renderCaptureSection();
 

@@ -9,10 +9,10 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export const bulkMethods = {
     /** How it was, for Undo while the message is on screen. */
-    _keepUndo() {
+    _keepUndo(ids) {
         this._undos = this._undos || new Map();
         const id = generateId('undo');
-        this._undos.set(id, { rules: this.rules.map((r) => Object.assign({}, r)), groups: this.groups.map((g) => Object.assign({}, g)) });
+        this._undos.set(id, { ids: Array.from(ids), rules: this.rules.map((r) => Object.assign({}, r)), groups: this.groups.map((g) => Object.assign({}, g)) });
         while (this._undos.size > UNDO_KEPT) this._undos.delete(this._undos.keys().next().value);
         return id;
     }
@@ -46,7 +46,7 @@ export const BULK_MESSAGES = {
         if (change.remove === true && ids.size > 1) {
             try { await this._backup(`Before ${ids.size} rules were deleted`); } catch (e) { return { error: 'There is no room for the backup that is made first. See Storage.' }; }
         }
-        const undo = this._keepUndo();
+        const undo = this._keepUndo(ids);
         const result = await this._changeRules((stored) => {
             const mine = stored.filter((r) => ids.has(r.id));
             if (change.remove === true) return stored.filter((r) => !ids.has(r.id));
@@ -67,6 +67,8 @@ export const BULK_MESSAGES = {
             });
         });
         if (!result.success) return { error: result.error };
+        const kept = this._undos.get(undo);
+        if (kept) kept.after = new Set(this.rules.map((r) => r.id)); // copies this step made go again
         if (typeof change.enabled === 'boolean') for (const id of ids) await this._startLife(id, change.enabled);
         return { undo, dnrWarning: result.dnrWarning };
     },
@@ -74,7 +76,17 @@ export const BULK_MESSAGES = {
         const was = this._undos && this._undos.get(request.undo);
         if (!was) return { error: 'It can no longer be undone here. A backup from before a delete is under Storage.' };
         this._undos.delete(request.undo);
-        const result = await this._changeRules(() => was.rules, was.groups);
+        // Back to how it was, but only what that step changed: a rule made or
+        // edited since then stays as it is now.
+        const ids = new Set(was.ids);
+        const result = await this._changeRules((stored) => {
+            const now = new Map(stored.map((r) => [r.id, r]));
+            const old = new Set(was.rules.map((r) => r.id));
+            const out = was.rules.map((r) => (ids.has(r.id) ? r : now.get(r.id))).filter(Boolean);
+            const later = stored.filter((r) => !old.has(r.id) && !(was.after && was.after.has(r.id)));
+            const top = later.filter((r) => stored.indexOf(r) < stored.findIndex((x) => old.has(x.id)));
+            return top.concat(out, later.filter((r) => !top.includes(r)));
+        }, was.groups.concat(this.groups.filter((g) => !was.groups.some((x) => x.id === g.id))));
         return result.success ? { dnrWarning: result.dnrWarning } : { error: result.error };
     }
 };

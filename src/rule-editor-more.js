@@ -565,7 +565,7 @@
             el('div', { id: 'tmGqlPart', class: 'tm-row' }, field('tmGqlData', 'data (JSON)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false' })), field('tmGqlErrors', 'errors (JSON list)', el('textarea', { rows: 6, class: 'tm-code', dir: 'ltr', spellcheck: 'false', placeholder: '[{"message": "Not found"}]' }))),
             el('div', { id: 'tmFilePart' }, field('tmFile', 'File, up to 25 MB', fileInput), fileSay, el('div', { class: 'tm-row' }, field('tmFileType', 'Content type', el('input', { type: 'text', dir: 'ltr' })), field('tmFileDownload', 'Download name (optional)', el('input', { type: 'text' })))),
             el('div', { id: 'tmPiecesPart' }, field('tmPieces', 'Pieces', pieces.box), el('div', { class: 'tm-row' }, field('tmPiecesEnd', 'Then', el('select', {}, ...options([['close', 'End'], ['break', 'Break off'], ['open', 'Stay open']]))), field('tmPiecesRepeat', 'Play it (times)', el('input', { type: 'number', min: 1, max: 1000, value: 1 })))));
-        $('tmBodyField').before(kindBox);
+        ($('tmRefField') || $('tmBodyField')).before(kindBox); // a captured answer stays right above the body
         const seedBox = field('tmSeed', 'Same data every time (seed)', el('input', { type: 'text', maxlength: 100 }), 'With any text here, values such as {{guid}} come out the same on every load.');
         $('tmBodyField').append(seedBox);
         // Asked for only where it means something.
@@ -624,7 +624,7 @@
         redirectBox.after(
             el('div', { class: 'tm-field', id: 'tmSwapPart', 'data-types': 'redirect' }, field('tmSwap', 'Find and replace in the address', swap.box)),
             el('div', { class: 'tm-field', id: 'tmLinkPart', 'data-types': 'redirect' },
-                el('span', { class: 'tm-hint', text: 'SpliceTap itself calls your server, so the page\'s own rules about other sites do not get in the way. fetch and XHR only. Your sign-in cookies are not sent.' }),
+                el('span', { class: 'tm-hint', text: 'SpliceTap itself calls your server, so the page\'s own rules about other sites do not get in the way. fetch and XHR only. Your sign-in cookies are not sent. Only pages of the sites under "Only on these sites" can use it.' }),
                 el('div', { class: 'tm-row' }, field('tmStripPath', 'Take off the start of the path', el('input', { type: 'text', placeholder: '/api', dir: 'ltr' })), field('tmAddPath', 'Put before the path', el('input', { type: 'text', placeholder: '/v2', dir: 'ltr' }))),
                 el('div', { class: 'tm-bar' }, button('Test', async () => {
                     linkSay.textContent = 'Asking your server…';
@@ -653,6 +653,12 @@
             ed.fillAnswer(made, true);
             faultSelect.value = id;
             changed();
+        });
+        where.addEventListener('change', () => {
+            if (where.value !== 'link' || $('tmPageDomains').value.trim() !== '') return;
+            const found = /(?:^|[/*.])((?:[\w-]+\.)+[\w-]+|localhost)(?=[:/*?#]|$)/.exec($('tmUrl').value);
+            const site = (ed.site() || (found ? found[1] : '')).replace(/:\d+$/, '');
+            if (site) $('tmPageDomains').value = site;
         });
         for (const id of ['tmKind', 'tmSocketDo', 'tmWhere', 'tmUntil', 'tmReqMode', 'tmOrder']) $(id).addEventListener('change', () => refresh());
 

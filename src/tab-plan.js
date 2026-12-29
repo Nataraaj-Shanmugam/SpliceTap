@@ -179,6 +179,7 @@
         let shakyKey = '';
         let shakyReplay = null;
         let eligible = { could: 0, all: 0 };
+        let told = false; // was any tab part heard yet? The first one resets nothing
         let started = now();
 
         const isSteps = (rule) => !!(rule && (rule.type || 'mock') === 'mock' && rule.response && rule.response.steps
@@ -197,6 +198,8 @@
                 }
             });
             steps = kept;
+            // A rule that went and comes back (or is made again) has its one use again.
+            usedUp.forEach((id) => { if (!list.some((rule) => rule.id === id)) usedUp.delete(id); });
             rules = list;
         }
 
@@ -204,7 +207,7 @@
         function setTab(next) {
             const before = tab;
             tab = next && typeof next === 'object' ? next : {};
-            if (before.epoch !== undefined && before.epoch !== tab.epoch) {
+            if (told && (before.epoch || 0) !== (tab.epoch || 0)) {
                 started = now();
                 steps.forEach((entry) => { entry.state = freshSteps(started); });
                 uses.clear();
@@ -214,6 +217,7 @@
                 eligible = { could: 0, all: 0 };
                 playbackId = null;
             }
+            told = true;
             const recording = tab.check ? tab.check.recording : tab.playback;
             const id = recording ? String(recording.id) + (tab.check ? ':' + tab.check.n : '') : null;
             if (id !== playbackId) {

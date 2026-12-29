@@ -122,7 +122,7 @@
 
         async function elsewhere(c) {
             const to = await global.Kit.prompt('Send it elsewhere', 'Address of your server', 'http://localhost:3000', { yes: 'Send there', hint: 'SpliceTap calls this server itself; the page gets its answer.' });
-            if (to) await now(rule(c, 'redirect', { redirect: { destination: to.trim().replace(/\/+$/, ''), via: 'splicetap' } }), `Goes to ${to.trim()} from now on.`);
+            if (to) await now(((r) => Object.assign(r, { match: Object.assign(r.match, { pageDomains: [new URL(world.pageUrl()).hostname] }) }))(rule(c, 'redirect', { redirect: { destination: to.trim().replace(/\/+$/, ''), via: 'splicetap' } })), `Goes to ${to.trim()} from now on.`);
         }
 
         const curl = async (brief) => {

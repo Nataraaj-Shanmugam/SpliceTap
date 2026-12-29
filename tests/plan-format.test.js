@@ -76,7 +76,7 @@ describe('SpliceTap 0.1.0 opening a version 3 file', () => {
             mock({ fault: { kind: 'offline' } }), mock({ sent: 'lost' }), mock({ stream: { kind: 'sse', items: [{ data: 'a' }] } }), mock({ graphql: { data: 1 } }), mock({ seed: 's' }), mock({ delay: 90000 }),
             mock({ body: '{{in.name}}' }), mock({ body: '{{env.a}}' }), mock({ mode: 'patch', patch: {}, ops: [{ op: 'emptyLists' }] }), mock({ mode: 'patch', patch: {}, replace: [{ find: 'a', with: 'b' }] }), mock({ mode: 'code', code: 'return 1', codeSees: 'answer' }),
             mock({}, { methods: ['GET'] }), mock({}, { caseSensitive: true }), mock({}, { headerRules: [{ name: 'a', op: 'absent' }] }), mock({}, { graphql: { type: 'query' } }), mock({}, {}, { always: true }), mock({}, {}, { until: 'tab' }),
-            { ...mock({}), type: 'redirect', redirect: { destination: 'http://localhost:3000', via: 'splicetap' } }, { ...mock({}), type: 'requestBody', requestBody: { mode: 'code', code: 'return {}' } }, { ...mock({}), type: 'socket', socket: { do: 'refuse' } }
+            { ...mock({}), type: 'redirect', match: { url: '*/api/*', method: '*', pageDomains: ['shop.in'] }, redirect: { destination: 'http://localhost:3000', via: 'splicetap' } }, { ...mock({}), type: 'requestBody', requestBody: { mode: 'code', code: 'return {}' } }, { ...mock({}), type: 'socket', socket: { do: 'refuse' } }
         ];
         for (const rule of each) {
             expect([rule, S.validateRule(rule).errors]).toEqual([rule, []]);

@@ -86,16 +86,17 @@ async function press(page, target) {
         const s = el.getBoundingClientRect();
         return { x: s.x + s.width / 2, y: s.y + s.height / 2, ready: el.matches(':hover') && r.x === s.x && r.y === s.y };
     }, at ? null : target);
+    await ed.where(page).bringToFront();
     let wiggle = 0;
     await waitFor(async () => {
         const now = await over();
         if (now.ready) return true;
         wiggle = 1 - wiggle; // a pointer that does not move sends nothing
-        await page.mouse.move((at ? at.x : now.x) + wiggle, at ? at.y : now.y);
+        await ed.where(page).mouse.move((at ? at.x : now.x) + wiggle, at ? at.y : now.y);
         return false;
     }, { label: `the pointer to be over ${at ? 'the page around the form' : '#' + target}` });
-    await page.mouse.down();
-    await page.mouse.up();
+    await ed.where(page).mouse.down();
+    await ed.where(page).mouse.up();
 }
 
 const storedRules = async (h) => (await h.bg({ type: 'getRules' })).rules;

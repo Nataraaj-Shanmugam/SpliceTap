@@ -58,7 +58,7 @@
             if (!found) { toast('That rule no longer exists', { bad: true }); return; }
             editor.open({ rule: found, enableOnSave: detail.enableOnSave, referenceBody: detail.referenceBody });
         } else if (detail.rule) editor.open({ rule: detail.rule.id ? detail.rule : Object.assign({ enabled: true, hitCount: 0 }, detail.rule), referenceBody: detail.referenceBody, enableOnSave: detail.enableOnSave });
-        else editor.open({ referenceBody: detail.referenceBody, prefillUrl: detail.prefillUrl || (feed.url ? `*${hostOf(feed.url)}*` : undefined) });
+        else editor.open({ site: feed.url ? hostOf(feed.url) : undefined, referenceBody: detail.referenceBody, prefillUrl: detail.prefillUrl || (feed.url ? `*${hostOf(feed.url)}*` : undefined) });
     }
 
     async function openCall(c) {
@@ -112,7 +112,7 @@
             put(blocked, h('p', {}, `SpliceTap never acts on ${host}: it is on your Never list.`), h('div', {}, h('button', { type: 'button', class: 'btn', onclick: () => ask({ type: 'setNever', site: host, on: false }).then(() => chrome.tabs.reload(feed.tabId)) }, 'Take it off and reload')));
         } else if (t && !t.active) {
             blocked.hidden = false;
-            put(blocked, h('p', {}, 'SpliceTap is off.'), h('div', {}, h('button', { type: 'button', class: 'btn primary', onclick: () => ask({ type: 'toggleExtension', enabled: true }).then(refresh) }, 'Turn it on')));
+            put(blocked, h('p', {}, 'SpliceTap is off.'), h('div', {}, h('button', { type: 'button', class: 'btn primary', onclick: () => ask({ type: 'toggleExtension', active: true }).then(refresh) }, 'Turn it on')));
         } else if (t && !feed.connected && !t.bare) notReached(blocked, t.url);
         if (!t || !world.work) { put($('situation')); return; }
         const s = world.work.scenarios;

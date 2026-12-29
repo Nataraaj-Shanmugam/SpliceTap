@@ -214,7 +214,7 @@ describe('deep: workflows', () => {
         const requestlyExport = [
             {
                 name: 'RQ redirect', objectType: 'rule', ruleType: 'Redirect', status: 'Active',
-                pairs: [{ source: { key: 'Url', operator: 'Contains', value: '/api/rq-redirect' }, destinationType: 'url', destination: h.baseUrl + '/redirect-target' }]
+                pairs: [{ source: { key: 'Url', operator: 'Contains', value: h.baseUrl + '/api/rq-redirect' }, destinationType: 'url', destination: h.baseUrl + '/redirect-target' }]
             },
             {
                 name: 'RQ cancel', objectType: 'rule', ruleType: 'Cancel', status: 'Active',

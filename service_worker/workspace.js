@@ -42,6 +42,7 @@ const KEYS = {
     ignored: 'spliceTapIgnored'
 };
 const TABS_KEY = 'spliceTapTabs';
+const EPOCH_KEY = 'spliceTapEpoch';
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const empty = () => ({
@@ -122,11 +123,12 @@ export class Workspace {
         for (const name of Object.keys(fresh)) if (stored[KEYS[name]] === undefined) this[name] = fresh[name];
         let session = {};
         try {
-            session = await chrome.storage.session.get(TABS_KEY);
+            session = await chrome.storage.session.get([TABS_KEY, EPOCH_KEY]);
         } catch (e) { /* memory only */ }
         const known = session[TABS_KEY];
         this.newSession = known === undefined;
         this.tabs = isObject(known) ? known : {};
+        this.epoch = Number(session[EPOCH_KEY]) || 0; // scenario switches of the whole browser
         return this;
     }
 
@@ -139,7 +141,7 @@ export class Workspace {
     }
 
     saveTabs() {
-        const items = { [TABS_KEY]: this.tabs };
+        const items = { [TABS_KEY]: this.tabs, [EPOCH_KEY]: this.epoch || 0 };
         this._tabChain = (this._tabChain || Promise.resolve()).then(() => chrome.storage.session.set(items)).catch(() => undefined);
         return this._tabChain;
     }

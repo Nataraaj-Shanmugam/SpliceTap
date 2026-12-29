@@ -1032,7 +1032,8 @@
     }
 
     /** Feature 30: sending a call elsewhere through SpliceTap, and find and replace in the address. */
-    function validateRedirectExtras(redirect, allRequests, pattern, errors) {
+    function validateRedirectExtras(redirect, allRequests, match, errors) {
+        const pattern = isPlainObject(match) ? match.url : undefined;
         if (redirect.replace !== undefined) {
             if (!Array.isArray(redirect.replace) || redirect.replace.length === 0 || redirect.replace.length > 10) {
                 errors.push('Find and replace in the address needs 1 to 10 pairs');
@@ -1051,6 +1052,8 @@
         }
         if (redirect.via === undefined) return;
         if (redirect.via !== 'splicetap') errors.push('"via" can only be "splicetap"');
+        // The page gets answers no other site could read, so it must be named.
+        if (!isPlainObject(match) || !Array.isArray(match.pageDomains) || match.pageDomains.length === 0) errors.push('Page domains: name the sites that may use your own server, or any page you open could read what it answers');
         if (allRequests) errors.push('Calls sent through SpliceTap are fetch and XHR calls only. Untick "all requests".');
         if (typeof redirect.destination !== 'string' || !/^https?:\/\/[^/?#\\]+\/?$/i.test(redirect.destination)) {
             errors.push('Your server must be an address without a path, like http://localhost:3000');
@@ -1284,7 +1287,7 @@
             const replaces = isPlainObject(rule.redirect) && rule.redirect.replace !== undefined;
             const destinationError = replaces && destination === undefined ? null : validateRedirectDestination(destination);
             if (destinationError) errors.push(destinationError);
-            if (isPlainObject(rule.redirect)) validateRedirectExtras(rule.redirect, allRequests, isPlainObject(match) ? match.url : undefined, errors); // Feature 30
+            if (isPlainObject(rule.redirect)) validateRedirectExtras(rule.redirect, allRequests, match, errors); // Feature 30
             // F1: a root-relative destination means "this page's origin",
             // which declarativeNetRequest cannot express for a script, image
             // or navigation. (An invalid destination already has its error.)

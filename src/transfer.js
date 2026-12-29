@@ -121,12 +121,12 @@
         const clean = Object.assign({}, rule);
         for (const key of Format.VOLATILE.concat(['id', 'enabled', 'groupId', 'packId', 'priority', 'dateAdded'])) delete clean[key];
         clean.type = clean.type || 'mock';
-        const canon = (v) => {
-            if (Array.isArray(v)) return v.map(canon);
+        const canon = (v, answer) => {
+            if (Array.isArray(v)) return v.map((x) => canon(x, answer));
             if (!isObject(v)) return v;
             const out = {};
             // Which answer is chosen is each person's own.
-            for (const key of Object.keys(v).sort()) if (v[key] !== undefined && key !== 'ready') out[key] = canon(v[key]);
+            for (const key of Object.keys(v).sort()) if (v[key] !== undefined && !(answer && key === 'ready')) out[key] = canon(v[key], !answer ? key === 'response' && v === clean : key === 'variants');
             return out;
         };
         const out = canon(clean);
@@ -168,6 +168,7 @@
             w.files = made.files || [];
             if (made.environments) w.environments = made.environments;
             if (made.pack) w.pack = made.pack;
+            if (made.left) w.left = made.left;
             out.changed = (made.warnings || []).map((x) => ({ name: x.name || '', message: x.message }));
             out.skipped = (made.skipped || []).map((x) => ({ name: x.name || '', reason: x.reason }));
             if (found.id === 'requestly') alsoNext(w.rules, out.changed);
@@ -203,13 +204,15 @@
     /** Requestly applies every rule that matches; SpliceTap says so per rule (feature 7). */
     function alsoNext(rules, changed) {
         let n = 0;
+        const alone = rules.filter((rule) => rule.type === 'redirect' && rule.appliesTo === 'all').length;
         for (const rule of rules) {
-            if ((rule.type === 'redirect' || rule.type === 'delay') && rule.then === undefined) {
+            if ((rule.type === 'redirect' || rule.type === 'delay') && rule.appliesTo !== 'all' && rule.then === undefined) {
                 rule.then = 'continue';
                 n++;
             }
         }
         if (n > 0) changed.push({ name: 'Requestly', message: `Requestly applies every matching rule: ${n} ${n === 1 ? 'rule' : 'rules'} got "Also use the next rule that matches"` });
+        if (alone > 0) changed.push({ name: 'Requestly', message: `${alone} ${alone === 1 ? 'redirect applies' : 'redirects apply'} to every kind of request, and Chrome uses one of those per request: the first that matches` });
     }
 
     // --- Recordings as the file holds them -------------------------------------------------
@@ -279,7 +282,9 @@
         for (const v of world.environments.values) if (isObject(v.values)) values[v.name] = v.values;
         const known = world.pack ? (here.packs || []).find((p) => p.id === world.pack.id) || null : null;
         const byId = new Map(here.rules.map((r) => [r.id, r]));
-        const byContent = new Map(here.rules.map((r) => [contentOf(r), r]));
+        // Under another name it is still the same rule.
+        const nameless = (r) => contentOf(Object.assign({}, r, { name: undefined }));
+        const byContent = new Map(here.rules.map((r) => [nameless(r), r]));
         const rows = [];
         for (const rule of world.rules) {
             const content = contentOf(rule);
@@ -289,7 +294,7 @@
             if (known && mine && mine.packId === known.id) {
                 const was = known.rules[rule.id];
                 const own = contentOf(mine);
-                const edited = was !== undefined && own !== was;
+                const edited = own !== was; // one the file never held is this person's own too
                 if (own === content) row.state = 'same';
                 else if (was === content) row.state = 'mine';
                 else row.state = edited ? 'both' : 'changed';
@@ -297,9 +302,9 @@
                 row.state = 'gone'; // taken out here, by hand
             } else if (mine && contentOf(mine) === content) row.state = 'same';
             else if (mine) row.state = 'copy';
-            else if (byContent.has(content)) {
+            else if (byContent.has(nameless(rule))) {
                 row.state = 'same';
-                row.mine = byContent.get(content);
+                row.mine = byContent.get(nameless(rule));
             }
             row.tick = row.state === 'new' || row.state === 'changed';
             row.choice = row.state === 'both' ? 'mine' : 'theirs';
@@ -321,7 +326,7 @@
         }
         const removed = [];
         if (known) {
-            const inFile = new Set(world.rules.map((r) => r.id));
+            const inFile = new Set(world.rules.map((r) => r.id).concat(world.left || [])); // `left`: in the file, not picked
             for (const id of Object.keys(known.rules)) {
                 const mine = byId.get(id);
                 if (!inFile.has(id) && mine && mine.packId === known.id) removed.push({ what: 'rule', item: mine, edited: contentOf(mine) !== known.rules[id], tick: contentOf(mine) === known.rules[id] });
@@ -352,11 +357,12 @@
                 else if (here !== value && !own.secret) differs.push({ name: v.name, environment, mine: here, theirs: value });
             }
         }
-        return { names, added, differs };
+        const sites = (theirs.sites || []).filter((s) => !(mine.sites || []).some((x) => x.site === s.site)).map((s) => ({ site: s.site, environment: s.environment }));
+        return { names, added, differs, sites };
     }
 
-    /** Both together; a value that differs stays as it is here unless its name is in `take`. */
-    function mergeEnvironments(theirs, mine, take) {
+    /** Both together; a value that differs stays as it is here unless its name is in `take`; `sites` names the site choices to take (all without it). */
+    function mergeEnvironments(theirs, mine, take, sites) {
         const wanted = new Set(take || []);
         const out = { names: mine.names.concat(theirs.names.filter((n) => !mine.names.includes(n))), values: mine.values.map((v) => Object.assign({}, v, { values: Object.assign({}, v.values) })), sites: mine.sites.slice() };
         for (const v of theirs.values) {
@@ -369,7 +375,7 @@
                 if (own.values[environment] === undefined || wanted.has(v.name)) own.values[environment] = value;
             }
         }
-        for (const s of theirs.sites) if (!out.sites.some((x) => x.site === s.site)) out.sites.push(s);
+        for (const s of theirs.sites) if (!out.sites.some((x) => x.site === s.site) && (!sites || sites.includes(s.site))) out.sites.push(s);
         return out;
     }
 
@@ -463,7 +469,8 @@
         if (world.pack) {
             out.pack = Object.assign({}, update, world.pack, {
                 // What each looked like as the file had it: a later edit here shows.
-                rules: Object.fromEntries(compared.rows.filter((r) => r.what === 'rule').map((r) => [r.item.id, r.content])),
+                rules: Object.fromEntries((world.left || []).filter((id) => update && update.rules[id] !== undefined).map((id) => [id, update.rules[id]])
+                    .concat(compared.rows.filter((r) => r.what === 'rule').map((r) => [r.item.id, r.content]))),
                 scenarios: Object.fromEntries(compared.rows.filter((r) => r.what === 'scenario').map((r) => [r.item.id, r.content]))
             });
         }

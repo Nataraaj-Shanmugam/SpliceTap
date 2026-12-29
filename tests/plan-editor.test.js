@@ -81,7 +81,7 @@ const RULES = {
     'server-sent events': base(answer({ stream: { kind: 'sse', items: [{ wait: 0, event: 'tick', data: '1' }, { wait: 50, data: '2' }], end: 'break', repeat: 3 }, body: '' })),
     'the same data every time': base(answer({ body: '{"id":"{{guid}}"}', seed: 'demo' })),
     'a socket script': { id: 'r1', name: 'Prices', enabled: true, type: 'socket', match: { url: '*/live*', method: '*' }, socket: { do: 'script', items: [{ wait: 10, send: '{"price":1}' }, { when: 'ping', send: 'pong' }, { wait: 0, close: 1011 }], repeat: 2 } },
-    'your own server': base({ type: 'redirect', redirect: { destination: 'http://localhost:3000', via: 'splicetap', stripPath: '/api', addPath: '/v2' }, response: undefined }),
+    'your own server': base({ type: 'redirect', match: { url: '*/api/*', method: '*', pageDomains: ['shop.in'] }, redirect: { destination: 'http://localhost:3000', via: 'splicetap', stripPath: '/api', addPath: '/v2' }, response: undefined }),
     'the same address with parts replaced': base({ type: 'redirect', redirect: { replace: [{ find: 'prod', with: 'qa' }] }, response: undefined }),
     'code for the request': base({ type: 'requestBody', match: { url: '*/orders*', method: 'POST' }, requestBody: { mode: 'code', code: 'return { method: "PUT" };' }, response: undefined })
 };

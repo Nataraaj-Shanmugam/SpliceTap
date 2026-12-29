@@ -120,6 +120,7 @@ describe('the editor in the side panel', () => {
 
     test('PER-77: a failed save marks each invalid field, describes it, and focuses the first', async () => {
         await openPanel();
+        await ed.fill(page, 'tmUrl', ''); // the panel fills in the site
         await save();
         await waitFor(async () => /name is required/i.test(await ed.errorText(page)), { label: 'the summary' });
 
@@ -144,6 +145,7 @@ describe('the editor in the side panel', () => {
 
     test('PER-77: focus goes to the first invalid field in form order, and fixing a field clears its error', async () => {
         await openPanel();
+        await ed.fill(page, 'tmUrl', '');
         await ed.fill(page, 'tmName', 'Has a name');
         await ed.fill(page, 'tmType', 'delay');
         await ed.fill(page, 'tmDelayMs', '0'); // below the minimum; URL empty as well
