@@ -112,6 +112,25 @@ describe('recording', () => {
         expect((await (await play(from, b.bodies)).get('/a?ts=2&page=2')).text).toBe('1');
     });
 
+    test('a near miss in the body names the field that changed, never its value', async () => {
+        const { bg: b, send, from, call, record } = await setup();
+        const post = (body) => ({ method: 'POST', requestBody: JSON.stringify(body) });
+        const id = await record([call('/pay', '1', post({ order: { id: 7, sentAt: 1 }, tags: ['a'] })), call('/pay', '2', post({ order: { id: 9, sentAt: 5 }, tags: ['b'] }))]);
+        await send({ type: 'stopRecording', tabId: 1 });
+        const { scenario } = await send({ type: 'saveRecording', id, name: 'R' });
+        await send({ type: 'useScenario', id: scenario.id, tabId: 1 });
+        const body = JSON.stringify({ tags: ['a'], order: { id: 7, sentAt: 'secret-now' } });
+        const one = await play(from, b.bodies);
+        expect((await one.get('/pay', { method: 'POST', body })).text).toBe('real');
+        const coverage = one.h.oracle.status().playback;
+        expect(JSON.stringify(coverage)).not.toMatch(/secret-now/);
+        await from(1, { type: 'tabEvents', events: [Object.assign({ kind: 'coverage' }, coverage)] });
+        const [missed] = (await send({ type: 'getTab', tabId: 1 })).tab.coverage.missed;
+        expect(missed).toMatchObject({ near: 'https://api.shop.in/pay', fields: ['sentAt'] });
+        await send({ type: 'ignoreField', id, field: 'sentAt' });
+        expect((await (await play(from, b.bodies)).get('/pay', { method: 'POST', body })).text).toBe('1');
+    });
+
     test('an unsaved one goes when Chrome closes, a named one stays', async () => {
         const first = await setup();
         const a = await first.record([first.call('/a', '1')]);

@@ -537,7 +537,8 @@ export const workspaceMethods = {
                 tab.coverage = {
                     used: event.used, total: event.total,
                     missed: (Array.isArray(event.missed) ? event.missed : []).slice(0, 200).map((m) => ({
-                        method: String(m && m.method).slice(0, 16), url: String(m && m.url).slice(0, 2048), near: m && typeof m.near === 'string' ? m.near.slice(0, 2048) : null
+                        method: String(m && m.method).slice(0, 16), url: String(m && m.url).slice(0, 2048), near: m && typeof m.near === 'string' ? m.near.slice(0, 2048) : null,
+                        fields: this._bodyDiffers(tabId, m)
                     }))
                 };
             } else if (event.kind === 'total' && Number.isInteger(event.n) && event.n >= 0) {
@@ -697,10 +698,25 @@ export const workspaceMethods = {
                 method: c.method, url: c.url, response: c.response
             })),
             sockets: (found.sockets || []).filter((s) => s.items.length > 0).map((s) => ({ url: s.url, items: s.items })),
-            ignore: found.ignore || []
+            ignore: found.ignore || [],
+            bodies: found.calls.filter((c) => c.requestBody).map((c) => ({ path: TabPlan.pathKey(c.method, c.url), fields: TabPlan.bodyFields(c.requestBody) }))
         };
         this._recordings.set(id, prepared);
         return prepared;
+    },
+
+    /** The body fields in which a call that was not recorded differs from the recorded one nearest to it. */
+    _bodyDiffers(tabId, missed) {
+        if (!isObject(missed) || !isObject(missed.fields)) return [];
+        const playing = (this._tabPart(tabId, this._tabUrls.get(tabId) || '', this._tabSetup(tabId)) || {}).playback;
+        const recording = playing && this._recordings.get(playing.id);
+        if (!recording) return [];
+        const path = globalThis.SpliceTapTabPlan.pathKey(missed.method, missed.url);
+        const mine = missed.fields;
+        const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+        const lists = recording.bodies.filter((b) => b.path === path)
+            .map((b) => Array.from(new Set(Object.keys(b.fields).concat(Object.keys(mine)))).filter((k) => !has(mine, k) || !has(b.fields, k) || mine[k] !== b.fields[k]));
+        return lists.sort((a, b) => a.length - b.length).slice(0, 1).flat().slice(0, 5).map((k) => k.slice(0, 100));
     },
 
     async _prepareScenarioRecordings() {

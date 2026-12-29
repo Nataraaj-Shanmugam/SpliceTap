@@ -2340,6 +2340,27 @@
     }
 
     /**
+     * The fields of a JSON body by name, each with a mark of its value: enough
+     * to say which of them differ, without the values themselves.
+     */
+    function bodyFields(bodyText) {
+        const out = {};
+        let left = 200;
+        const visit = (value) => {
+            if (value === null || typeof value !== 'object') return;
+            if (Array.isArray(value)) { value.forEach(visit); return; }
+            for (const key of Object.keys(value)) {
+                const v = value[key];
+                const plain = v === null || typeof v !== 'object' || (Array.isArray(v) && v.every((x) => x === null || typeof x !== 'object'));
+                if (!plain) visit(v);
+                else if (key.length <= 100 && (Object.prototype.hasOwnProperty.call(out, key) || left-- > 0)) out[key] = fnv((out[key] || '') + JSON.stringify(v)).toString(16);
+            }
+        };
+        try { visit(JSON.parse(bodyText)); } catch (e) { /* not JSON: no fields */ }
+        return out;
+    }
+
+    /**
      * What makes two calls the same call: method, address and body. `ignore`
      * names query parameters and JSON fields that change by themselves.
      */
@@ -2393,7 +2414,7 @@
                 const list = byKey.get(key);
                 if (!list) {
                     const near = byPath.get(pathKey(method, url));
-                    if (counted && missed.length < 200) missed.push({ key, method, url, near: near ? recording.calls[near[0]].url : null });
+                    if (counted && missed.length < 200) missed.push({ key, method, url, near: near ? recording.calls[near[0]].url : null, fields: near ? bodyFields(bodyText) : {} });
                     return null;
                 }
                 const at = taken.get(key) || 0;
@@ -2698,7 +2719,7 @@
         return out;
     }
 
-    const api = { createTabPlan, createPlayback, callKey, pathKey, chance, advance, freshSteps, withAnswer, shakyFromSettings };
+    const api = { createTabPlan, createPlayback, callKey, bodyFields, pathKey, chance, advance, freshSteps, withAnswer, shakyFromSettings };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     global.SpliceTapTabPlan = api;
 })(typeof window !== 'undefined' ? window : globalThis);

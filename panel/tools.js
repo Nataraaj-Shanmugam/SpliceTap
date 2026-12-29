@@ -259,7 +259,7 @@
     }
     function missed(coverage, playback) {
         dialog({ title: 'Not in the recording', wide: true, body: h('ul', { class: 'plain stack' }, coverage.missed.map((m) => {
-            const fields = m.near ? changedFields(m.url, m.near) : [];
+            const fields = m.near ? Array.from(new Set(changedFields(m.url, m.near).concat(m.fields || []))).slice(0, 5) : [];
             return h('li', { class: 'card stack' }, h('p', { class: 'mono' }, `${m.method} ${pathOf(m.url)}`), m.near && h('p', { class: 'hint' }, `Recorded was ${pathOf(m.near)}`),
                 playback && fields.map((f) => btn(`Ignore "${f}", it changes by itself`, async (e) => { const b = e.currentTarget; if (await ask({ type: 'ignoreField', id: playback.id, field: f })) { b.disabled = true; b.textContent = `"${f}" no longer counts. Reload the page.`; } })));
         })) });
