@@ -196,6 +196,83 @@
     }
 
     /**
+     * Feature 6: host, path and query conditions as one regex over the whole
+     * address, judging what src/matcher.js failingPart judges. What it cannot
+     * say (see networkCannot) never gets here.
+     */
+    function partsRegex(parts) {
+        const canonical = (text) => (matcher && matcher.canonicalUrlText ? matcher.canonicalUrlText(String(text)) : String(text));
+        const component = (test, any) => {
+            const value = canonical(test.value === undefined ? '' : test.value);
+            if (test.op === 'contains') return any + escapeRegex(value) + any;
+            if (test.op === 'starts') return escapeRegex(value) + any;
+            if (test.op === 'wildcard') return value.split('*').map(escapeRegex).join(any);
+            return escapeRegex(value);
+        };
+        const host = parts.host
+            // A host written without a port means that host on any port.
+            ? component(parts.host, '[^/?#]*') + (/:\d*$/.test(String(parts.host.value)) ? '' : '(?::[0-9]+)?')
+            : '[^/?#]*';
+        const path = parts.path ? component(parts.path, '[^?#]*') : '[^?#]*';
+        const query = (parts.query || [])[0];
+        let rest = '(?:[?#].*)?$';
+        if (query) {
+            // A space in a query is written %20 or +.
+            const written = (text) => encodeURIComponent(String(text)).split('%20').map(escapeRegex).join('(?:%20|[+])');
+            const name = written(query.name);
+            rest = '\\?(?:[^#]*&)?' + name + (query.op === 'present' ? '(?:[=&#].*)?$' : '=' + written(query.value === undefined ? '' : query.value) + '(?:[&#].*)?$');
+        }
+        return '^[a-z][a-z0-9+.-]*://(?:[^/?#@]*@)?' + host + path + rest;
+    }
+
+    /**
+     * Feature 30: "find and replace in the address" as one regex. Chrome has
+     * one expression for both which address and what to change, so the text to
+     * find must be part of the pattern (or the pattern "*"). Null otherwise.
+     */
+    function networkReplace(match, replace) {
+        if (replace.length !== 1 || replace[0].regex === true || match.parts) return null;
+        const pattern = canonicalPattern(String(match.url || ''));
+        const find = canonicalPattern(String(replace[0].find || ''));
+        if (find === '' || isRegexPattern(pattern) || (pattern[0] === '/' && pattern.includes('*'))) return null;
+        const all = pattern === '*';
+        const at = all ? 0 : pattern.toLowerCase().indexOf(find.toLowerCase());
+        if (at === -1 || find.includes('*')) return null;
+        const source = (text) => text.split('*').map(escapeRegex).join('.*');
+        const wild = pattern.includes('*');
+        const before = all ? '.*?' : (wild ? '' : '.*?') + source(pattern.slice(0, at));
+        const after = all ? '.*' : source(pattern.slice(at + find.length)) + (wild ? '' : '.*');
+        return {
+            regexFilter: '^(' + before + ')' + escapeRegex(find) + '(' + after + ')$',
+            regexSubstitution: '\\1' + String(replace[0].with).replace(/\\/g, '\\\\') + '\\2'
+        };
+    }
+
+    /** The methods Chrome is to look for, or null for any. */
+    function methodsOf(match) {
+        const list = match && Array.isArray(match.methods) && match.methods.length > 0 ? match.methods : [(match && match.method) || '*'];
+        const lower = Array.from(new Set(list.map((m) => String(m).toLowerCase())));
+        return lower.includes('*') ? null : lower;
+    }
+
+    /**
+     * Conditions Chrome's network rules have no words for. A rule using one is
+     * refused at save (src/rule-schema.js); one stored some other way is not
+     * applied rather than applied to more calls than it says.
+     */
+    function networkCannot(match) {
+        if (!match) return false;
+        const filled = (list) => Array.isArray(list) && list.length > 0;
+        if (filled(match.not) || filled(match.headerRules)) return true;
+        const parts = match.parts;
+        if (!parts) return false;
+        if (match.url && match.url !== '*') return true;
+        const regex = (test) => !!test && test.op === 'regex';
+        return regex(parts.host) || regex(parts.path)
+            || (filled(parts.query) && (parts.query.length > 1 || parts.query[0].op === 'absent'));
+    }
+
+    /**
      * Build a DNR `condition` object from a rule's match block.
      * - url -> urlFilter or regexFilter, see urlCondition (PER-21)
      * - method other than '*' -> requestMethods: [lowercase method]
@@ -214,19 +291,21 @@
         const pattern = match && match.url;
         const domains = initiatorDomains(match);
         if (domains) condition.initiatorDomains = domains;
+        const exact = !!match && match.caseSensitive === true;
 
-        if (pattern) {
+        if (match && match.parts) {
+            condition.regexFilter = partsRegex(match.parts);
+            condition.isUrlFilterCaseSensitive = exact;
+        } else if (pattern) {
             Object.assign(condition, urlCondition(canonicalPattern(pattern)));
             // Match the interceptor's case-insensitive URL matching so the same
             // pattern behaves the same whether it lands on the DNR layer or the
             // fetch/XHR layer.
-            condition.isUrlFilterCaseSensitive = false;
+            condition.isUrlFilterCaseSensitive = exact;
         }
 
-        const method = ((match && match.method) || '*').toUpperCase();
-        if (method !== '*') {
-            condition.requestMethods = [method.toLowerCase()];
-        }
+        const methods = methodsOf(match);
+        if (methods) condition.requestMethods = methods;
 
         condition.resourceTypes = resourceTypes.slice();
 
@@ -278,10 +357,21 @@
         // would redirect or block more than the rule says, so such a rule
         // stays with the interceptor.
         const hasHeaders = match.headers && typeof match.headers === 'object' && Object.keys(match.headers).length > 0;
-        if (hasHeaders || (match.graphql && match.graphql.operationName)) return null;
+        if (hasHeaders || (match.graphql && Object.keys(match.graphql).length > 0)) return null;
+        // Feature 30: find and replace in the address has no network form.
+        if (rule.redirect && rule.redirect.via) return null;
 
         const condition = buildCondition(match, resourceTypes);
         if (rule.type === 'block') return { condition, action: { type: 'block' } };
+
+        const replace = rule.redirect && rule.redirect.replace;
+        if (Array.isArray(replace) && replace.length > 0) {
+            const swap = networkReplace(match, replace);
+            if (!swap) return null;
+            condition.regexFilter = swap.regexFilter;
+            delete condition.urlFilter;
+            return { condition, action: { type: 'redirect', redirect: { regexSubstitution: swap.regexSubstitution } } };
+        }
 
         const destination = rule.redirect && rule.redirect.destination;
         // A root-relative destination has no meaning for an arbitrary
@@ -396,7 +486,7 @@
         const match = rule.match || {};
         const networkRule = isNetworkRule(rule);
         const resourceTypes = dnrResourceTypes(match, networkRule);
-        if (resourceTypes.length === 0 || initiatorDomains(match) === null) return null;
+        if (resourceTypes.length === 0 || initiatorDomains(match) === null || networkCannot(match)) return null;
 
         if (networkRule) {
             const built = buildNetworkRule(rule, resourceTypes);
@@ -418,6 +508,109 @@
             condition,
             action
         };
+    }
+
+    // --- Rules for one tab (feature 8), and sites left alone (feature 35) ------
+
+    // Above every dynamic rule: the wall that keeps those out of a tab with a
+    // setup of its own, then that tab's rules in the order of its list.
+    const TAB_WALL_PRIORITY = 1500000;
+    const TAB_HEADERS_PRIORITY = 2000000;
+    const TAB_NETWORK_PRIORITY = 2200000;
+    const NEVER_PRIORITY = 1400000;
+    const NEVER_RULE_ID = 900000001;
+
+    /** Every network rule of a tab's setup, in order, without ids: [{ rule, dnr }]. */
+    function compileSetup(rules) {
+        const out = [];
+        (rules || []).forEach((rule, index) => {
+            const dnr = ruleToDnr(Object.assign({}, rule, { dnrRuleId: 1 }), index);
+            if (!dnr) return;
+            delete dnr.id;
+            out.push({ rule, dnr });
+        });
+        return out;
+    }
+
+    /**
+     * The session rules of a tab whose network rules differ from the
+     * browser's: nothing of the browser's applies there, then its own.
+     */
+    function tabSessionRules(tabId, compiled) {
+        const wall = {
+            priority: TAB_WALL_PRIORITY,
+            condition: { tabIds: [tabId], resourceTypes: CANONICAL_RESOURCE_TYPES.slice() },
+            action: { type: 'allow' }
+        };
+        return [{ rule: null, dnr: wall }].concat(compiled.map(({ rule, dnr }, index) => ({
+            rule,
+            dnr: Object.assign({}, dnr, {
+                priority: isNetworkRule(rule) ? TAB_NETWORK_PRIORITY - index : TAB_HEADERS_PRIORITY,
+                condition: Object.assign({}, dnr.condition, { tabIds: [tabId] })
+            })
+        })));
+    }
+
+    /** One rule that keeps every network rule off these sites. */
+    function neverRule(hosts) {
+        const domains = (hosts || []).map((h) => String(h).toLowerCase().replace(/:\d+$/, '')).filter((h) => /^[a-z0-9.-]+$/.test(h));
+        if (domains.length === 0) return null;
+        return {
+            id: NEVER_RULE_ID,
+            priority: NEVER_PRIORITY,
+            condition: { requestDomains: domains, resourceTypes: ['main_frame'] },
+            action: { type: 'allowAllRequests' }
+        };
+    }
+
+    /**
+     * Make Chrome's session rules exactly `wanted`: [{ rule, dnr }], dnr
+     * without an id. Unchanged ones are left alone. Returns the refused ones
+     * as [{ id, name, error }]; everything else applies.
+     */
+    function syncSessionRules(wanted) {
+        const run = syncChain.then(() => syncSessionOnce(wanted));
+        syncChain = run.catch(() => undefined);
+        return run;
+    }
+
+    async function syncSessionOnce(wanted) {
+        const dnrApi = chrome.declarativeNetRequest;
+        if (typeof dnrApi.updateSessionRules !== 'function') {
+            return wanted.length > 0 ? [{ id: null, name: null, error: 'This browser cannot keep network rules to one tab' }] : [];
+        }
+        const current = await dnrApi.getSessionRules();
+        const left = current.slice();
+        const add = [];
+        for (const entry of wanted) {
+            const at = left.findIndex((r) => dnrRuleEqual(r, Object.assign({ id: r.id }, entry.dnr)));
+            if (at === -1) add.push(entry);
+            else left.splice(at, 1);
+        }
+        if (add.length === 0 && left.length === 0) return [];
+        const taken = new Set(current.map((r) => r.id));
+        let next = 1;
+        const units = add.map((entry) => {
+            while (taken.has(next)) next++;
+            taken.add(next);
+            return { entry, rule: Object.assign({ id: next }, entry.dnr) };
+        });
+        const removeRuleIds = left.map((r) => r.id);
+        try {
+            await dnrApi.updateSessionRules({ removeRuleIds, addRules: units.map((u) => u.rule) });
+            return [];
+        } catch (batchError) {
+            const refused = [];
+            await dnrApi.updateSessionRules({ removeRuleIds });
+            for (const unit of units) {
+                try {
+                    await dnrApi.updateSessionRules({ addRules: [unit.rule] });
+                } catch (error) {
+                    if (unit.entry.rule) refused.push({ id: unit.entry.rule.id, name: unit.entry.rule.name, error: messageOf(error) });
+                }
+            }
+            return refused;
+        }
     }
 
     // PER-33: DNR rules Chrome has already refused, keyed by their exact JSON,
@@ -477,13 +670,13 @@
      * rejected batch is isolated (see applyIsolating), every acceptable rule
      * is applied, and the refused ones are reported by name.
      */
-    function syncDnrRules(rules, isActive, groups) {
-        const run = syncChain.then(() => syncOnce(rules, isActive, groups));
+    function syncDnrRules(rules, isActive, groups, options) {
+        const run = syncChain.then(() => syncOnce(rules, isActive, groups, options || {}));
         syncChain = run.catch(() => undefined);
         return run;
     }
 
-    async function syncOnce(rules, isActive, groups) {
+    async function syncOnce(rules, isActive, groups, options) {
         try {
             const dnrApi = chrome.declarativeNetRequest;
             // B3-GROUPS: a rule in a group that is off is withdrawn.
@@ -544,6 +737,11 @@
                 reject(entry.rule, `Chrome allows at most ${maxRegex} regex-based network rules`);
                 return false;
             });
+
+            // Feature 35: the sites left alone, kept with the dynamic rules so
+            // it holds before this worker has started.
+            const never = isActive && entries.length > 0 ? neverRule(options.never) : null;
+            if (never) entries.push({ rule: { id: never.id, name: 'Never here' }, dnr: never, signature: JSON.stringify(never) });
 
             // C-16 / PER-37: only what differs is touched. A rule already
             // registered exactly as desired is left alone — so a sync after
@@ -727,7 +925,8 @@
     const api = {
         ruleToDnr, syncDnrRules, dnrRuleEqual, validateHeadersMod, FORBIDDEN_HEADER_NAMES, deepEqual,
         isDnrRule, isNetworkRule, isRuleEffective, groupStates, ALL_RESOURCE_TYPES, API_RESOURCE_TYPES,
-        RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains
+        RESOURCE_TYPE_MAP, dnrResourceTypes, initiatorDomains,
+        compileSetup, tabSessionRules, syncSessionRules, neverRule, networkReplace, networkCannot, CANONICAL_RESOURCE_TYPES
     };
 
     if (typeof module !== 'undefined' && module.exports) {

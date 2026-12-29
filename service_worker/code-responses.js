@@ -66,7 +66,7 @@ export function codeRules(rules, isEffective, allowed) {
     const out = [];
     const add = (rule, code) => {
         if (typeof code !== 'string' || code.trim() === '') return;
-        if (out.some((piece) => piece.id === rule.id && piece.response.code === code)) return;
+        if (out.some((piece) => piece.id === rule.id && piece.response.code === code)) return; // one piece, however many tabs use it
         if (typeof allowed === 'function' && !allowed(rule, code)) return;
         out.push({ id: rule.id, response: { code } });
     };
@@ -84,9 +84,9 @@ export function codeRules(rules, isEffective, allowed) {
 }
 
 /** The code rules the registration should carry for this state. */
-export function wantedCodeRules({ rules, active, settings, isEffective }) {
+export function wantedCodeRules({ rules, active, settings, isEffective, allowed }) {
     return active !== false && settings && settings.allowCodeResponses === true
-        ? codeRules(rules, isEffective)
+        ? codeRules(rules, isEffective, allowed)
         : [];
 }
 
@@ -101,8 +101,8 @@ export function codeSignature(wanted) {
  * carries. With `lastSignature` equal to what the state calls for, nothing is
  * re-registered (unchanged: true).
  */
-export async function syncCodeResponses({ rules, active, settings, isEffective, lastSignature }) {
-    const wanted = wantedCodeRules({ rules, active, settings, isEffective });
+export async function syncCodeResponses({ rules, active, settings, isEffective, allowed, lastSignature }) {
+    const wanted = wantedCodeRules({ rules, active, settings, isEffective, allowed });
     const signature = codeSignature(wanted);
     // Every state change asks; an unchanged one costs no call into Chrome.
     if (lastSignature !== undefined && lastSignature !== null && lastSignature === signature && chrome.userScripts) {

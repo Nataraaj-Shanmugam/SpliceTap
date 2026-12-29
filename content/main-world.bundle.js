@@ -1549,6 +1549,19 @@
                     notes[notes.length] = `The file "${r.file.name}" is missing; the call went to the server`;
                     return null;
                 }
+                if (r.file.text === true) {
+                    // Feature 34: a big answer kept outside its rule. It is
+                    // text like any other answer, placeholders included.
+                    const text = h.decodeUtf8(got.bytes);
+                    out.headers = h.withDefaultContentType(r.headers);
+                    try {
+                        out.body = h.renderBody(text === null ? '' : text, details(call, rule, notes));
+                    } catch (error) {
+                        notes[notes.length] = `${error.message}; the call went to the server`;
+                        return null;
+                    }
+                    return out;
+                }
                 out.headers = h.withDefaultContentType(r.headers, r.file.type || 'application/octet-stream');
                 if (r.file.download && h.headerValue(out.headers, 'content-disposition') === undefined) {
                     out.headers['Content-Disposition'] = `attachment; filename="${h.fileName(r.file.download)}"`;
@@ -4739,7 +4752,7 @@
         return record;
     };
     const pipeline = spliceTapGlobalsReady && sharedPipeline ? sharedPipeline.createPipeline({
-        abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, findRule,
+        abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, decodeUtf8, findRule,
         hasNoBody, headerValue, isJsonMime, logInterception, matches, mimeEssence, overrideResponse, patchedHeaders,
         patchSkipReason, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
         rewriteRequestBody, ruleMarker, runCode, runRaw, sleepAbortable, slice, utf8Bytes, withDefaultContentType,

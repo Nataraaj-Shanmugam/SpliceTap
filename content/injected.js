@@ -2670,7 +2670,7 @@
         return record;
     };
     const pipeline = spliceTapGlobalsReady && sharedPipeline ? sharedPipeline.createPipeline({
-        abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, findRule,
+        abortError, absoluteHref, askHold, buildMockResponse, codeFunction, codeRequest, computeRedirectUrl, decodeUtf8, findRule,
         hasNoBody, headerValue, isJsonMime, logInterception, matches, mimeEssence, overrideResponse, patchedHeaders,
         patchSkipReason, preferBodyText, readCapped, reasonPhrase, renderBody, renderPatch, resolveUrl, responseTypeFor,
         rewriteRequestBody, ruleMarker, runCode, runRaw, sleepAbortable, slice, utf8Bytes, withDefaultContentType,

@@ -655,11 +655,12 @@ describe('capture', () => {
 });
 
 describe('badge', () => {
-    test('shows the enabled rule count when active', async () => {
+    // Feature 25: rules that are merely on are not news; the number is per tab.
+    test('says nothing while on: the number is how many calls a tab had changed', async () => {
         const { mock, send } = await setup();
         await send({ type: 'saveRule', rule: validMockRule({ id: 'a', enabled: true }) });
 
-        expect(mock.badge.text).toBe('1');
+        expect(mock.badge.text).toBe('');
     });
 
     test('shows OFF when the extension is toggled off', async () => {

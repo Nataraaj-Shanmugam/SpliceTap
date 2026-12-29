@@ -93,6 +93,7 @@ version 2: `statusCode`, `statusText`, `headers`, `body`, `bodyText`, `delay`
 | `fault` | what goes wrong, see below |
 | `sent` | "did the server get it?": `"lost"` sends the request and throws its answer away; absent or `"never"`: it is not sent (patch mode always sends it) |
 | `file` | the body is a file: `{ "id": "sha256", "name": "bill.pdf", "type": "application/pdf", "size": 12345, "date": "...", "download": "bill.pdf" }`; its bytes are in `files` |
+| `ready` | `true`: a body over 256 KB is kept in page memory, ready for synchronous calls, instead of being fetched on first match |
 | `stream` | the body arrives in pieces: `{ "kind": "sse" / "text", "items": [{ "wait": 200, "event": "price", "id": "1", "retry": 3000, "data": "..." }], "repeat": 1, "end": "close" / "break" / "open" }` |
 | `graphql` | `{ "data": ..., "errors": [...] }`: the body is made of these two |
 | `seed` | text: `{{...}}` values are the same every time |

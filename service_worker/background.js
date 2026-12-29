@@ -16,7 +16,11 @@ import '../src/templates.js'; // status reason phrases, read by storage.normaliz
 import '../src/matcher.js';
 import '../src/rule-schema.js';
 import '../src/redact.js';
+import '../src/faults.js';
+import '../src/tab-plan.js'; // callKey, for recordings
 import './dnr.js';
+import { BodyStore } from '../src/body-store.js';
+import { workspaceMethods, TAB_MESSAGES } from './workspace-messages.js';
 import { syncCodeResponses } from './code-responses.js'; // SWS-4
 
 const { syncDnrRules, deepEqual, isDnrRule, isNetworkRule, ruleToDnr, isRuleEffective, groupStates } = globalThis.SpliceTapDnr;
@@ -50,7 +54,7 @@ const GROUP_NAME_MAX = COMMON_LIMITS.GROUP_NAME_MAX || 60;
 // INTERCEPTOR_TYPES). headers/queryparams rules are applied by Chrome (DNR).
 // F3: plus requestBody, which the interceptor runs in its own pass before
 // the main first-match (so it is not in the matcher's INTERCEPTOR_TYPES).
-const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'requestBody']);
+const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'requestBody', 'socket']);
 
 // PER-6 / SWS-5: the only messages content scripts send — the relay
 // (content.js: getRules, always answered with the interceptor's scope;
@@ -61,7 +65,7 @@ const INTERCEPTOR_TYPES = new Set(['mock', 'block', 'delay', 'redirect', 'reques
 // A compromised renderer can no longer read disabled rules, overwrite a rule
 // or plant a redirect (tests/sws-editor-session.test.js).
 const CONTENT_SCRIPT_MESSAGES = new Set([
-    'getRules', 'logInterception', 'logInterceptionBatch', 'logCapture'
+    'getRules', 'logInterception', 'logInterceptionBatch', 'logCapture', ...TAB_MESSAGES
 ]);
 
 // SWS-2: an editor session hands what the popup, the context menu or the
@@ -161,6 +165,10 @@ class SpliceTapBackground {
             this._observerHandlers[phase] = (details) => this._observeRequest(phase, details);
         }
 
+        // Scenarios, environments, tabs and files (workspace-messages.js).
+        this.bodies = new BodyStore();
+        this._initWorkspace();
+
         // Register event listeners synchronously, in the first turn of the
         // service-worker script. MV3 workers are ephemeral; a listener added
         // only after an `await` can miss the very event that woke the worker.
@@ -188,10 +196,10 @@ class SpliceTapBackground {
         const run = async () => {
             try {
                 const outcome = await syncCodeResponses({
-                    rules: this.rules,
+                    rules: this._codeRules(),
                     active: this.isActive,
                     settings: this.settings,
-                    isEffective: (rule) => this._isEffective(rule),
+                    allowed: (rule, code) => this._codeAllowed(rule, code),
                     lastSignature: force ? undefined : this._codeSignature
                 });
                 this._codeSignature = outcome.signature;
@@ -231,6 +239,11 @@ class SpliceTapBackground {
      * alone. The group-state map is rebuilt when this.groups is replaced.
      */
     _isEffective(rule) {
+        // With a scenario or a time limit in use, the browser's setup says.
+        if (this.work && !this.work.plain && rule && this._ruleById(rule.id) === rule) {
+            this._base();
+            return this._baseIds.has(rule.id);
+        }
         if (this._groupStatesSource !== this.groups) {
             this._groupStates = groupStates(this.groups);
             this._groupStatesSource = this.groups;
@@ -263,7 +276,7 @@ class SpliceTapBackground {
      * batch pays for one write instead of one per entry (PERF-4).
      */
     _recordLogEntry(entry, sender) {
-        if (!entry || !this._isPlausibleLogEntry(entry)) return false;
+        if (!entry || !this._isPlausibleLogEntry(entry, sender)) return false;
 
         // An entry for a request made before the log was last cleared, that
         // was still in a tab's batch queue at the time. Dropped, not shown:
@@ -284,7 +297,8 @@ class SpliceTapBackground {
         // field a page put on it, uncapped, in the log and in session storage.
         // PER-54: a chaos-mode failure belongs to no rule, so it is kept with
         // a null ruleId whatever the page put there.
-        const isChaos = entry.kind === 'chaos';
+        const isChaos = entry.kind === 'chaos' || entry.kind === 'recording';
+        this._countChanged(sender && sender.tab && sender.tab.id, entry.kind === 'chaos' ? 'shaky' : entry.kind === 'recording' ? 'recording' : null);
         this.interceptionLog.push({
             ts: entry.ts,
             url: entry.url,
@@ -318,7 +332,7 @@ class SpliceTapBackground {
             // B3-GROUPS: only a rule in force counts a hit — an entry from a
             // tab still running the state before its group was switched off
             // is logged, but does not count against the rule.
-            if (rule && this._isEffective(rule)) {
+            if (rule && this._actsIn(rule, sender && sender.tab && sender.tab.id)) {
                 rule.hitCount = (rule.hitCount || 0) + 1;
                 this._rulesDirty = true;
             }
@@ -327,12 +341,12 @@ class SpliceTapBackground {
         return true;
     }
 
-    _isPlausibleLogEntry(entry) {
+    _isPlausibleLogEntry(entry, sender) {
         if (!entry || typeof entry !== 'object') return false;
         if (typeof entry.url !== 'string' || entry.url.length > 2048) return false;
         if (typeof entry.method !== 'string' || entry.method.length > 16) return false;
         // PER-54: a chaos entry names no rule; its ruleId, if any, is ignored.
-        const isChaos = entry.kind === 'chaos';
+        const isChaos = entry.kind === 'chaos' || entry.kind === 'recording';
         if (!isChaos && (typeof entry.ruleId !== 'string' || entry.ruleId.length > LOG_TEXT_MAX)) return false;
         if (entry.ruleName !== undefined && typeof entry.ruleName !== 'string') return false;
         if (entry.ruleType !== undefined && (typeof entry.ruleType !== 'string' || entry.ruleType.length > 32)) return false;
@@ -341,7 +355,8 @@ class SpliceTapBackground {
         if (entry.status !== undefined && entry.status !== null && entry.status !== 'failed' && typeof entry.status !== 'number') return false;
         if (entry.ts !== undefined && typeof entry.ts !== 'number') return false;
 
-        return isChaos || !!this._ruleById(entry.ruleId);
+        return isChaos || !!this._ruleById(entry.ruleId)
+            || !!(sender && sender.tab && this.work.nowRule(entry.ruleId, sender.tab.id)); // feature 8
     }
 
     /**
@@ -356,7 +371,7 @@ class SpliceTapBackground {
      */
     _logOutcomeFields(entry) {
         const fields = {};
-        if (entry.kind === 'rule' || entry.kind === 'chaos') fields.kind = entry.kind;
+        if (entry.kind === 'rule' || entry.kind === 'chaos' || entry.kind === 'recording') fields.kind = entry.kind;
         if (Number.isInteger(entry.elapsedMs) && entry.elapsedMs >= 0) fields.elapsedMs = entry.elapsedMs;
         if (Number.isInteger(entry.finalStatus) || entry.finalStatus === 'failed') fields.finalStatus = entry.finalStatus;
         if (typeof entry.redirectedTo === 'string' && entry.redirectedTo.length <= LOG_REDIRECT_MAX) fields.redirectedTo = entry.redirectedTo;
@@ -433,8 +448,6 @@ class SpliceTapBackground {
                 && this.settings.chaosMode
                 && this.settings.chaosMode.enabled);
             const capturing = !!(this.settings && this.settings.captureArmed);
-            // B3-GROUPS: rules in force, not merely switched on.
-            const enabledCount = (this.rules || []).filter((r) => this._isEffective(r)).length;
 
             let text = '';
             let color = '#1e63f5';
@@ -450,9 +463,10 @@ class SpliceTapBackground {
             } else if (!this.isActive) {
                 text = 'OFF';
                 color = '#6b7280';
-            } else if (enabledCount > 0) {
-                text = String(enabledCount > 99 ? '99+' : enabledCount);
             }
+            // Feature 25: the number is per tab, how many of its calls were
+            // not real (updateTabBadge). A count of rules said nothing about
+            // the page in front of the person.
 
             await chrome.action.setBadgeText({ text });
             if (text) await chrome.action.setBadgeBackgroundColor({ color });
@@ -495,6 +509,7 @@ class SpliceTapBackground {
                 lastReset: new Date().toISOString()
             };
             this.settings = data.settings || {};
+            await this._loadWorkspace();
 
             // Restore the volatile interception log from session storage so the
             // DevTools panel keeps its history across SW suspensions.
@@ -599,19 +614,27 @@ class SpliceTapBackground {
                     // SWS-5: a content script — any frame — gets only that.
                     const interceptorOnly = request.scope === 'interceptor'
                         || this._isContentScript(sender);
-                    const interceptorRules = interceptorOnly ? this._interceptorRules() : null;
+                    if (interceptorOnly) {
+                        const { type, success, ...state } = await this._tabState(sender);
+                        this._startNewDay();
+                        return {
+                            success: true,
+                            ...(this._loadError ? { storageError: this._loadError } : {}),
+                            ...state,
+                            groups: undefined,
+                            stats: this.stats,
+                            dnrErrors: this.dnrRejected ? Object.fromEntries(this.dnrRejected) : {}
+                        };
+                    }
                     this._startNewDay();
                     return {
                         success: true,
                         version: this.stateVersion,
                         // REL-6 / REL-9: why the list is empty, when it is.
                         ...(this._loadError ? { storageError: this._loadError } : {}),
-                        rules: interceptorOnly ? interceptorRules : this.rules,
-                        // RA-7: the relay's matcher runs these instead of the probe.
-                        ...(interceptorOnly ? { regexVerdicts: this._regexVerdicts(interceptorRules) } : {}),
-                        // B3-GROUPS: for the rule lists and the editors; the
-                        // interceptor has already been sent only rules in force.
-                        groups: interceptorOnly ? undefined : this.groups,
+                        rules: this.rules,
+                        // B3-GROUPS: for the rule lists and the editors.
+                        groups: this.groups,
                         active: this.isActive,
                         stats: this.stats,
                         settings: this.settings,
@@ -694,6 +717,7 @@ class SpliceTapBackground {
                         return { success: false, error: (toggleResult && toggleResult.error) || 'Failed to toggle rule' };
                     }
                     await this.reloadRulesPreservingHits();
+                    await this._startLife(request.ruleId, request.enabled, request.tabId);
                     // This path used to discard the sync result, so a toggle
                     // Chrome had not applied still answered plain success.
                     return { success: true, dnrWarning: await this._syncThenBroadcast() };
@@ -760,6 +784,9 @@ class SpliceTapBackground {
                     this.stats = { intercepted: 0, lastReset: new Date().toISOString() };
                     this.dnrRejected = new Map();
                     this._logClearedAt = Date.now();
+                    this.work.clear();
+                    this._workRev++;
+                    await this.bodies.clear().catch(() => undefined);
                     this._draftsFallback = null; // PER-63: drafts are in session storage, cleared below
 
                     const cleared = await this.storage.clearAll();
@@ -958,8 +985,12 @@ class SpliceTapBackground {
                     }
                     return { success: true };
 
-                default:
+                default: {
+                    if (TAB_MESSAGES.has(request.type)) return await this._tabMessage(request, sender);
+                    const answer = await this._workMessage(request, sender);
+                    if (answer !== undefined) return answer;
                     throw new Error(`Unknown message type: ${request.type}`);
+                }
             }
         } catch (error) {
             console.error('Error handling message:', error);
@@ -1070,8 +1101,11 @@ class SpliceTapBackground {
     async _syncNetworkRules() {
         // REL-6: rules that were never read must not replace the ones Chrome holds.
         if (this._loadError) return 'SpliceTap could not read its stored rules, so the network rules were left as they are.';
-        const outcome = await syncDnrRules(this.rules, this.isActive, this.groups); // B3-GROUPS
+        const own = this.work.plain ? null : this._base().rules;
+        const outcome = await syncDnrRules(own || this.rules, this.isActive, own ? [] : this.groups, { never: this.work.never }); // B3-GROUPS
         this.dnrRejected = new Map((outcome.rejected || []).map((r) => [r.id, r.error]));
+        const refused = await this._syncTabNetwork();
+        if (outcome.success && refused.length > 0) return `Chrome refused a network rule for one tab: ${refused[0].error}`;
         return outcome.success ? undefined : outcome.error;
     }
 
@@ -1081,6 +1115,7 @@ class SpliceTapBackground {
      * its warning is part of the answer — while tabs are told without waiting.
      */
     async _syncThenBroadcast() {
+        this._touch();
         const dnrWarning = await this._syncNetworkRules();
         this.broadcastState();
         return dnrWarning;
@@ -1143,7 +1178,7 @@ class SpliceTapBackground {
                 if (previous) chosen.push({ rule: previous, previous, asStored: true });
                 continue;
             }
-            chosen.push({ rule, previous, asStored: false });
+            chosen.push({ rule: await this._moveBigAnswers(rule), previous, asStored: false }); // feature 34
         }
 
         const isDnr = (r) => isDnrRule(r); // F1: includes appliesTo:'all' redirect/block
@@ -1194,7 +1229,7 @@ class SpliceTapBackground {
             };
         }
 
-        const ruleToSave = { ...rule };
+        const ruleToSave = { ...await this._moveBigAnswers(rule) };
         if (typeof ruleToSave.id !== 'string' || !ruleToSave.id.trim()) {
             ruleToSave.id = generateId();
         }
@@ -1703,16 +1738,57 @@ class SpliceTapBackground {
      * applied, which also covers a reply to its own initial getRules arriving
      * after a newer push: two channels, no ordering guarantee between them.
      */
-    _stateMessage() {
-        const rules = this._interceptorRules();
+    _stateMessage(tabId, url) {
+        const setup = this._tabSetup(tabId, url);
+        const tab = this._tabPart(tabId, url, setup);
+        const rules = this._interceptorRules(setup, tab);
         return {
             type: 'syncState',
             rules,
             regexVerdicts: this._regexVerdicts(rules), // RA-7
-            active: this.isActive,
+            // Off for this site or this load (feature 35): nothing at all acts.
+            active: this.isActive && !(tab && (tab.never || tab.bare)),
             settings: this.settings,
+            ...(tab ? { tab } : {}),
             version: this.stateVersion
         };
+    }
+
+    /** The state for the frame that asked, and what a new page in its tab ends. */
+    async _tabState(sender) {
+        const tab = sender && sender.tab;
+        const tabId = tab && Number.isInteger(tab.id) ? tab.id : null;
+        if (tabId === null) return this._stateMessage();
+        const url = tab.url || (sender.frameId ? undefined : sender.url) || this._tabUrls.get(tabId);
+        const shown = sender.documentLifecycle !== 'prerender';
+        if (url && shown) this._tabUrls.set(tabId, url);
+        if (!sender.frameId && shown && sender.documentId) {
+            const had = this.work.tab(tabId);
+            const off = had && had.off;
+            const reloaded = this.work.newPage(tabId, sender.documentId, url);
+            this._workRev++;
+            if (reloaded) await this._end({ kind: 'load', tabId });
+            if (had) this.updateTabBadge(tabId);
+            if (off !== this.work.tab(tabId).off) this._syncTabNetwork(); // back after a load without us
+            this._saveTabsSoon();
+        }
+        return this._stateMessage(tabId, url);
+    }
+
+    /** Feature 8: a rule that says how long it lasts starts its time when it is switched on. */
+    async _startLife(ruleId, enabled, tabId) {
+        const rule = this._ruleById(ruleId);
+        if (!rule) return;
+        const had = this.work.runs[ruleId] !== undefined;
+        if (!enabled) delete this.work.runs[ruleId];
+        else if (rule.until) {
+            const kind = typeof rule.until === 'string' ? rule.until : rule.until.kind;
+            this.work.limitRule(ruleId, rule.until, kind === 'tab' || kind === 'reload' ? tabId : undefined);
+        }
+        if (!had && this.work.runs[ruleId] === undefined) return;
+        this._workRev++;
+        this._scheduleEnd();
+        await this.work.save(['runs']);
     }
 
     /**
@@ -1753,9 +1829,10 @@ class SpliceTapBackground {
      * mock bodies included: 58 MB retained on a page with 20 iframes with
      * every rule disabled, and more for PER-1/PER-2 to expose.
      */
-    _interceptorRules() {
-        return (this.rules || []).filter((rule) =>
-            this._isEffective(rule) && INTERCEPTOR_TYPES.has(rule.type || 'mock') && !networkOnly(rule)); // B3-GROUPS
+    _interceptorRules(setup, tab) {
+        return (setup || this._base()).rules.filter((rule) =>
+            INTERCEPTOR_TYPES.has(rule.type || 'mock') && !networkOnly(rule)
+            && (rule.type !== 'socket' || !!(tab && tab.live))); // B3-GROUPS
     }
 
     /**
@@ -1894,6 +1971,7 @@ class SpliceTapBackground {
         // badge needs to be refreshed from — and (F2) the network observer's
         // candidate lists.
         if (this._loadError) return Promise.resolve(); // REL-6: tabs keep what they have
+        this._workRev++;
         this.updateBadge();
         this._refreshNetworkObserver();
         this._bumpStateVersion();
@@ -1911,7 +1989,9 @@ class SpliceTapBackground {
             // filtering here removes work that could never have landed.
             const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
             // Settled per tab (with retries); one unresponsive tab delays nobody.
+            for (const tab of tabs) if (tab.url) this._tabUrls.set(tab.id, tab.url);
             await Promise.allSettled(tabs.map((tab) => this.broadcastToTab(tab.id)));
+            for (const tab of tabs) if (this.work.tab(tab.id)) this.updateTabBadge(tab.id);
         } catch (error) {
             console.error('Failed to query tabs for broadcast:', error);
         }
@@ -1922,7 +2002,7 @@ class SpliceTapBackground {
      */
     async broadcastToTab(tabId) {
         try {
-            await chrome.tabs.sendMessage(tabId, this._stateMessage());
+            await chrome.tabs.sendMessage(tabId, this._stateMessage(tabId, this._tabUrls.get(tabId)));
 
             // Reset retry count on success
             this.broadcastRetryCount.delete(tabId);
@@ -2066,6 +2146,10 @@ class SpliceTapBackground {
                     this.isActive = !this.isActive;
                     await this.storage.saveActiveState(this.isActive);
                     await this._syncThenBroadcast();
+                } else if (command === 'next-scenario') { // feature 19
+                    await this.ready;
+                    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+                    await this._workMessage({ type: 'nextScenario', tabId: tab && tab.id });
                 } else if (command === 'new-rule') {
                     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
                     if (tab && tab.id && tab.url && /^https?:/i.test(tab.url)) {
@@ -2560,6 +2644,8 @@ function queryTransformChanges(url, transform) {
     }
     return false;
 }
+
+Object.assign(SpliceTapBackground.prototype, workspaceMethods);
 
 // Initialize
 const backgroundService = new SpliceTapBackground();

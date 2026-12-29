@@ -820,6 +820,9 @@
             if (network && isPlainObject(match.parts)) {
                 const query = Array.isArray(match.parts.query) ? match.parts.query : [];
                 if (query.some((q) => q && q.op === 'absent')) errors.push(`Match: ${layer} cannot check that a query name is absent. Remove that condition.`);
+                for (const part of ['host', 'path']) {
+                    if (match.parts[part] && match.parts[part].op === 'regex') errors.push(`Match: ${layer} cannot use a regex for the ${part} alone. Write the whole address as one /regex/ pattern, or use a wildcard.`);
+                }
                 if (query.length > 1) errors.push(`Match: ${layer} can check one query condition, not ${query.length}. Keep one.`);
                 if (match.url !== undefined && match.url !== '*') errors.push(`Match: ${layer} cannot combine a URL pattern with host, path and query conditions. Set the pattern to "*", or remove the conditions.`);
             }
@@ -1029,13 +1032,21 @@
     }
 
     /** Feature 30: sending a call elsewhere through SpliceTap, and find and replace in the address. */
-    function validateRedirectExtras(redirect, allRequests, errors) {
+    function validateRedirectExtras(redirect, allRequests, pattern, errors) {
         if (redirect.replace !== undefined) {
             if (!Array.isArray(redirect.replace) || redirect.replace.length === 0 || redirect.replace.length > 10) {
                 errors.push('Find and replace in the address needs 1 to 10 pairs');
             } else {
                 redirect.replace.forEach((x, i) => validateReplace(x, `Find and replace in the address #${i + 1}`, errors));
                 if (allRequests && redirect.replace.length > 1) errors.push('A rule that applies to all requests can find and replace one text in the address, because Chrome rewrites it in one step');
+                else if (allRequests && isPlainObject(redirect.replace[0]) && typeof pattern === 'string') {
+                    const find = String(redirect.replace[0].find || '');
+                    if (redirect.replace[0].regex === true || isRegexPattern(pattern) || find.includes('*')
+                        || (pattern !== '*' && !pattern.toLowerCase().includes(find.toLowerCase()))
+                        || (pattern[0] === '/' && pattern.includes('*'))) {
+                        errors.push('For a rule that applies to all requests, the text to find must be plain text that is part of the URL pattern, like the pattern "https://cdn.shop.in/*" with "cdn.shop.in"');
+                    }
+                }
             }
         }
         if (redirect.via === undefined) return;
@@ -1273,7 +1284,7 @@
             const replaces = isPlainObject(rule.redirect) && rule.redirect.replace !== undefined;
             const destinationError = replaces && destination === undefined ? null : validateRedirectDestination(destination);
             if (destinationError) errors.push(destinationError);
-            if (isPlainObject(rule.redirect)) validateRedirectExtras(rule.redirect, allRequests, errors); // Feature 30
+            if (isPlainObject(rule.redirect)) validateRedirectExtras(rule.redirect, allRequests, isPlainObject(match) ? match.url : undefined, errors); // Feature 30
             // F1: a root-relative destination means "this page's origin",
             // which declarativeNetRequest cannot express for a script, image
             // or navigation. (An invalid destination already has its error.)

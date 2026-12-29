@@ -94,6 +94,7 @@ function createChromeMock(options = {}) {
 
     let bytesInUse = options.bytesInUse || 0;
     let dynamicRules = [];
+    let sessionRules = [];
 
     const local = createStorageArea(data, calls, fail, '');
     local.QUOTA_BYTES = options.quotaBytes || 10485760;
@@ -106,7 +107,7 @@ function createChromeMock(options = {}) {
 
     const session = createStorageArea(sessionData, calls, fail, 'session');
 
-    const badge = { text: null, color: null };
+    const badge = { text: null, color: null, tabs: {} };
     const sentTabMessages = [];
     let tabs = options.tabs || [];
 
@@ -117,7 +118,9 @@ function createChromeMock(options = {}) {
         onCommand: createEvent(),
         onContextMenuClicked: createEvent(),
         onTabRemoved: createEvent(),
-        onTabUpdated: createEvent()
+        onTabUpdated: createEvent(),
+        onTabCreated: createEvent(),
+        onAlarm: createEvent()
     };
 
     const chrome = {
@@ -133,6 +136,19 @@ function createChromeMock(options = {}) {
                     .filter((r) => !removeRuleIds.includes(r.id))
                     .concat(addRules);
                 return undefined;
+            },
+            async getSessionRules() { await defer(); return JSON.parse(JSON.stringify(sessionRules)); },
+            async updateSessionRules({ removeRuleIds = [], addRules = [] }) {
+                calls.updateSessionRules = (calls.updateSessionRules || 0) + 1;
+                await defer();
+                const kept = sessionRules.filter((r) => !removeRuleIds.includes(r.id));
+                for (const rule of addRules) {
+                    if (kept.some((r) => r.id === rule.id)) throw new Error(`Rule with id ${rule.id} does not have a unique ID.`);
+                    if (options.refuseRule && options.refuseRule(rule)) throw new Error(`Rule with id ${rule.id} was refused.`);
+                    kept.push(JSON.parse(JSON.stringify(rule)));
+                }
+                sessionRules = kept;
+                return undefined;
             }
         },
 
@@ -147,8 +163,12 @@ function createChromeMock(options = {}) {
         },
 
         action: {
-            async setBadgeText({ text }) { calls.setBadgeText++; badge.text = text; },
-            async setBadgeBackgroundColor({ color }) { badge.color = color; }
+            async setBadgeText({ text, tabId }) {
+                calls.setBadgeText++;
+                if (tabId !== undefined) badge.tabs[tabId] = text;
+                else badge.text = text;
+            },
+            async setBadgeBackgroundColor({ color, tabId }) { if (tabId === undefined) badge.color = color; }
         },
 
         contextMenus: {
@@ -159,6 +179,13 @@ function createChromeMock(options = {}) {
 
         commands: { onCommand: events.onCommand },
 
+        alarms: {
+            _all: new Map(),
+            create(name, info) { this._all.set(name, info); },
+            async clear(name) { return this._all.delete(name); },
+            onAlarm: events.onAlarm
+        },
+
         tabs: {
             async query() { calls.tabsQuery++; await defer(); return tabs.slice(); },
             async sendMessage(tabId, message) {
@@ -168,7 +195,10 @@ function createChromeMock(options = {}) {
                 return undefined;
             },
             onRemoved: events.onTabRemoved,
-            onUpdated: events.onTabUpdated
+            onUpdated: events.onTabUpdated,
+            onCreated: events.onTabCreated,
+            async get(id) { await defer(); const tab = tabs.find((t) => t.id === id); if (!tab) throw new Error('No tab with id: ' + id); return tab; },
+            async reload(id) { chrome.tabs._reloaded = (chrome.tabs._reloaded || []).concat(id); }
         }
     };
 
@@ -232,6 +262,7 @@ function createChromeMock(options = {}) {
         setTabs(next) { tabs = next; },
         setBytesInUse(n) { bytesInUse = n; },
         getDynamicRules() { return dynamicRules.slice(); },
+        getSessionRules() { return sessionRules.slice(); },
         setDynamicRules(rules) { dynamicRules = rules.slice(); }
     };
 }

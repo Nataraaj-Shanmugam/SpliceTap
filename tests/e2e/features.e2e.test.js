@@ -90,11 +90,11 @@ describe('features in a real browser', () => {
 
     const badge = () => h.extensionEval(() => chrome.action.getBadgeText({}));
 
-    test('badge shows the enabled-rule count, OFF when switched off, REC while capturing', async () => {
+    // Feature 25: the number is per tab, how many calls were not real
+    // (plan-tabs.e2e.test.js); rules that are merely on show nothing.
+    test('badge is empty while on, OFF when switched off, REC while capturing', async () => {
         await h.saveRule(mockRule({ id: 'a' }));
-        await h.saveRule(mockRule({ id: 'b' }));
-        await h.saveRule(mockRule({ id: 'c', enabled: false }));
-        expect(await badge()).toBe('2');
+        expect(await badge()).toBe('');
 
         await h.bg({ type: 'setCaptureArmed', armed: true });
         expect(await badge()).toBe('REC');

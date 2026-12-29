@@ -299,14 +299,12 @@ describe('B3-GROUPS: a rule in a group that is off is not in force', () => {
         expect(await off()).toEqual(before);
     });
 
-    test('the badge and getRuleStats count effective rules', async () => {
-        const { mock, send } = await setup({ initial: initial() });
+    test('getRuleStats counts effective rules', async () => {
+        const { send } = await setup({ initial: initial() });
         await send({ type: 'toggleRule', ruleId: 'ungrouped', enabled: true });
-        expect(mock.badge.text).toBe('3');
         expect((await send({ type: 'getRuleStats' })).activeRules).toBe(3);
 
         await send({ type: 'toggleGroup', groupId: 'g1', enabled: true });
-        expect(mock.badge.text).toBe('4');
         expect((await send({ type: 'getRuleStats' })).activeRules).toBe(4);
     });
 

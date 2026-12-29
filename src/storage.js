@@ -780,6 +780,28 @@ export class SpliceTapStorage {
         });
     }
 
+    /** Switch several rules at once, in one write (feature 8: what has ended). */
+    async setEnabled(ruleIds, enabled) {
+        return this._serializeMutation(async () => {
+            try {
+                const wanted = new Set(ruleIds);
+                const rules = await this.readRules();
+                let changed = false;
+                for (const rule of rules) {
+                    if (!wanted.has(rule.id) || rule.enabled === enabled) continue;
+                    rule.enabled = enabled;
+                    rule.contentModified = this._contentTime(rule); // BUG-11: a switch is not a content edit
+                    rule.lastModified = new Date().toISOString();
+                    changed = true;
+                }
+                return changed ? await this.saveRules(rules) : { success: true };
+            } catch (error) {
+                console.error('Failed to switch rules:', error);
+                return { success: false, error: error.message };
+            }
+        });
+    }
+
     async saveActiveState(active) {
         try {
             await chrome.storage.local.set({
