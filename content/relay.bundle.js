@@ -3988,8 +3988,10 @@
     const MARK = '__splicetap_off__';
     let bareLoad = false;
     let bareNext = false;
+    let markedNever = false;
     try {
         bareLoad = window.sessionStorage.getItem(MARK) === 'once';
+        markedNever = !bareLoad && window.localStorage.getItem(MARK) === 'never';
     } catch (e) { /* no storage in this page */ }
     window.addEventListener('pagehide', () => {
         if (!bareLoad || bareNext) return;
@@ -4010,6 +4012,7 @@
     let neverMark = null;
     function keepMark(never) {
         if (neverMark === never) return;
+        const was = neverMark;
         neverMark = never;
         // Not in the way of the page's start.
         setTimeout(() => {
@@ -4018,7 +4021,9 @@
                 if (never && !has) window.localStorage.setItem(MARK, 'never');
                 else if (!never && has) window.localStorage.removeItem(MARK);
             } catch (e) { /* as above */ }
-        }, never ? 0 : 1000);
+            // Loaded without us because of a mark that no longer holds.
+            if (!never && was === null && markedNever) tabEvent({ kind: 'reload' });
+        }, never || was || markedNever ? 0 : 1000);
     }
 
     // EARLY: whether the interceptor has had any state from this relay.

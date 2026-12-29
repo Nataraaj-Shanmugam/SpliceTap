@@ -385,6 +385,7 @@ export class Workspace {
         tab.changed = 0;
         delete tab.kinds;
         delete tab.totals;
+        delete tab.needsReload;
         delete tab.paused;
         delete tab.keepGoing;
         delete tab.coverage;

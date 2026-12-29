@@ -372,6 +372,7 @@ export const workspaceMethods = {
             acts: setup.acts,
             left: site !== '' && this.work.never.some((host) => Setup.hostMatches(site, host)),
             bare: tab.off === 'once',
+            needsReload: tab.needsReload === true,
             scenario: setup.scenario ? { id: setup.scenario.id, name: setup.scenario.name, here: tab.scenario !== undefined, endsAt: tab.scenarioEndsAt } : null,
             follows: tab.scenario === undefined,
             environment: setup.environment,
@@ -401,8 +402,10 @@ export const workspaceMethods = {
     async _askTotals(tabId) {
         try {
             await Promise.race([
-                chrome.tabs.sendMessage(tabId, { type: 'howMany' }),
-                new Promise((resolve) => setTimeout(resolve, 80))
+                // Each frame tells by a message of its own; the first answer
+                // only says that they are on their way.
+                chrome.tabs.sendMessage(tabId, { type: 'howMany' }).then(() => new Promise((resolve) => setTimeout(resolve, 40))),
+                new Promise((resolve) => setTimeout(resolve, 250))
             ]);
         } catch (e) { /* no relay there */ }
     },
@@ -438,6 +441,8 @@ export const workspaceMethods = {
             } else if (event.kind === 'paused' && ruleId) {
                 tab.paused = Array.from(new Set((tab.paused || []).concat(ruleId))).slice(0, 100);
                 badge = true;
+            } else if (event.kind === 'reload') {
+                tab.needsReload = true;
             } else if (event.kind === 'coverage' && Number.isInteger(event.used) && Number.isInteger(event.total)) {
                 tab.coverage = {
                     used: event.used, total: event.total,

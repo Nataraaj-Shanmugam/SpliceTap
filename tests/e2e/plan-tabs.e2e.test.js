@@ -4,8 +4,8 @@
  * worlds, native functions, the worker going to sleep).
  */
 const http = require('http');
-const crypto = require('crypto');
-const { launch, waitFor, pageFetch, sleep } = require('./harness');
+const nodeCrypto = require('crypto');
+const { launch, chromeMajor, waitFor, pageFetch, sleep } = require('./harness');
 const { mock, clean, ok, tabId, connect, settle } = require('./plan-driver');
 const { MATCHING_TABLE } = require('../fixtures/matching-table');
 
@@ -129,6 +129,9 @@ describe('one tab at a time', () => {
         await page.reload({ waitUntil: 'load' });
         expect(await page.evaluate(() => Object.getOwnPropertyNames(new XMLHttpRequest()).length)).toBe(0);
         await ok(h, { type: 'setNever', site: page.url(), on: false });
+        await waitFor(() => page.evaluate(() => window.localStorage.getItem('__splicetap_off__') === null), { label: 'the mark to go' });
+        await page.reload({ waitUntil: 'load' });
+        await settle(page, '/api/never', (r) => r.marker === 'true');
         const cost = await page.evaluate(() => {
             const start = performance.now();
             for (let i = 0; i < 100; i++) { window.sessionStorage.getItem('__splicetap_off__'); window.localStorage.getItem('__splicetap_off__'); }
@@ -174,8 +177,8 @@ describe('one tab at a time', () => {
 
     test('feature 16: a 20 MB file has the same SHA-256 in the page; no call, no bytes', async () => {
         const page = await open();
-        const bytes = crypto.randomBytes(20 * 1024 * 1024);
-        const wanted = crypto.createHash('sha256').update(bytes).digest('hex');
+        const bytes = nodeCrypto.randomBytes(20 * 1024 * 1024);
+        const wanted = nodeCrypto.createHash('sha256').update(bytes).digest('hex');
         // As a page of ours sends a file: in pieces, as text.
         const step = 3 * 1024 * 1024;
         let body;
@@ -259,7 +262,9 @@ describe('one tab at a time', () => {
             await dnr.updateSessionRules({ removeRuleIds: [77] });
             return out;
         }, cases);
-        expect(wrong).toEqual([]);
+        // Chrome 120 has no way to ask; the table is judged there by the unit tests.
+        if (chromeMajor() < 128) expect(wrong).toBe('unavailable');
+        else expect(wrong).toEqual([]);
     });
 
     test('feature 14: another site is never touched, and mocks are left alone', async () => {
