@@ -83,6 +83,11 @@ describe.each(Object.keys(OLD))('a profile of %s', (version) => {
 
         // New files under the running extension, and it starts again: what an update does.
         putInPlace(dir);
+        // Current Chrome keeps an extension from a folder off after a restart of it, unless Developer mode is on.
+        const ext = await h.browser.newPage();
+        await ext.goto('chrome://extensions', { waitUntil: 'load' });
+        await ext.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+        await ext.close();
         await h.control.evaluate(() => chrome.runtime.reload()).catch(() => {});
         const look = await h.browser.newPage();
         await waitFor(async () => {

@@ -174,7 +174,9 @@
         }
         const outside = (e) => { if (!wrap.contains(e.target)) close(false); };
         // What it hangs on has moved away from under it.
-        const moved = (e) => { if (!list.contains(e.target)) close(list.contains(document.activeElement)); };
+        // A scroll that ended before it opened is told of a moment later, and moves nothing.
+        let stood = 0;
+        const moved = (e) => { if (!list.contains(e.target) && (e.type !== 'scroll' || Math.abs(button.getBoundingClientRect().top - stood) >= 1)) close(list.contains(document.activeElement)); };
         /** Under its button, or over it where there is more room; always whole on the screen. */
         function place() {
             const b = button.getBoundingClientRect();
@@ -203,6 +205,7 @@
             document.addEventListener('pointerdown', outside, true);
             if (list.showPopover) list.showPopover();
             place();
+            stood = button.getBoundingClientRect().top;
             document.addEventListener('scroll', moved, true);
             global.addEventListener('resize', moved);
             if (all()[0]) all()[0].focus({ preventScroll: true });

@@ -380,9 +380,9 @@
         };
         fill();
         checkLinks().then(() => { if (box.isConnected) fill(); });
-        const again = () => { if (!box.isConnected) { window.removeEventListener('focus', again); return; } checkLinks().then((changed) => { if (changed) fill(); }); };
+        const again = () => { if (!box.isConnected) { window.removeEventListener('focus', again); return; } checkLinks().then((changed) => { if (changed) window.Kit.still(box, fill); }); };
         window.addEventListener('focus', again);
-        drawPacks.fill = fill;
+        drawPacks.fill = () => window.Kit.still(box, fill);
     }
     /** Reads the linked files again; true when what is said about one has changed. A press that brings the window to the front must still find its button. */
     async function checkLinks() {

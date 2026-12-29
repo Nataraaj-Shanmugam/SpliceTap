@@ -6,7 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { launch, waitFor, auditA11y } = require('./harness');
+const { launch, waitFor, auditA11y, sleep } = require('./harness');
 const Format = require('../../src/format');
 const { download } = require('./journeys-driver');
 const { mock, clean, ok, press, pressAt, sees, shot, settle, textOf } = require('./plan-driver');
@@ -162,8 +162,11 @@ describe('the manager', () => {
         const first = await text();
         expect(JSON.parse(first).pack.name).toBe('Team');
         await sees(page, '#packs', 'The same as here');
+        await page.evaluate(() => document.querySelectorAll('.toast').forEach((x) => x.remove()));
         await press(page, 'Save to the linked file', '#packs');
-        await waitFor(async () => { await pass(); return page.evaluate(() => !document.querySelector('dialog[open]')); }, { label: 'the second save' });
+        // Someone else changes the file once this save is over, not in the middle of it.
+        await waitFor(async () => { await pass(); return page.evaluate(() => !document.querySelector('dialog[open]') && Array.from(document.querySelectorAll('.toast')).some((x) => /Saved to/.test(x.textContent))); }, { label: 'the second save' });
+        await sleep(300);
         await sees(page, '#packs', 'The same as here');
         expect(await text()).toBe(first);
         await page.evaluate(async (t) => { const s = await window.__file.createWritable(); await s.write(t.replace('"version": "1"', '"version": "2"').replace('"version":"1"', '"version":"2"')); await s.close(); window.dispatchEvent(new Event('focus')); }, first);

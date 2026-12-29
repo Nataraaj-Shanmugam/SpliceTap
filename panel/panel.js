@@ -47,7 +47,7 @@
             watch: (detail) => window.SpliceTapTools.watch(detail.call)
         }
     });
-    const against = window.SpliceTapAgainst.create({ world, feed, changed: () => { drawStrips(); window.SpliceTapTools.draw(); }, refresh: () => refresh(), openEditor: (detail) => openEditor(detail) });
+    const against = window.SpliceTapAgainst.create({ world, feed, changed: () => { still($('strips'), drawStrips); window.SpliceTapTools.draw(); }, refresh: () => refresh(), openEditor: (detail) => openEditor(detail) });
     const list = window.SpliceTapCalls.createList({ feed, actions, onOpen: (c) => openCall(c) });
 
     async function openEditor(detail) {
