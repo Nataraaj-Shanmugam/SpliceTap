@@ -187,7 +187,7 @@ describe('the side panel', () => {
         await waitFor(() => page.evaluate(() => window.localStorage.getItem('__splicetap_off__') === 'never'), { label: 'the site to be marked' });
         await page.reload({ waitUntil: 'load' });
         expect((await inPage('/api/orders')).status).toBe(200);
-        await ok(h, { type: 'setNever', site: '127.0.0.1', on: false });
+        await ok(h, { type: 'setNever', site: new URL(h.baseUrl).host, on: false });
         await waitFor(() => page.evaluate(() => window.localStorage.getItem('__splicetap_off__') === null), { label: 'the mark to go' });
         await page.reload({ waitUntil: 'load' });
         await settle(page, '/api/orders', (r) => r.status === 503);

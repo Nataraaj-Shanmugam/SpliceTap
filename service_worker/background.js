@@ -295,6 +295,7 @@ class SpliceTapBackground {
         // PER-54: a chaos-mode failure belongs to no rule, so it is kept with
         // a null ruleId whatever the page put there.
         const isChaos = entry.kind === 'chaos' || entry.kind === 'recording';
+        if (sender && sender.tab) this._guideSeen(sender.tab.id, entry);
         this._countChanged(sender && sender.tab && sender.tab.id, entry.kind === 'chaos' ? 'shaky' : entry.kind === 'recording' ? 'recording' : null);
         this.interceptionLog.push({
             ts: entry.ts,
@@ -358,7 +359,7 @@ class SpliceTapBackground {
         if (entry.ts !== undefined && typeof entry.ts !== 'number') return false;
 
         return isChaos || !!this._ruleById(entry.ruleId)
-            || !!(sender && sender.tab && this.work.nowRule(entry.ruleId, sender.tab.id)); // feature 8
+            || !!(sender && sender.tab && (this.work.nowRule(entry.ruleId, sender.tab.id) || this._justUsed(sender.tab.id, entry.ruleId))); // feature 8
     }
 
     /**
@@ -1776,6 +1777,7 @@ class SpliceTapBackground {
             const off = had && had.off;
             const reloaded = this.work.newPage(tabId, sender.documentId, url);
             this._workRev++;
+            if (reloaded) await this._leftCheck(tabId);
             if (reloaded) await this._end({ kind: 'load', tabId });
             if (had) this.updateTabBadge(tabId);
             if (off !== this.work.tab(tabId).off) this._syncTabNetwork(); // back after a load without us

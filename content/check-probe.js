@@ -123,5 +123,5 @@
         covers = [];
     }
 
-    window.__spliceTapProbe = { read, stored, restoreOnLeave, cover, uncover, scroll: (y) => { window.scrollTo({ top: y, behavior: 'instant' }); return window.scrollY; } };
+    window.__spliceTapProbe = { read, stored, restoreOnLeave, cover, uncover, sizes: () => ({ page: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0), screen: window.innerHeight }), scroll: (y) => { window.scrollTo({ top: y, behavior: 'instant' }); return window.scrollY; } };
 })();

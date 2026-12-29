@@ -78,6 +78,7 @@ function startPracticeApp() {
         if (url.pathname === '/writer') return send('text/html', WRITER);
         if (url.pathname === '/ready-made') return send('text/html', '<!doctype html><title>Ready made</title><h1>All here already</h1>');
         if (url.pathname === '/clock') return send('text/html', page('clock', "const d = await get(); show(rows(d) + '<li id=clock>' + Math.random() + '</li>');"));
+        if (url.pathname === '/long') return send('text/html', page('long', GOOD[1 + 1]).replace('</body>', '<div style="height:9000px;background:linear-gradient(#fff,#cde)">The rest of the page</div></body>'));
         if (url.pathname === '/keeps') return send('text/html', page('keeps', "let d = JSON.parse(sessionStorage.d || 'null'); if (!d) { d = await get(); sessionStorage.d = JSON.stringify(d); } show(rows(d));"));
         if (url.pathname === '/worker.js') return send('text/javascript', "fetch('/write/worker', { method: 'POST', body: 'x' });");
         if (url.pathname === '/sw.js') return send('text/javascript', "self.addEventListener('install', () => self.skipWaiting()); self.addEventListener('activate', (e) => e.waitUntil(clients.claim())); self.addEventListener('message', () => fetch('/write/service-worker', { method: 'POST', body: 'x' }));");

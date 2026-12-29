@@ -84,21 +84,26 @@ describe('the DevTools panel', () => {
         try {
             const site = await own.openPage();
             await pageFetch(site, '/api/first');
-            const target = await own.browser.waitForTarget((t) => t.url().startsWith('devtools://'), { timeout: 15000 }).catch((e) => { throw new Error(`${e.message}; there are ${own.browser.targets().map((t) => `${t.type()} ${t.url()}`).join(', ')}`); });
-            const tools = await target.asPage();
-            // Its panels are pages of the extension inside DevTools; showing ours by DevTools' own means.
-            const show = () => tools.evaluate(async () => {
-                const { ViewManager } = await import('./ui/legacy/legacy.js').then((m) => m.ViewManager || m);
-                const manager = ViewManager.instance();
-                const id = Array.from(manager.views.keys()).find((k) => /splicetap/i.test(k));
-                if (!id) return null;
-                await manager.showView(id);
-                return id;
-            }).catch((e) => { console.log('DevTools:', e.message); return null; });
-            console.log('DevTools shows', await waitFor(show, { label: 'our panel in DevTools', timeout: 15000, interval: 500 }));
-            const frame = await waitFor(() => tools.frames().find((f) => f.url().includes('panel/panel.html')), { label: 'the panel\'s page', timeout: 10000 });
-            console.log('In DevTools:', JSON.stringify(await frame.evaluate(() => ({ bridged: String(chrome.tabs && chrome.tabs.connect).includes('ended'), apis: Object.keys(chrome) }))));
-            await frame.waitForFunction(() => window.SpliceTapPanel && window.SpliceTapPanel.feed.connected, { timeout: 10000 });
+            await own.browser.waitForTarget((t) => t.url().startsWith('devtools://'), { timeout: 15000 }).catch((e) => { throw new Error(`${e.message}; there are ${own.browser.targets().map((t) => `${t.type()} ${t.url()}`).join(', ')}`); });
+            // Every tab has its own DevTools, the empty first one too: ours is the one whose panel sees the page.
+            const seen = new Map();
+            const frame = await waitFor(async () => {
+                for (const target of own.browser.targets().filter((t) => t.url().startsWith('devtools://'))) {
+                    if (!seen.has(target)) seen.set(target, await target.asPage());
+                    const tools = seen.get(target);
+                    // Showing our panel by DevTools' own means.
+                    await tools.evaluate(async () => {
+                        const { ViewManager } = await import('./ui/legacy/legacy.js').then((m) => m.ViewManager || m);
+                        const manager = ViewManager.instance();
+                        const id = Array.from(manager.views.keys()).find((k) => /splicetap/i.test(k));
+                        if (id) await manager.showView(id);
+                    }).catch((e) => console.log('DevTools:', e.message));
+                    const inside = tools.frames().find((f) => f.url().includes('panel/panel.html'));
+                    const state = inside && await inside.evaluate(() => (window.SpliceTapPanel ? { tab: window.SpliceTapPanel.feed.tabId, connected: window.SpliceTapPanel.feed.connected } : null)).catch(() => null);
+                    if (state && state.connected) { console.log('In DevTools:', JSON.stringify(state)); return inside; }
+                }
+                return null;
+            }, { label: 'the panel in DevTools to see the page', timeout: 30000, interval: 500 });
             await pageFetch(site, '/api/second');
             await sees(frame, '.call-list', '/api/second');
         } finally {

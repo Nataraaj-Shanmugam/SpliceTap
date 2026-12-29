@@ -74,11 +74,23 @@
             const got = await ask({ type: 'guide', tabId, state: state.value, match: { url: url.value.trim(), method: method.value } });
             if (!got) return;
             await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
-            put(out, `Armed: the next call to ${url.value} gets "${label(state.value)}". ${got.reaches ? 'It does reach the server. ' : 'It is caught before it leaves. '}Now do it on the page, for example press Save. Then come back and choose the next one.`);
+            put(out, `Armed: the next call to ${url.value} gets "${label(state.value)}". ${got.reaches ? 'It does reach the server. ' : 'It is caught before it leaves. '}Now press Save, or whatever makes that call, on the page. The pictures come here by themselves.`);
+            const mine = state.value;
             const options = Array.from(state.options);
             state.value = options[(state.selectedIndex + 1) % options.length].value;
+            // Asked until its pictures are there, or another one is got ready.
+            for (;;) {
+                await new Promise((r) => setTimeout(r, 1000));
+                const { guided: now } = (await send({ type: 'getGuided' })) || {};
+                if (!shots.isConnected || !now || now.id !== got.id) return;
+                if (!now.done) continue;
+                const fault = Faults.find(mine);
+                put(out, now.picture || now.other ? `Done: ${label(mine)}. A page that copes: ${fault.good} Next: ${label(state.value)}.` : `Done: ${label(mine)}. Chrome allowed no picture of this page. Next: ${label(state.value)}.`);
+                shots.prepend(...[[now.other, fault.group === 'Slow' ? 'while it waits' : 'one second after'], [now.picture, 'when it had settled']].filter(([id]) => id).map(([id, when]) => h('figure', {}, picture(id, `The page with "${label(mine)}", ${when}`), h('figcaption', { class: 'hint' }, `${label(mine)}, ${when}`))));
+                return;
+            }
         };
-        return h('details', { class: 'card' }, h('summary', {}, 'A state behind a click: a dialog, the third step of a form'), h('div', { class: 'stack' }, h('p', { class: 'hint' }, 'These are not checked by themselves. Choose what goes wrong, press the button on the page, look, and go on with the next.'),
+        return h('details', { class: 'card' }, h('summary', {}, 'A state behind a click: a dialog, the third step of a form'), h('div', { class: 'stack' }, h('p', { class: 'hint' }, 'These are not checked by themselves. Choose what goes wrong and press the button on the page: the call goes wrong before it leaves, each time the page tries it, until the pictures are taken. Then go on with the next.'),
             h('div', { class: 'bar' }, h('label', { for: 'guideMethod', class: 'sr' }, 'Method'), method, h('label', { for: 'guideUrl', class: 'sr' }, 'Which call'), url, h('label', { for: 'guideState', class: 'sr' }, 'What goes wrong'), state, btn('Get it ready', arm, { id: 'arm' })), out, shots));
     }
 
@@ -118,14 +130,15 @@
         const ticked = new Set(rows.filter((r) => r.tick).map((r) => r.key));
         const ignore = new Set(check.ignore || []);
         const covers = h('input', { type: 'text', id: 'covers', value: (check.covers || []).join(', '), dir: 'ltr', placeholder: '.account-number, #address' });
+        const long = h('input', { type: 'checkbox', id: 'long', checked: check.long === true, onchange: () => count() });
         const said = h('p', { role: 'status', id: 'count' });
         const go = btn('Check them', async () => {
-            const answer = await ask({ type: 'runCases', rows: rows.filter((r) => ticked.has(r.key)).map((r) => r.key), states: Array.from(states), ignore: Array.from(ignore), covers: covers.value.split(',').map((x) => x.trim()).filter(Boolean) });
+            const answer = await ask({ type: 'runCases', rows: rows.filter((r) => ticked.has(r.key)).map((r) => r.key), states: Array.from(states), ignore: Array.from(ignore), long: long.checked, covers: covers.value.split(',').map((x) => x.trim()).filter(Boolean) });
             if (answer) poll();
         }, { class: 'btn primary', id: 'go' });
         const count = () => {
             const n = ticked.size * states.size;
-            const secs = ticked.size * Array.from(states).reduce((sum, s) => sum + (SECONDS[(Faults.find(s) || {}).group] || 10), 0);
+            const secs = ticked.size * Array.from(states).reduce((sum, s) => sum + (SECONDS[(Faults.find(s) || {}).group] || 10) + (long.checked ? 4 : 0), 0);
             said.textContent = `${plural(ticked.size, 'call')} in ${plural(states.size, 'state')}: ${plural(n, 'case')}, your page is loaded about ${n + Math.ceil(n / 10)} more times. Keep the window in view for about ${plural(Math.max(1, Math.round(secs / 60)), 'minute')}.${n > 60 ? ' At most 60 at a time: untick some.' : ''}`;
             go.disabled = n === 0 || n > 60;
         };
@@ -141,6 +154,7 @@
                 h('td', {}, h('input', { type: 'checkbox', checked: ticked.has(r.key), disabled: !!r.fresh || !!r.kept || r.why === 'Its answer could not be recorded', 'aria-label': `Check ${nameOf(r)}`, onchange: (e) => { if (e.target.checked) ticked.add(r.key); else ticked.delete(r.key); count(); } })),
                 h('td', { class: 'mono' }, nameOf(r), r.made > 1 ? ` ×${r.made}` : ''), h('td', {}, r.host), h('td', { class: 'hint' }, r.why || '')))))),
             h('div', { class: 'field' }, h('label', { for: 'covers' }, 'Cover these parts in every picture'), covers, h('span', { class: 'hint' }, 'CSS selectors, with commas between. Password fields are always covered.')),
+            h('label', {}, long, ' The whole page: up to six pictures a case, a screen at a time'),
             said, h('div', { class: 'bar' }, go, btn('Stop', () => ask({ type: 'stopCheck' }).then(() => poll()))));
         count();
     }
@@ -216,7 +230,7 @@
         const answer = await window.Kit.dialog({
             title: `${nameOf(row)}, ${label(state)}`, wide: true,
             body: [h('p', { class: wordClass(c.word) }, h('strong', {}, c.word)), h('ul', {}, c.clues.concat(c.notes || []).map((t) => h('li', {}, t))), fault && h('p', { class: 'hint' }, `A page that copes: ${fault.good}`),
-                h('div', { class: 'two' }, c.other && h('figure', {}, picture(c.other, ''), h('figcaption', { class: 'hint' }, fault && fault.group === 'Slow' ? 'While it waited' : 'One second after it failed')), c.picture && h('figure', {}, picture(c.picture, ''), h('figcaption', { class: 'hint' }, 'When it had settled')), old && old.picture && h('figure', {}, picture(old.picture, ''), h('figcaption', { class: 'hint' }, `The time before, ${day(check.runs[1].at)}`))),
+                h('div', { class: 'two' }, c.other && h('figure', {}, picture(c.other, ''), h('figcaption', { class: 'hint' }, fault && fault.group === 'Slow' ? 'While it waited' : 'One second after it failed')), c.picture && h('figure', {}, picture(c.picture, ''), h('figcaption', { class: 'hint' }, 'When it had settled')), (c.more || []).map((id, i) => h('figure', {}, picture(id, ''), h('figcaption', { class: 'hint' }, `Further down, ${i + 2}`))), old && old.picture && h('figure', {}, picture(old.picture, ''), h('figcaption', { class: 'hint' }, `The time before, ${day(check.runs[1].at)}`))),
                 h('div', { class: 'field' }, h('label', { for: 'note' }, 'Note'), note)],
             buttons: [{ text: 'Close', value: null }, { text: 'Bug', danger: true, check: keep('bug') }, { text: 'OK', primary: true, check: keep('ok') }]
         });
@@ -246,14 +260,14 @@
         const states = Array.from(new Set(run.cells.map((c) => c.state)), (id) => ({ id, label: label(id) }));
         const rows = check.rows.filter((r) => run.cells.some((c) => c.key === r.key));
         const pictures = new Map();
-        for (const c of run.cells) for (const id of [c.picture, c.other]) if (id) pictures.set(id, await data(id));
+        for (const c of run.cells) for (const id of [c.picture, c.other].concat(c.more || [])) if (id) pictures.set(id, await data(id));
         const firstPicture = check.first && await data(check.first.picture);
         const make = (options) => {
             const masker = options ? window.SpliceTapMask.createMasker(options) : null;
             const t = (text) => (masker ? masker.text(String(text || '')) : text);
             const u = (url) => (masker ? masker.url(url) : url);
             const rowName = (r) => `${r.method} ${r.name || pathOf(u(r.url))}`;
-            const cells = new Map(run.cells.map((c) => { const mark = (check.marks || {})[`${c.key}|${c.state}`]; return [`${c.key}|${c.state}`, { call: rowName(rows.find((r) => r.key === c.key)), label: label(c.state), word: c.word, clues: (c.clues || []).map(t), notes: c.notes, picture: pictures.get(c.picture), other: pictures.get(c.other), mark: mark && { mark: mark.mark, note: t(mark.note) } }]; }));
+            const cells = new Map(run.cells.map((c) => { const mark = (check.marks || {})[`${c.key}|${c.state}`]; return [`${c.key}|${c.state}`, { call: rowName(rows.find((r) => r.key === c.key)), label: label(c.state), word: c.word, clues: (c.clues || []).map(t), notes: c.notes, picture: pictures.get(c.picture), other: pictures.get(c.other), more: (c.more || []).map((id) => pictures.get(id)).filter(Boolean), mark: mark && { mark: mark.mark, note: t(mark.note) } }]; }));
             const html = window.SpliceTapReport.check({ name: t(check.name), url: u(check.url), at: run.at, first: firstPicture, rows: rows.map((r) => ({ key: r.key, name: rowName(r) })), states, cells, notCovered: notCovered().map(t), app: chrome.runtime.getManifest().version });
             return { html, found: masker ? masker.found() : [], warnings: [] };
         };

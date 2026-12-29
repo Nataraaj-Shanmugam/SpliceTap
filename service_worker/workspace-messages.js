@@ -515,6 +515,7 @@ export const workspaceMethods = {
             const ruleId = typeof event.ruleId === 'string' && event.ruleId.length <= 256 ? event.ruleId : null;
             if (event.kind === 'used' && ruleId) {
                 await this._end({ kind: 'used', ruleId, tabId });
+                this._guideUsed(tabId, ruleId);
             } else if (event.kind === 'counters' && ruleId && isObject(event.state) && this._tabSetup(tabId).rules.some((r) => r.id === ruleId)) {
                 const { i, n, since, seen, end } = event.state;
                 if (!Number.isInteger(i) || !Number.isInteger(n) || i < 0 || i > 100 || n < 0) continue;

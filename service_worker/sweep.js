@@ -41,9 +41,10 @@ const nameOf = (host) => host.replace(/:\d+$/, '');
 const pathOf = (url) => { try { const u = new URL(url); return u.origin + u.pathname; } catch (e) { return url; } };
 
 /** Chrome's own rules for a load: { load: 1 | 2, tabId, host, imageHosts }. */
-export function checkRules({ load, tabId, host, imageHosts }) {
+export function checkRules({ load, tabId, host, imageHosts, leaving }) {
     const rule = (condition) => ({ rule: null, dnr: { priority: PRIORITY, action: { type: 'block' }, condition } });
-    const out = [rule({ tabIds: [tabId], resourceTypes: ['websocket', 'webtransport'] })];
+    const out = [];
+    if (!leaving) out.push(rule({ tabIds: [tabId], resourceTypes: ['websocket', 'webtransport'] }));
     if (load === 1) return out;
     const safe = ['get', 'head', 'options'];
     const own = nameOf(host);
@@ -51,6 +52,7 @@ export function checkRules({ load, tabId, host, imageHosts }) {
     out.push(rule({ tabIds: [tabId], resourceTypes: EVERY_TYPE, excludedRequestMethods: safe }));
     // Belongs to no tab and comes from the site itself: its service worker.
     out.push(rule({ tabIds: [-1], initiatorDomains: [own], resourceTypes: EVERY_TYPE, excludedRequestMethods: safe }));
+    if (leaving) return out; // the last page of a check may write as it goes: only that is still stopped
     out.push(rule({ tabIds: [tabId], resourceTypes: CALLS, excludedRequestDomains: [company] }));
     out.push(rule({ tabIds: [tabId], resourceTypes: ['image'], excludedRequestDomains: Array.from(new Set([company].concat(imageHosts || []))) }));
     return out;
@@ -81,6 +83,7 @@ export const sweepMethods = {
         this._check = null;        // the run under way: { step, check, events, looping }
         if (chrome.tabs && chrome.tabs.onRemoved) {
             chrome.tabs.onRemoved.addListener((tabId) => this.ready.then(async () => {
+                await this._leftCheck(tabId);
                 const run = await this._checkRun();
                 if (run && run.step.tabId === tabId) await this._endCheck(run, 'The window being checked was closed');
             }));
@@ -216,7 +219,6 @@ export const sweepMethods = {
 
     /** Read the page and take its picture, only when the window can be seen. */
     async _picture(run, extra) {
-        const { step } = run;
         for (let tries = 0; ; tries++) {
             if (run.stopped) throw new Error('Stopped');
             const probe = await this._probe(run, 'read').catch(() => null);
@@ -225,34 +227,52 @@ export const sweepMethods = {
                 await this._waitUncovered(run);
                 throw Object.assign(new Error('covered'), { covered: true });
             }
-            await this._probe(run, 'cover', run.check.covers || []);
-            let shot = null;
-            try {
-                // Chrome allows two pictures a second.
-                const wait = 550 - (Date.now() - (run.lastShot || 0));
-                if (wait > 0) await sleep(wait);
-                run.lastShot = Date.now();
-                const tab = await chrome.tabs.get(step.tabId);
-                if (!tab.active) await chrome.tabs.update(step.tabId, { active: true });
-                shot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 });
-            } catch (error) {
-                run.pictureError = String(error && error.message || error);
-            }
-            await this._probe(run, 'uncover').catch(() => undefined);
+            const picture = await this._shoot(run);
             const after = await this._probe(run, 'read').catch(() => null);
             if (after && !after.visible) {
+                if (picture) await this.bodies.remove('pictures', picture);
                 await this._waitUncovered(run);
                 throw Object.assign(new Error('covered'), { covered: true });
             }
             const out = Object.assign({ probe }, extra);
-            if (shot) {
-                const bytes = fromBase64(shot.slice(shot.indexOf(',') + 1));
-                const id = generateId('pic');
-                await this.bodies.save('pictures', { id, at: Date.now(), size: bytes.length, type: 'image/jpeg', check: run.check.id, bytes: bytes.slice().buffer });
-                out.picture = id;
-            }
+            if (picture) out.picture = picture;
             return out;
         }
+    },
+    /** What is in view now, private parts covered, kept as a picture. Its id, or null where Chrome allows none. */
+    async _shoot(run) {
+        await this._probe(run, 'cover', run.check.covers || []);
+        let shot = null;
+        try {
+            // Chrome allows two pictures a second.
+            const wait = 550 - (Date.now() - (run.lastShot || 0));
+            if (wait > 0) await sleep(wait);
+            run.lastShot = Date.now();
+            const tab = await chrome.tabs.get(run.step.tabId);
+            if (!tab.active) await chrome.tabs.update(run.step.tabId, { active: true });
+            shot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 });
+        } catch (error) {
+            run.pictureError = String(error && error.message || error);
+        }
+        await this._probe(run, 'uncover').catch(() => undefined);
+        if (!shot) return null;
+        const bytes = fromBase64(shot.slice(shot.indexOf(',') + 1));
+        const id = generateId('pic');
+        await this.bodies.save('pictures', { id, at: Date.now(), size: bytes.length, type: 'image/jpeg', check: run.check.id, bytes: bytes.slice().buffer });
+        return id;
+    },
+    /** The rest of a long page, a screen at a time: up to five more pictures. */
+    async _further(run) {
+        const out = [];
+        const { page, screen } = await this._probe(run, 'sizes');
+        for (let y = Math.round(screen * 0.9); y < page - screen * 0.1 && out.length < CHECK_LIMITS.PICTURES - 1; y += Math.round(screen * 0.9)) {
+            await this._probe(run, 'scroll', y);
+            await sleep(150); // what comes into view is drawn
+            const id = await this._shoot(run);
+            if (id) out.push(id);
+        }
+        await this._probe(run, 'scroll', 0);
+        return out;
     },
     async _waitUncovered(run) {
         run.step.covered = true;
@@ -390,6 +410,10 @@ export const sweepMethods = {
                     errors: run.events.filter((e) => e.kind === 'error').map((e) => e.message), repeating: did.repeating, storageDiffers: differs, elsewhere: moved
                 }));
                 verdict.picture = shot && shot.picture;
+                if (check.long === true && shot && shot.picture) {
+                    const more = await this._further(run).catch(() => []);
+                    if (more.length > 0) verdict.more = more;
+                }
                 verdict.other = (did.early && did.early.picture) || (did.first && did.first.picture) || undefined;
                 if (moved) {
                     await this._load(run, { load: 2 });
@@ -445,6 +469,39 @@ export const sweepMethods = {
         }
     },
 
+    /** The call that was waited for by hand has come: a picture while it goes wrong, and one when that is over. */
+    async _guideUsed(tabId, ruleId) {
+        const g = this._guided;
+        if (!g || g.used || g.id !== ruleId || g.tabId !== tabId) return;
+        g.used = true;
+        const run = { step: { tabId }, check: { id: 'guided', covers: [] } };
+        await sleep(1200);
+        g.other = await this._shoot(run).catch(() => null);
+        await sleep(g.slow ? SLOW_MS : 3000);
+        g.picture = await this._shoot(run).catch(() => null);
+        if (g.again) { this.work.removeNow(tabId, g.again); await this._tabChanged(tabId); }
+        g.done = true;
+    },
+    /** Which call it was: when the page tries it again before the pictures are taken, it goes wrong again and does not leave. */
+    _guideSeen(tabId, entry) {
+        const g = this._guided;
+        if (!g || g.done || g.again || g.id !== entry.ruleId || g.tabId !== tabId || !entry.url) return;
+        g.again = generateId('now');
+        this.work.addNow(tabId, { id: g.again, name: 'The same call again (guided)', enabled: true, type: 'mock', match: { url: entry.url.split('?')[0] + '*', method: entry.method }, response: g.response }, 'tab');
+        this._tabChanged(tabId);
+    },
+
+    /** The page after a check is here (or its tab is gone): nothing is stopped any more. */
+    async _leftCheck(tabId) {
+        const leaving = this._leaving;
+        if (!leaving || leaving.tabId !== tabId) return;
+        clearTimeout(leaving.timer);
+        this._leaving = null;
+        if (this._check) return; // the next check has begun, with rules of its own
+        this._sessionRuleSources.delete('check');
+        await this._syncTabNetwork();
+    },
+
     /** Everything back as it was: rules gone, the tab in its old window, closed tabs open again. */
     async _endCheck(run, why) {
         if (run.stopped) return;
@@ -460,7 +517,11 @@ export const sweepMethods = {
         this._lastCheck = { id: check.id, why: why || null };
         const tab = this.work.tab(step.tabId);
         if (tab) delete tab.record;
-        this._sessionRuleSources.delete('check');
+        const still = step.load > 1 && await chrome.tabs.get(step.tabId).catch(() => null);
+        if (still) {
+            this._sessionRuleSources.set('check', checkRules({ load: step.load, tabId: step.tabId, host: step.host, leaving: true }));
+            this._leaving = { tabId: step.tabId, timer: setTimeout(() => this._leftCheck(step.tabId), 10000) };
+        } else this._sessionRuleSources.delete('check');
         this._workRev++;
         await this._syncTabNetwork();
         await this._saveCheck({ check });
@@ -472,8 +533,8 @@ export const sweepMethods = {
         try {
             if (step.windowId !== undefined) await chrome.tabs.move(step.tabId, { windowId: step.windowId, index: step.index });
             await chrome.tabs.update(step.tabId, { active: false });
-            await chrome.tabs.reload(step.tabId, { bypassCache: true });
         } catch (e) { /* its old window is closed: it stays where it is */ }
+        await chrome.tabs.reload(step.tabId, { bypassCache: true }).catch(() => this._leftCheck(step.tabId));
         for (const url of step.reopen || []) await chrome.tabs.create({ url, active: false }).catch(() => undefined);
     }
 };
@@ -569,10 +630,11 @@ export const SWEEP_MESSAGES = {
         check.covers = (request.covers || check.covers || []).map(String).slice(0, 20);
         for (const row of check.rows) row.tick = keys.includes(row.key);
         check.states = states;
+        check.long = request.long === true;
         const gone = [];
         check.runs = [{ id: generateId('run'), at: Date.now(), cells }].concat(check.runs || []);
         while (check.runs.length > CHECK_LIMITS.RUNS) gone.push(check.runs.pop());
-        const pictures = [].concat(...gone.map((r) => [].concat(...r.cells.map((c) => [c.picture, c.other])))).filter(Boolean);
+        const pictures = [].concat(...gone.map((r) => [].concat(...r.cells.map((c) => [c.picture, c.other].concat(c.more || []))))).filter(Boolean);
         if (pictures.length > 0) await this.bodies.remove('pictures', pictures);
         step.phase = 'cases';
         step.state = 'running';
@@ -647,6 +709,15 @@ export const SWEEP_MESSAGES = {
         const rule = { id: generateId('now'), name: `${state.label} (guided)`, enabled: true, type: 'mock', match: request.match, response: Faults.makeResponse(state.id, { ms: SLOW_MS }) };
         const { error } = this.work.addNow(request.tabId, rule, 'next');
         if (error) return { error };
+        const pictures = (await this.bodies.list('pictures', (p) => ({ check: p.check }))).filter((p) => p.check === 'guided').sort((a, b) => b.at - a.at).slice(10).map((p) => p.id);
+        if (pictures.length > 0) await this.bodies.remove('pictures', pictures);
+        this._guided = { id: rule.id, tabId: request.tabId, state: state.id, response: rule.response, slow: state.group === 'Slow', used: false, done: false };
         return { id: rule.id, reaches: state.group === 'Slow' || rule.response.mode === 'patch', dnrWarning: await this._tabChanged(request.tabId) };
+    },
+
+    /** How the state got ready by hand goes: { state, used, done, picture, other }. */
+    async getGuided() {
+        const g = this._guided;
+        return { guided: g ? { id: g.id, state: g.state, used: g.used, done: g.done, picture: g.picture, other: g.other } : null };
     }
 };
