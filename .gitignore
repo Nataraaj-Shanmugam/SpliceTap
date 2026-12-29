@@ -29,3 +29,6 @@ Thumbs.db
 
 # Agent worktrees
 /.claude/worktrees/
+
+# Code of others that ships with SpliceTap, as they built it.
+!vendor/**/dist/
